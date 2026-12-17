@@ -21,17 +21,17 @@ class EnsembleApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) {
-        final theme = buildEnsembleTheme(dark: controller.darkMode);
+    return ValueListenableBuilder<bool>(
+      valueListenable: controller.darkModeNotifier,
+      builder: (context, isDark, child) {
         return MaterialApp(
           title: 'Ensemble',
           debugShowCheckedModeBanner: false,
-          theme: theme,
-          home: _RootRouter(controller: controller),
+          theme: buildEnsembleTheme(dark: isDark),
+          home: child,
         );
       },
+      child: _RootRouter(controller: controller),
     );
   }
 }
@@ -42,21 +42,26 @@ class _RootRouter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = context.tokens;
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final t = context.tokens;
 
-    if (!controller.initialized) {
-      return Scaffold(
-        backgroundColor: t.bg,
-        body: const Center(
-          child: EnsembleAppBadge(size: 56),
-        ),
-      );
-    }
+        if (!controller.initialized) {
+          return Scaffold(
+            backgroundColor: t.bg,
+            body: const Center(
+              child: EnsembleAppBadge(size: 56),
+            ),
+          );
+        }
 
-    if (controller.user == null) {
-      return AuthView(controller: controller);
-    }
+        if (controller.user == null) {
+          return AuthView(controller: controller);
+        }
 
-    return WorkspaceScreen(controller: controller);
+        return WorkspaceScreen(controller: controller);
+      },
+    );
   }
 }

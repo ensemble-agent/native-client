@@ -30,12 +30,13 @@ class AppController extends ChangeNotifier {
       },
     );
     if (_storage.hasDarkModePreference()) {
-      _darkMode = _storage.getDarkMode();
+      _setDarkModeValue(_storage.getDarkMode());
     } else if (!Platform.isLinux) {
-      _darkMode =
-          PlatformDispatcher.instance.platformBrightness == Brightness.dark;
+      _setDarkModeValue(
+        PlatformDispatcher.instance.platformBrightness == Brightness.dark,
+      );
     } else {
-      _darkMode = true;
+      _setDarkModeValue(true);
     }
     _sidebarWidth = _storage.getSidebarWidth().clamp(200.0, 420.0);
     _artifactWidthPct = _storage.getArtifactWidthPct().clamp(24.0, 78.0);
@@ -60,7 +61,7 @@ class AppController extends ChangeNotifier {
   String? _connectionError;
   UserPublic? _user;
   AuthStatusResponse? _authStatus;
-  bool _darkMode = true;
+  final ValueNotifier<bool> darkModeNotifier = ValueNotifier<bool>(true);
   bool _wsConnected = false;
 
   double _sidebarWidth = 260.0;
@@ -129,7 +130,13 @@ class AppController extends ChangeNotifier {
   String get serverUrl => _api.baseUrl;
   UserPublic? get user => _user;
   AuthStatusResponse? get authStatus => _authStatus;
-  bool get darkMode => _darkMode;
+  bool get darkMode => darkModeNotifier.value;
+
+  void _setDarkModeValue(bool next) {
+    if (darkModeNotifier.value != next) {
+      darkModeNotifier.value = next;
+    }
+  }
   bool get wsConnected => _wsConnected;
   bool get chatSharingEnabled => _authStatus?.chatSharingEnabled ?? true;
   bool get allowPublicChatSharing => _authStatus?.allowPublicChatSharing ?? true;
@@ -229,8 +236,8 @@ class AppController extends ChangeNotifier {
         if (!_storage.hasDarkModePreference()) {
           final next =
               PlatformDispatcher.instance.platformBrightness == Brightness.dark;
-          if (next != _darkMode) {
-            _darkMode = next;
+          if (next != darkMode) {
+            _setDarkModeValue(next);
             _syncAssistantStateToNative();
             notifyListeners();
           }
@@ -244,8 +251,8 @@ class AppController extends ChangeNotifier {
           !_storage.hasDarkModePreference()) {
         final args = call.arguments;
         final next = args is Map ? (args['dark'] as bool? ?? true) : true;
-        if (next != _darkMode) {
-          _darkMode = next;
+        if (next != darkMode) {
+          _setDarkModeValue(next);
           await _syncWindowThemeToNative();
           notifyListeners();
         }
@@ -257,8 +264,8 @@ class AppController extends ChangeNotifier {
       try {
         final sysDark =
             await _windowChannel.invokeMethod<bool>('getSystemDarkMode');
-        if (sysDark != null && sysDark != _darkMode) {
-          _darkMode = sysDark;
+        if (sysDark != null && sysDark != darkMode) {
+          _setDarkModeValue(sysDark);
           notifyListeners();
         }
       } catch (_) {}
@@ -269,7 +276,7 @@ class AppController extends ChangeNotifier {
   Future<void> _syncWindowThemeToNative() async {
     if (!Platform.isLinux) return;
     try {
-      await _windowChannel.invokeMethod('setDarkMode', {'dark': _darkMode});
+      await _windowChannel.invokeMethod('setDarkMode', {'dark': darkMode});
     } catch (_) {}
   }
 
@@ -300,7 +307,7 @@ class AppController extends ChangeNotifier {
         'serverUrl': _api.baseUrl,
         'selectedModelId': _selectedModelId,
         'models': _models.map((m) => m.toCompactJson()).toList(),
-        'darkMode': _darkMode,
+        'darkMode': darkMode,
       });
     } catch (e) {
       debugPrint('syncAssistantConfig ignored: $e');
@@ -993,8 +1000,8 @@ class AppController extends ChangeNotifier {
   }
 
   void toggleTheme() {
-    _darkMode = !_darkMode;
-    _storage.setDarkMode(_darkMode);
+    _setDarkModeValue(!darkMode);
+    _storage.setDarkMode(darkMode);
     _syncAssistantStateToNative();
     _syncWindowThemeToNative();
     notifyListeners();
@@ -1837,6 +1844,7 @@ class AppController extends ChangeNotifier {
     unawaited(stopLiveVoiceCall());
     _ws.dispose();
     _api.close();
+    darkModeNotifier.dispose();
     super.dispose();
   }
 }

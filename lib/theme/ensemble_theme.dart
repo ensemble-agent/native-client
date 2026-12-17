@@ -121,6 +121,40 @@ class EnsembleTokens extends ThemeExtension<EnsembleTokens> {
       isDark: t < 0.5 ? isDark : other.isDark,
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is EnsembleTokens &&
+        other.bg == bg &&
+        other.sidebar == sidebar &&
+        other.surface == surface &&
+        other.surfaceHover == surfaceHover &&
+        other.popover == popover &&
+        other.border == border &&
+        other.text == text &&
+        other.textSecondary == textSecondary &&
+        other.textMuted == textMuted &&
+        other.codeBg == codeBg &&
+        other.codeHeader == codeHeader &&
+        other.isDark == isDark;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        bg,
+        sidebar,
+        surface,
+        surfaceHover,
+        popover,
+        border,
+        text,
+        textSecondary,
+        textMuted,
+        codeBg,
+        codeHeader,
+        isDark,
+      );
 }
 
 extension EnsembleThemeBuildContext on BuildContext {
@@ -156,7 +190,38 @@ class EnsembleSpringCurve extends Curve {
   }
 }
 
-ThemeData buildEnsembleTheme({required bool dark}) {
+class _EnsembleIconOverlayColor implements WidgetStateProperty<Color?> {
+  const _EnsembleIconOverlayColor(this.tokens);
+
+  final EnsembleTokens tokens;
+
+  @override
+  Color? resolve(Set<WidgetState> states) {
+    if (states.contains(WidgetState.hovered)) {
+      return tokens.surfaceHover.withValues(alpha: tokens.isDark ? 0.8 : 0.9);
+    }
+    if (states.contains(WidgetState.pressed)) {
+      return tokens.surfaceHover;
+    }
+    return null;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _EnsembleIconOverlayColor && other.tokens == tokens;
+
+  @override
+  int get hashCode => tokens.hashCode;
+}
+
+final ThemeData _cachedLightTheme = _createEnsembleTheme(dark: false);
+final ThemeData _cachedDarkTheme = _createEnsembleTheme(dark: true);
+
+ThemeData buildEnsembleTheme({required bool dark}) =>
+    dark ? _cachedDarkTheme : _cachedLightTheme;
+
+ThemeData _createEnsembleTheme({required bool dark}) {
   final t = dark ? EnsembleTokens.dark : EnsembleTokens.light;
   final base = dark ? ThemeData.dark(useMaterial3: true) : ThemeData.light(useMaterial3: true);
   return base.copyWith(
@@ -181,15 +246,7 @@ ThemeData buildEnsembleTheme({required bool dark}) {
     iconButtonTheme: IconButtonThemeData(
       style: ButtonStyle(
         mouseCursor: WidgetStateMouseCursor.clickable,
-        overlayColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.hovered)) {
-            return t.surfaceHover.withValues(alpha: dark ? 0.8 : 0.9);
-          }
-          if (states.contains(WidgetState.pressed)) {
-            return t.surfaceHover;
-          }
-          return null;
-        }),
+        overlayColor: _EnsembleIconOverlayColor(t),
       ),
     ),
     textButtonTheme: const TextButtonThemeData(
@@ -201,10 +258,10 @@ ThemeData buildEnsembleTheme({required bool dark}) {
     outlinedButtonTheme: const OutlinedButtonThemeData(
       style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
     ),
-    scrollbarTheme: ScrollbarThemeData(
-      thumbColor: WidgetStateProperty.all(const Color(0x478E8E8E)),
-      radius: const Radius.circular(9999),
-      thickness: WidgetStateProperty.all(6),
+    scrollbarTheme: const ScrollbarThemeData(
+      thumbColor: WidgetStatePropertyAll(Color(0x478E8E8E)),
+      radius: Radius.circular(9999),
+      thickness: WidgetStatePropertyAll(6),
     ),
     extensions: [t],
   );

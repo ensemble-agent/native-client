@@ -461,4 +461,20 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     );
     expect(rowAfter.height, equals(rowBefore.height));
   });
+
+  test('EnsembleTokens and cached ThemeData compare equal and reuse instances', () {
+    expect(EnsembleTokens.dark, equals(EnsembleTokens.dark.copyWith()));
+    expect(EnsembleTokens.dark.hashCode, equals(EnsembleTokens.dark.copyWith().hashCode));
+    expect(EnsembleTokens.light, isNot(equals(EnsembleTokens.dark)));
+
+    final darkA = buildEnsembleTheme(dark: true);
+    final darkB = buildEnsembleTheme(dark: true);
+    final lightA = buildEnsembleTheme(dark: false);
+    final lightB = buildEnsembleTheme(dark: false);
+
+    expect(identical(darkA, darkB), isTrue);
+    expect(identical(lightA, lightB), isTrue);
+    expect(darkA, equals(darkB));
+    expect(lightA, equals(lightB));
+  });
 }
