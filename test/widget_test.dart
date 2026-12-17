@@ -1,0 +1,464 @@
+import 'dart:typed_data';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ensemble_client/main.dart';
+import 'package:ensemble_client/models/ensemble_types.dart';
+import 'package:ensemble_client/services/ensemble_api_client.dart';
+import 'package:ensemble_client/services/storage_service.dart';
+import 'package:ensemble_client/state/app_controller.dart';
+import 'package:ensemble_client/theme/ensemble_theme.dart';
+import 'package:ensemble_client/widgets/markdown_renderer.dart';
+import 'package:ensemble_client/widgets/message_item.dart';
+import 'package:ensemble_client/widgets/model_picker.dart';
+import 'package:ensemble_client/widgets/share_dialog.dart';
+import 'package:ensemble_client/widgets/sidebar.dart';
+import 'package:ensemble_client/widgets/workspace_panel.dart';
+
+void main() {
+  test('normalizeLatexDelimiters converts block and inline math outside code', () {
+    const input = r'''
+Here is inline \(a^2 + b^2 = c^2\) and block:
+\[\int_0^1 x^2\,dx = \frac{1}{3}\]
+```tex
+\[keep this untouched\]
+```
+''';
+    final out = normalizeLatexDelimiters(input);
+    expect(out, contains(r'$a^2 + b^2 = c^2$'));
+    expect(out, contains(r'$$' '\n' r'\int_0^1 x^2\,dx = \frac{1}{3}' '\n' r'$$'));
+    expect(out, contains(r'\[keep this untouched\]'));
+  });
+
+  test('groupModelsByProvider groups and orders models cleanly', () {
+    const models = [
+      UserModelOption(
+        id: 'm1',
+        displayName: 'Claude 4 Sonnet',
+        iconKey: ModelIconKey.claude,
+      ),
+      UserModelOption(
+        id: 'm2',
+        displayName: 'Gemini 2.5 Pro',
+        iconKey: ModelIconKey.gemini,
+      ),
+      UserModelOption(
+        id: 'm3',
+        displayName: 'GPT-5',
+        iconKey: ModelIconKey.openai,
+      ),
+    ];
+    final groups = groupModelsByProvider(models);
+    expect(groups.length, 3);
+    expect(groups.first.key, 'gemini');
+    expect(groups[1].key, 'openai');
+    expect(groups[2].key, 'claude');
+  });
+
+  test('EnsembleApiClient normalizes server URLs', () {
+    expect(
+      EnsembleApiClient.normalizeBaseUrl('ensemble.local:3001/'),
+      'https://ensemble.local:3001',
+    );
+    expect(
+      EnsembleApiClient.normalizeBaseUrl('http://10.0.0.5:3001///'),
+      'http://10.0.0.5:3001',
+    );
+  });
+
+  test('permission clamping respects maxPermissionPolicy', () {
+    expect(
+      clampPermissionPolicy(PermissionPolicy.autoAll, PermissionPolicy.autoRead),
+      PermissionPolicy.autoRead,
+    );
+    expect(
+      clampPermissionPolicy(PermissionPolicy.ask, PermissionPolicy.autoAll),
+      PermissionPolicy.ask,
+    );
+    expect(
+      derivePermissionPolicyForMode('bypassPermissions', PermissionPolicy.ask),
+      PermissionPolicy.autoAll,
+    );
+  });
+
+  testWidgets('App shows AuthView when unauthenticated', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final ctrl = AppController(storage: storage);
+    await ctrl.init();
+
+    await tester.pumpWidget(EnsembleApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    expect(find.text('ENSEMBLE'), findsOneWidget);
+    expect(find.text('Server URL'), findsOneWidget);
+    expect(find.text('Sign In'), findsOneWidget);
+  });
+
+  testWidgets('ModelPickerTrigger displays selected model and thinking badge',
+      (tester) async {
+    const models = [
+      UserModelOption(
+        id: 'm-gem',
+        displayName: 'Gemini Pro',
+        iconKey: ModelIconKey.gemini,
+        thinkingLevels: [ThinkingLevel.low, ThinkingLevel.high],
+        defaultThinkingLevel: ThinkingLevel.high,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: Scaffold(
+          body: ModelPickerTrigger(
+            models: models,
+            selectedModelId: 'm-gem',
+            thinkingLevel: ThinkingLevel.high,
+            splitByProvider: true,
+            onSelectModel: (_) {},
+            onSelectThinkingLevel: (_) {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Gemini Pro'), findsOneWidget);
+    expect(find.text('High'), findsOneWidget);
+  });
+
+  testWidgets('EnsembleMarkdown renders tight list inline links in one flowing line',
+      (tester) async {
+    const md = '''
+- Where to buy:
+  - [flystore.pl](https://flystore.pl) via [Ceneo.pl](https://ceneo.pl): **179,99 zł** (+ shipping) — ships in 1 day.
+''';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: Scaffold(
+          body: SizedBox(
+            width: 390,
+            child: MarkdownRenderer(content: md),
+          ),
+        ),
+      ),
+    );
+
+    final richTexts = tester.widgetList<RichText>(find.byType(RichText)).toList();
+    final combinedLine = richTexts.any(
+      (rt) {
+        final plain = rt.text.toPlainText();
+        return plain.contains('flystore.pl') &&
+            plain.contains('via') &&
+            plain.contains('Ceneo.pl') &&
+            plain.contains('179,99');
+      },
+    );
+    expect(combinedLine, isTrue);
+  });
+
+  test('Conversation parses and clears sharing metadata cleanly', () {
+    final conv = Conversation.fromJson({
+      'id': 'c1',
+      'userId': 'u1',
+      'title': 'Shared Sprint',
+      'modelEntryId': 'm1',
+      'permissionPolicy': 'ask',
+      'containerStatus': 'none',
+      'shareMode': 'public',
+      'shareToken': 'tok_123',
+      'sharedAt': 1700000000000,
+      'shareExpiresAt': 1800000000000,
+      'shareOneTime': true,
+      'createdAt': 1700000000000,
+      'updatedAt': 1700000000000,
+    });
+    expect(conv.shareMode, ChatShareMode.public);
+    expect(conv.shareToken, 'tok_123');
+    expect(conv.shareExpiresAt, 1800000000000);
+    expect(conv.shareOneTime, isTrue);
+
+    final stopped = conv.copyWith(
+      clearShareMode: true,
+      clearShareToken: true,
+      clearShareExpiresAt: true,
+      shareOneTime: false,
+    );
+    expect(stopped.shareMode, isNull);
+    expect(stopped.shareToken, isNull);
+    expect(stopped.shareExpiresAt, isNull);
+    expect(stopped.shareOneTime, isFalse);
+  });
+
+  testWidgets('ShareDialog renders access modes, one-time toggle, and link box',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final ctrl = AppController(storage: storage);
+
+    const conv = Conversation(
+      id: 'c1',
+      userId: 'u1',
+      title: 'Test Share Chat',
+      modelEntryId: 'm1',
+      permissionPolicy: PermissionPolicy.ask,
+      containerStatus: 'none',
+      shareMode: ChatShareMode.public,
+      shareToken: 'abc123token',
+      shareOneTime: true,
+      createdAt: 1700000000000,
+      updatedAt: 1700000000000,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: ShareDialog(controller: ctrl, conversation: conv),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Share chat'), findsOneWidget);
+    expect(find.text('Anyone with link'), findsNWidgets(2));
+    expect(find.text('Registered users'), findsOneWidget);
+    expect(find.text('One-time link'), findsOneWidget);
+    expect(find.text('Stop sharing'), findsOneWidget);
+  });
+
+  test('buildChatTimeline groups consecutive work blocks and falls back cleanly', () {
+    const splitMsg = ChatMessage(
+      id: 'm1',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: 'Mid Done',
+      isStreaming: true,
+      blocks: [
+        MessageBlock(id: 'b1', type: 'thought', text: 'Plan A'),
+        MessageBlock(id: 'b2', type: 'tool_call', toolCallId: 'tc1'),
+        MessageBlock(id: 'b3', type: 'text', text: 'Mid'),
+        MessageBlock(id: 'b4', type: 'thought', text: 'Plan B'),
+        MessageBlock(id: 'b5', type: 'tool_call', toolCallId: 'tc2'),
+      ],
+      createdAt: 1700000000000,
+    );
+
+    final segments = buildChatTimeline(splitMsg);
+    expect(segments.length, 3);
+    expect(segments[0], isA<WorkTimelineSegment>());
+    expect(segments[1], isA<TextTimelineSegment>());
+    expect(segments[2], isA<WorkTimelineSegment>());
+
+    final work1 = segments[0] as WorkTimelineSegment;
+    final work2 = segments[2] as WorkTimelineSegment;
+    expect(work1.items.length, 2);
+    expect(work1.items[0], isA<ThoughtTimelineWorkItem>());
+    expect(work1.items[1], isA<ToolCallTimelineWorkItem>());
+    expect(work1.isLive, isFalse);
+    expect(work2.items.length, 2);
+    expect(work2.isLive, isTrue);
+
+    const legacyMsg = ChatMessage(
+      id: 'm2',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: 'Shared reply',
+      thought: 'Reasoning step',
+      toolCalls: [
+        ToolCallItem(
+          toolCallId: 't1',
+          title: 'Read file',
+          status: 'completed',
+        ),
+        ToolCallItem(
+          toolCallId: 't2',
+          title: 'Run tests',
+          status: 'completed',
+        ),
+      ],
+      createdAt: 1700000000000,
+    );
+
+    final legacySegments = buildChatTimeline(legacyMsg);
+    expect(legacySegments.length, 2);
+    expect(legacySegments[0], isA<WorkTimelineSegment>());
+    expect((legacySegments[0] as WorkTimelineSegment).items.length, 3);
+    expect((legacySegments[1] as TextTimelineSegment).text, 'Shared reply');
+  });
+
+  testWidgets(
+      'MessageItemView groups work into collapsible Work sections showing latest 3 steps',
+      (tester) async {
+    final msg = ChatMessage(
+      id: 'm_work',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: 'Final answer',
+      toolCalls: [
+        for (var i = 1; i <= 4; i++)
+          ToolCallItem(
+            toolCallId: 'tc$i',
+            title: 'Tool step $i',
+            status: 'completed',
+          ),
+      ],
+      blocks: const [
+        MessageBlock(id: 'b_t', type: 'thought', text: 'Thinking first'),
+        MessageBlock(id: 'b_1', type: 'tool_call', toolCallId: 'tc1'),
+        MessageBlock(id: 'b_2', type: 'tool_call', toolCallId: 'tc2'),
+        MessageBlock(id: 'b_3', type: 'tool_call', toolCallId: 'tc3'),
+        MessageBlock(id: 'b_4', type: 'tool_call', toolCallId: 'tc4'),
+        MessageBlock(id: 'b_txt', type: 'text', text: 'Final answer'),
+      ],
+      createdAt: 1700000000000,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MessageItemView(
+              message: msg,
+              modelIcon: ModelIconKey.claude,
+              artifacts: const [],
+              activeArtifactId: null,
+              tasksEnabled: false,
+              resolveDownloadUrl: (_, path) => path,
+              fetchBytes: (_) async => Uint8List(0),
+              onOpenArtifact: (_) {},
+              onResolvePermission: (_, {optionId, cancelled = false}) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Work'), findsOneWidget);
+    expect(find.text('5'), findsOneWidget);
+    expect(find.text('Latest 3 of 5'), findsOneWidget);
+    expect(find.text('Expand'), findsOneWidget);
+    expect(find.text('Final answer'), findsOneWidget);
+
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pumpAndSettle();
+
+    expect(find.text('All 5 steps'), findsOneWidget);
+    expect(find.text('Collapse'), findsOneWidget);
+    expect(find.text('Reasoning'), findsOneWidget);
+    expect(find.text('Tool step 1'), findsOneWidget);
+    expect(find.text('Tool step 4'), findsOneWidget);
+
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pumpAndSettle();
+    expect(find.text('Latest 3 of 5'), findsOneWidget);
+  });
+
+  testWidgets('WorkspacePanel anchors close button to the right edge',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: Scaffold(
+          body: SizedBox(
+            width: 520,
+            height: 700,
+            child: WorkspacePanel(
+              conversationId: 'c1',
+              apiClient: EnsembleApiClient(),
+              onClose: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final closeIcon = find.byIcon(LucideIcons.x);
+    expect(closeIcon, findsOneWidget);
+    final rect = tester.getRect(closeIcon);
+    expect(rect.center.dx, greaterThan(520 * 0.85));
+  });
+
+  testWidgets('Sidebar conversation row height stays constant on hover',
+      (tester) async {
+    const user = UserPublic(
+      id: 'u1',
+      username: 'tester',
+      email: 't@example.com',
+      role: 'user',
+      createdAt: 1700000000000,
+    );
+    const conv = Conversation(
+      id: 'c1',
+      userId: 'u1',
+      title: 'Hover Test Chat',
+      modelEntryId: 'm1',
+      permissionPolicy: PermissionPolicy.ask,
+      containerStatus: 'none',
+      createdAt: 1700000000000,
+      updatedAt: 1700000000000,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: Scaffold(
+          body: EnsembleSidebar(
+            user: user,
+            models: const [],
+            conversations: const [conv],
+            activeConversationId: '',
+            darkMode: true,
+            draftsByConversation: const {},
+            newChatDraft: '',
+            workspaceExplorerEnabled: false,
+            sidebarWidth: 260,
+            isMobileDrawer: false,
+            onResizeWidth: (_) {},
+            onSelectConversation: (_) {},
+            onNewChat: () {},
+            onOpenWorkspace: () {},
+            onDeleteConversation: (_) {},
+            onTogglePin: (_) {},
+            onToggleTheme: () {},
+            onOpenSettings: () {},
+            onLogout: () {},
+            onClose: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final titleFinder = find.text('Hover Test Chat');
+    final rowBefore = tester.getRect(
+      find.ancestor(of: titleFinder, matching: find.byType(InkWell)).first,
+    );
+
+    final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+    await tester.pump();
+    await gesture.moveTo(tester.getCenter(titleFinder));
+    await tester.pumpAndSettle();
+
+    final rowAfter = tester.getRect(
+      find.ancestor(of: titleFinder, matching: find.byType(InkWell)).first,
+    );
+    expect(rowAfter.height, equals(rowBefore.height));
+  });
+}

@@ -1,0 +1,1334 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:xterm/xterm.dart';
+import '../models/ensemble_types.dart';
+import '../services/ensemble_api_client.dart';
+import '../theme/ensemble_theme.dart';
+import 'markdown_renderer.dart';
+
+class WorkspaceFileRequest {
+  const WorkspaceFileRequest({
+    required this.path,
+    this.line,
+    required this.nonce,
+  });
+
+  final String path;
+  final int? line;
+  final int nonce;
+}
+
+class WorkspacePanel extends StatefulWidget {
+  const WorkspacePanel({
+    super.key,
+    required this.conversationId,
+    required this.apiClient,
+    required this.onClose,
+    this.requestedFile,
+    this.onArtifactPresented,
+  });
+
+  final String conversationId;
+  final EnsembleApiClient apiClient;
+  final VoidCallback onClose;
+  final WorkspaceFileRequest? requestedFile;
+  final VoidCallback? onArtifactPresented;
+
+  @override
+  State<WorkspacePanel> createState() => _WorkspacePanelState();
+}
+
+class _WorkspacePanelState extends State<WorkspacePanel> {
+  String _tab = 'files'; // 'files' | 'terminal'
+  String _currentPath = '.';
+  final String _rootPath = '/workspace';
+  List<WorkspaceFileEntry> _entries = [];
+  bool _loadingFiles = false;
+  String? _fileError;
+
+  WorkspaceFileContent? _openFile;
+  final TextEditingController _editorCtrl = TextEditingController();
+  bool _dirty = false;
+  bool _savingFile = false;
+  bool _previewMarkdown = false;
+  Uint8List? _openImageBytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDirectory('.');
+    if (widget.requestedFile != null) {
+      _handleRequestedFile(widget.requestedFile!);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkspacePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.conversationId != widget.conversationId) {
+      _currentPath = '.';
+      _openFile = null;
+      _openImageBytes = null;
+      _dirty = false;
+      _loadDirectory('.');
+    }
+    if (widget.requestedFile != null &&
+        widget.requestedFile?.nonce != oldWidget.requestedFile?.nonce) {
+      _handleRequestedFile(widget.requestedFile!);
+    }
+  }
+
+  Future<void> _handleRequestedFile(WorkspaceFileRequest req) async {
+    setState(() => _tab = 'files');
+    var clean = req.path.trim();
+    if (clean.startsWith('/workspace/')) {
+      clean = clean.substring('/workspace/'.length);
+    } else if (clean == '/workspace' || clean == '/') {
+      clean = '';
+    }
+    clean = clean.replaceAll(RegExp(r'^/+'), '');
+    if (clean.isEmpty) {
+      await _loadDirectory('.');
+      return;
+    }
+    final parts = clean.split('/').where((p) => p.isNotEmpty).toList();
+    final parent =
+        parts.length > 1 ? parts.sublist(0, parts.length - 1).join('/') : '.';
+    unawaited(_loadDirectory(parent));
+    await _openFileByPath(clean);
+  }
+
+  @override
+  void dispose() {
+    _editorCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadDirectory(String path) async {
+    setState(() {
+      _loadingFiles = true;
+      _fileError = null;
+    });
+    try {
+      final res = await widget.apiClient.fetchWorkspaceFiles(
+        widget.conversationId,
+        path: path,
+      );
+      if (!mounted) return;
+      setState(() {
+        _currentPath = res.path.isEmpty ? '.' : res.path;
+        _entries = res.entries;
+        _loadingFiles = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _fileError = e.toString();
+        _loadingFiles = false;
+      });
+    }
+  }
+
+  Future<void> _openEntry(WorkspaceFileEntry entry) async {
+    if (entry.isDirectory) {
+      await _loadDirectory(entry.path);
+      return;
+    }
+    await _openFileByPath(entry.path, nameHint: entry.name, sizeHint: entry.size, modifiedHint: entry.modifiedAt);
+  }
+
+  Future<void> _openFileByPath(
+    String path, {
+    String? nameHint,
+    int? sizeHint,
+    int? modifiedHint,
+  }) async {
+    setState(() {
+      _loadingFiles = true;
+      _fileError = null;
+      _openImageBytes = null;
+    });
+    try {
+      final name = nameHint ?? path.split('/').last;
+      final mime = detectMimeType(name);
+      if (mime.startsWith('image/') && !mime.contains('svg')) {
+        final url = widget.apiClient.workspaceDownloadUrl(
+          widget.conversationId,
+          path,
+        );
+        final bytes = await widget.apiClient.downloadAuthenticatedBytes(url);
+        if (!mounted) return;
+        setState(() {
+          _openImageBytes = bytes;
+          _openFile = WorkspaceFileContent(
+            path: path,
+            name: name,
+            size: sizeHint ?? bytes.length,
+            modifiedAt: modifiedHint ?? 0,
+            mimeType: mime,
+            isBinary: true,
+            tooLarge: false,
+            content: '',
+          );
+          _dirty = false;
+          _loadingFiles = false;
+        });
+        return;
+      }
+
+      final content = await widget.apiClient.fetchWorkspaceFileContent(
+        widget.conversationId,
+        path,
+      );
+      if (!mounted) return;
+      setState(() {
+        _openFile = content;
+        _editorCtrl.text = content.content;
+        _dirty = false;
+        _previewMarkdown = name.toLowerCase().endsWith('.md');
+        _loadingFiles = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _fileError = e.toString();
+        _loadingFiles = false;
+      });
+    }
+  }
+
+  Future<void> _saveCurrentFile() async {
+    final file = _openFile;
+    if (file == null || file.isBinary || file.tooLarge || _savingFile) return;
+    setState(() => _savingFile = true);
+    try {
+      await widget.apiClient.saveWorkspaceFileContent(
+        widget.conversationId,
+        file.path,
+        _editorCtrl.text,
+      );
+      if (!mounted) return;
+      setState(() {
+        _dirty = false;
+        _savingFile = false;
+      });
+      await _loadDirectory(_currentPath);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _fileError = 'Save failed: $e';
+        _savingFile = false;
+      });
+    }
+  }
+
+  Future<void> _presentArtifact() async {
+    final file = _openFile;
+    if (file == null || file.isBinary || file.tooLarge) return;
+    try {
+      await widget.apiClient.presentWorkspaceArtifact(
+        widget.conversationId,
+        filePath: file.path,
+      );
+      widget.onArtifactPresented?.call();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _fileError = 'Present failed: $e');
+      }
+    }
+  }
+
+  Future<void> _createItem({required bool isFolder}) async {
+    final ctrl = TextEditingController();
+    final t = context.tokens;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: t.popover,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: t.border),
+        ),
+        title: Text(
+          isFolder ? 'New Folder' : 'New File',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: t.text),
+        ),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: TextStyle(color: t.text, fontSize: 14),
+          decoration: InputDecoration(
+            hintText: isFolder ? 'folder-name' : 'script.py',
+            hintStyle: TextStyle(color: t.textMuted),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Cancel', style: TextStyle(color: t.textSecondary)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            style: FilledButton.styleFrom(
+              backgroundColor: t.text,
+              foregroundColor: t.bg,
+            ),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    if (name == null || name.isEmpty) return;
+
+    final targetPath = _currentPath == '.' || _currentPath.isEmpty
+        ? name
+        : '$_currentPath/$name';
+    try {
+      if (isFolder) {
+        await widget.apiClient.createWorkspaceFolder(
+          widget.conversationId,
+          targetPath,
+        );
+      } else {
+        await widget.apiClient.saveWorkspaceFileContent(
+          widget.conversationId,
+          targetPath,
+          '',
+        );
+      }
+      await _loadDirectory(_currentPath);
+    } catch (e) {
+      if (mounted) setState(() => _fileError = e.toString());
+    }
+  }
+
+  Future<void> _uploadFiles() async {
+    final files = await openFiles();
+    if (files.isEmpty) return;
+    for (final f in files) {
+      final bytes = await f.readAsBytes();
+      await widget.apiClient.uploadWorkspaceFile(
+        conversationId: widget.conversationId,
+        dir: _currentPath == '.' ? '' : _currentPath,
+        filename: f.name,
+        bytes: bytes,
+      );
+    }
+    await _loadDirectory(_currentPath);
+  }
+
+  Future<void> _deleteEntry(WorkspaceFileEntry entry) async {
+    try {
+      await widget.apiClient.deleteWorkspaceFile(
+        widget.conversationId,
+        entry.path,
+      );
+      if (_openFile?.path == entry.path) {
+        setState(() {
+          _openFile = null;
+          _openImageBytes = null;
+          _dirty = false;
+        });
+      }
+      await _loadDirectory(_currentPath);
+    } catch (e) {
+      if (mounted) setState(() => _fileError = e.toString());
+    }
+  }
+
+  String _parentPath() {
+    if (_currentPath == '.' || _currentPath.isEmpty) return '.';
+    final parts = _currentPath.split('/').where((p) => p.isNotEmpty).toList();
+    if (parts.length <= 1) return '.';
+    return parts.sublist(0, parts.length - 1).join('/');
+  }
+
+  String _formatSize(int bytes) {
+    if (bytes < 1024) return '${bytes}B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)}KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)}MB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final isFiles = _tab == 'files';
+
+    return Container(
+      color: t.bg,
+      child: Column(
+        children: [
+          // Header bar with Apple spring Files / Terminal switcher + Close
+          Material(
+            color: t.sidebar,
+            child: Container(
+              height: 50,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: t.border)),
+              ),
+              child: Row(
+                children: [
+                  _WorkspaceTabSwitch(
+                    activeTab: _tab,
+                    onChanged: (next) => setState(() => _tab = next),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        _rootPath,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontFamily: 'JetBrainsMono',
+                          fontSize: 11,
+                          color: t.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    onPressed: widget.onClose,
+                    tooltip: 'Close Workspace',
+                    icon: Icon(LucideIcons.x, size: 17, color: t.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Keep both mounted so PTY terminal session persists seamlessly,
+                // animated with crisp Apple spring slide + fade.
+                IgnorePointer(
+                  ignoring: !isFiles,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 220),
+                    curve: EnsembleSprings.appleEase,
+                    opacity: isFiles ? 1.0 : 0.0,
+                    child: AnimatedSlide(
+                      duration: const Duration(milliseconds: 260),
+                      curve: EnsembleSprings.springCurve,
+                      offset: isFiles ? Offset.zero : const Offset(-0.04, 0),
+                      child: _buildFilesView(t),
+                    ),
+                  ),
+                ),
+                IgnorePointer(
+                  ignoring: isFiles,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 220),
+                    curve: EnsembleSprings.appleEase,
+                    opacity: !isFiles ? 1.0 : 0.0,
+                    child: AnimatedSlide(
+                      duration: const Duration(milliseconds: 260),
+                      curve: EnsembleSprings.springCurve,
+                      offset: !isFiles ? Offset.zero : const Offset(0.04, 0),
+                      child: _WorkspaceTerminalView(
+                        conversationId: widget.conversationId,
+                        apiClient: widget.apiClient,
+                        isActive: !isFiles,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFilesView(EnsembleTokens t) {
+    if (_openFile != null) {
+      return _buildFileEditorView(t, _openFile!);
+    }
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: t.border)),
+          ),
+          child: Row(
+            children: [
+              IconButton(
+                onPressed: _currentPath == '.' || _currentPath.isEmpty
+                    ? null
+                    : () => _loadDirectory(_parentPath()),
+                tooltip: 'Up',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  LucideIcons.cornerLeftUp,
+                  size: 16,
+                  color: _currentPath == '.' || _currentPath.isEmpty
+                      ? t.textMuted
+                      : t.text,
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  _currentPath == '.' || _currentPath.isEmpty
+                      ? '/workspace'
+                      : '/workspace/$_currentPath',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'JetBrainsMono',
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: t.text,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: () => _createItem(isFolder: false),
+                tooltip: 'New File',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(LucideIcons.filePlus, size: 16, color: t.textSecondary),
+              ),
+              IconButton(
+                onPressed: () => _createItem(isFolder: true),
+                tooltip: 'New Folder',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(LucideIcons.folderPlus, size: 16, color: t.textSecondary),
+              ),
+              IconButton(
+                onPressed: _uploadFiles,
+                tooltip: 'Upload File',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(LucideIcons.upload, size: 16, color: t.textSecondary),
+              ),
+              IconButton(
+                onPressed: () => _loadDirectory(_currentPath),
+                tooltip: 'Refresh',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(LucideIcons.refreshCw, size: 15, color: t.textSecondary),
+              ),
+            ],
+          ),
+        ),
+        if (_fileError != null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            color: const Color(0x1AF43F5E),
+            child: Text(
+              _fileError!,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFFB7185)),
+            ),
+          ),
+        Expanded(
+          child: _loadingFiles
+              ? Center(
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: t.textMuted,
+                  ),
+                )
+              : _entries.isEmpty
+                  ? Center(
+                      child: Text(
+                        'Empty directory',
+                        style: TextStyle(fontSize: 13, color: t.textMuted),
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.all(8),
+                      itemCount: _entries.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 2),
+                      itemBuilder: (_, i) {
+                        final entry = _entries[i];
+                        return Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            mouseCursor: SystemMouseCursors.click,
+                            onTap: () => _openEntry(entry),
+                            borderRadius: BorderRadius.circular(10),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    entry.isDirectory
+                                        ? LucideIcons.folder
+                                        : detectMimeType(entry.name).startsWith('image/')
+                                            ? LucideIcons.image
+                                            : LucideIcons.fileCode,
+                                    size: 16,
+                                    color: entry.isDirectory
+                                        ? const Color(0xFFF59E0B)
+                                        : detectMimeType(entry.name).startsWith('image/')
+                                            ? EnsembleTokens.mint
+                                            : EnsembleTokens.cyan,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      entry.name,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: entry.isDirectory
+                                            ? FontWeight.w600
+                                            : FontWeight.w400,
+                                        color: t.text,
+                                      ),
+                                    ),
+                                  ),
+                                  if (!entry.isDirectory)
+                                    Text(
+                                      _formatSize(entry.size),
+                                      style: TextStyle(
+                                        fontFamily: 'JetBrainsMono',
+                                        fontSize: 11,
+                                        color: t.textMuted,
+                                      ),
+                                    ),
+                                  const SizedBox(width: 6),
+                                  InkWell(
+                                    mouseCursor: SystemMouseCursors.click,
+                                    onTap: () => _deleteEntry(entry),
+                                    borderRadius: BorderRadius.circular(6),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(6),
+                                      child: Icon(
+                                        LucideIcons.trash2,
+                                        size: 14,
+                                        color: t.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFileEditorView(EnsembleTokens t, WorkspaceFileContent file) {
+    final isMd = file.path.toLowerCase().endsWith('.md');
+    final canPresentArtifact = !file.isBinary && !file.tooLarge;
+
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: t.border)),
+          ),
+          child: Row(
+            children: [
+              IconButton(
+                onPressed: () {
+                  setState(() {
+                    _openFile = null;
+                    _openImageBytes = null;
+                    _dirty = false;
+                    _fileError = null;
+                  });
+                },
+                visualDensity: VisualDensity.compact,
+                icon: Icon(LucideIcons.arrowLeft, size: 17, color: t.text),
+              ),
+              Expanded(
+                child: Text(
+                  '${file.path}${_dirty ? ' •' : ''}',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'JetBrainsMono',
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: t.text,
+                  ),
+                ),
+              ),
+              if (isMd && !file.isBinary)
+                IconButton(
+                  onPressed: () =>
+                      setState(() => _previewMarkdown = !_previewMarkdown),
+                  tooltip: _previewMarkdown ? 'Edit Markdown' : 'Preview Markdown',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    _previewMarkdown ? LucideIcons.code : LucideIcons.eye,
+                    size: 16,
+                    color: t.textSecondary,
+                  ),
+                ),
+              if (canPresentArtifact)
+                IconButton(
+                  onPressed: _presentArtifact,
+                  tooltip: 'Present as Artifact',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(
+                    LucideIcons.panelRightOpen,
+                    size: 16,
+                    color: EnsembleTokens.mint,
+                  ),
+                ),
+              if (canPresentArtifact) ...[
+                const SizedBox(width: 4),
+                FilledButton(
+                  onPressed: (_dirty && !_savingFile) ? _saveCurrentFile : null,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: t.text,
+                    foregroundColor: t.bg,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    minimumSize: Size.zero,
+                  ),
+                  child: Text(
+                    _savingFile ? 'Saving...' : 'Save',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Expanded(
+          child: _openImageBytes != null
+              ? Container(
+                  color: const Color(0x0D000000),
+                  child: InteractiveViewer(
+                    child: Center(
+                      child: Image.memory(_openImageBytes!, fit: BoxFit.contain),
+                    ),
+                  ),
+                )
+              : file.isBinary
+                  ? Center(
+                      child: Text(
+                        'Binary file (${_formatSize(file.size)})',
+                        style: TextStyle(color: t.textMuted),
+                      ),
+                    )
+                  : file.tooLarge
+                      ? Center(
+                          child: Text(
+                            'File exceeds 2 MB editor limit (${_formatSize(file.size)})',
+                            style: TextStyle(color: t.textMuted),
+                          ),
+                        )
+                      : _previewMarkdown
+                          ? SingleChildScrollView(
+                              padding: const EdgeInsets.all(16),
+                              child: MarkdownRenderer(content: _editorCtrl.text),
+                            )
+                          : TextField(
+                              controller: _editorCtrl,
+                              maxLines: null,
+                              expands: true,
+                              onChanged: (_) {
+                                if (!_dirty) setState(() => _dirty = true);
+                              },
+                              textAlignVertical: TextAlignVertical.top,
+                              style: TextStyle(
+                                fontFamily: 'JetBrainsMono',
+                                fontSize: 12.5,
+                                height: 1.5,
+                                color: t.text,
+                              ),
+                              decoration: const InputDecoration(
+                                border: InputBorder.none,
+                                contentPadding: EdgeInsets.all(14),
+                              ),
+                            ),
+        ),
+      ],
+    );
+  }
+}
+
+class _WorkspaceTabSwitch extends StatelessWidget {
+  const _WorkspaceTabSwitch({
+    required this.activeTab,
+    required this.onChanged,
+  });
+
+  final String activeTab;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final idx = activeTab == 'terminal' ? 1 : 0;
+
+    return Container(
+      width: 216,
+      height: 34,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: t.border),
+      ),
+      child: LayoutBuilder(
+        builder: (_, constraints) {
+          final slotW = constraints.maxWidth / 2;
+          return Stack(
+            children: [
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 280),
+                curve: EnsembleSprings.springCurve,
+                left: slotW * idx,
+                top: 0,
+                bottom: 0,
+                width: slotW,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: t.text,
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x22000000),
+                        blurRadius: 4,
+                        offset: Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SizedBox.expand(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onChanged('files'),
+                        child: Center(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Icon(
+                                LucideIcons.folderTree,
+                                size: 13.5,
+                                color: idx == 0 ? t.bg : t.textSecondary,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Files',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    height: 1.0,
+                                    fontWeight: FontWeight.w500,
+                                    color: idx == 0 ? t.bg : t.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    ),
+                    Expanded(
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onChanged('terminal'),
+                        child: Center(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Icon(
+                                LucideIcons.terminal,
+                                size: 13.5,
+                                color: idx == 1 ? t.bg : t.textSecondary,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Terminal',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    height: 1.0,
+                                    fontWeight: FontWeight.w500,
+                                    color: idx == 1 ? t.bg : t.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _WorkspaceTerminalView extends StatefulWidget {
+  const _WorkspaceTerminalView({
+    required this.conversationId,
+    required this.apiClient,
+    required this.isActive,
+  });
+
+  final String conversationId;
+  final EnsembleApiClient apiClient;
+  final bool isActive;
+
+  @override
+  State<_WorkspaceTerminalView> createState() => _WorkspaceTerminalViewState();
+}
+
+class _WorkspaceTerminalViewState extends State<_WorkspaceTerminalView>
+    with WidgetsBindingObserver {
+  late final Terminal _terminal;
+  final FocusNode _focusNode = FocusNode();
+  WebSocket? _ws;
+  String _status = 'connecting'; // connecting | ready | exited | error
+  String? _error;
+  bool _ctrlActive = false;
+  bool _altActive = false;
+  double _fontSize = 13.0;
+  int _lastCols = 80;
+  int _lastRows = 24;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _terminal = Terminal(maxLines: 5000);
+    _terminal.onOutput = _handleTerminalOutput;
+    _terminal.onResize = (cols, rows, _, _) {
+      _lastCols = cols > 0 ? cols : _lastCols;
+      _lastRows = rows > 0 ? rows : _lastRows;
+      _sendWsResize(_lastCols, _lastRows);
+    };
+    _connect();
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (mounted) setState(() {});
+  }
+
+  void _handleTerminalOutput(String raw) {
+    final sock = _ws;
+    if (sock == null || sock.readyState != WebSocket.open) return;
+
+    var out = raw;
+    if (_ctrlActive && out.length == 1) {
+      final code = out.toUpperCase().codeUnitAt(0);
+      if (code >= 64 && code <= 95) {
+        out = String.fromCharCode(code - 64);
+      }
+      setState(() => _ctrlActive = false);
+    }
+    if (_altActive) {
+      out = '\x1b$out';
+      setState(() => _altActive = false);
+    }
+    sock.add(jsonEncode({'type': 'input', 'data': out}));
+  }
+
+  void _sendWsResize(int cols, int rows) {
+    final sock = _ws;
+    if (sock == null || sock.readyState != WebSocket.open) return;
+    final c = cols.clamp(20, 400);
+    final r = rows.clamp(6, 200);
+    sock.add(jsonEncode({'type': 'resize', 'cols': c, 'rows': r}));
+  }
+
+  @override
+  void didUpdateWidget(covariant _WorkspaceTerminalView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.conversationId != widget.conversationId) {
+      _disconnect();
+      _terminal.write('\x1bc');
+      _connect();
+    } else if (widget.isActive && !oldWidget.isActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _sendWsResize(_terminal.viewWidth, _terminal.viewHeight);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _focusNode.dispose();
+    _disconnect();
+    super.dispose();
+  }
+
+  void _disconnect() {
+    final sock = _ws;
+    _ws = null;
+    try {
+      sock?.close();
+    } catch (_) {}
+  }
+
+  Future<void> _connect() async {
+    setState(() {
+      _status = 'connecting';
+      _error = null;
+    });
+
+    final cookie = widget.apiClient.sessionCookie ?? '';
+    final cols = _terminal.viewWidth > 0 ? _terminal.viewWidth : _lastCols;
+    final rows = _terminal.viewHeight > 0 ? _terminal.viewHeight : _lastRows;
+    final uri = widget.apiClient.wsUriFor('/ws/workspace-terminal', {
+      'conversationId': widget.conversationId,
+      'cols': '$cols',
+      'rows': '$rows',
+    });
+
+    try {
+      final ws = await WebSocket.connect(
+        uri.toString(),
+        headers: {if (cookie.isNotEmpty) 'Cookie': cookie},
+      ).timeout(const Duration(seconds: 12));
+      if (!mounted) {
+        await ws.close();
+        return;
+      }
+      _ws = ws;
+
+      ws.listen(
+        (raw) {
+          if (raw is! String) return;
+          try {
+            final msg = jsonDecode(raw) as Map<String, dynamic>;
+            final type = msg['type']?.toString();
+            if (type == 'ready') {
+              if (mounted) setState(() => _status = 'ready');
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) {
+                  _sendWsResize(
+                    _terminal.viewWidth > 0 ? _terminal.viewWidth : _lastCols,
+                    _terminal.viewHeight > 0 ? _terminal.viewHeight : _lastRows,
+                  );
+                }
+              });
+            } else if (type == 'output') {
+              final data = msg['data']?.toString() ?? '';
+              _terminal.write(data);
+            } else if (type == 'exit') {
+              if (mounted) setState(() => _status = 'exited');
+              _terminal.write('\r\n\x1b[90m[Process exited]\x1b[0m\r\n');
+            } else if (type == 'error') {
+              final err = msg['error']?.toString() ?? 'Terminal error';
+              if (mounted) {
+                setState(() {
+                  _status = 'error';
+                  _error = err;
+                });
+              }
+              _terminal.write('\r\n\x1b[31m$err\x1b[0m\r\n');
+            }
+          } catch (_) {}
+        },
+        onDone: () {
+          if (_ws == ws && mounted) {
+            setState(() => _status = 'exited');
+          }
+        },
+        onError: (Object err) {
+          if (_ws == ws && mounted) {
+            setState(() {
+              _status = 'error';
+              _error = err.toString();
+            });
+          }
+        },
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _status = 'error';
+          _error = 'Failed to connect terminal: $e';
+        });
+      }
+    }
+  }
+
+  void _sendSequence(String seq) {
+    final sock = _ws;
+    if (sock != null && sock.readyState == WebSocket.open) {
+      final out = _altActive && !seq.startsWith('\x1b') ? '\x1b$seq' : seq;
+      sock.add(jsonEncode({'type': 'input', 'data': out}));
+    }
+    if (_ctrlActive || _altActive) {
+      setState(() {
+        _ctrlActive = false;
+        _altActive = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final view = View.of(context);
+    final rawKbHeight = view.viewInsets.bottom / view.devicePixelRatio;
+    final keyboardOpen = widget.isActive && rawKbHeight > 40;
+
+    return Column(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          color: const Color(0xFF141414),
+          child: Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: _status == 'ready'
+                      ? EnsembleTokens.mint
+                      : _status == 'connecting'
+                          ? const Color(0xFFF59E0B)
+                          : const Color(0xFFF43F5E),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                _status == 'ready'
+                    ? 'bash'
+                    : _status == 'connecting'
+                        ? 'Connecting...'
+                        : (_error ?? 'Disconnected'),
+                style: const TextStyle(
+                  fontFamily: 'JetBrainsMono',
+                  fontSize: 11.5,
+                  color: Color(0xFFB4B4B4),
+                ),
+              ),
+              const Spacer(),
+              // Font / terminal grid resize controls + restart
+              InkWell(
+                mouseCursor: SystemMouseCursors.click,
+                onTap: () => setState(() => _fontSize = (_fontSize - 1).clamp(9.0, 20.0)),
+                borderRadius: BorderRadius.circular(6),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Text(
+                    'A-',
+                    style: TextStyle(
+                      fontFamily: 'JetBrainsMono',
+                      fontSize: 11,
+                      color: Color(0xFFB4B4B4),
+                    ),
+                  ),
+                ),
+              ),
+              InkWell(
+                mouseCursor: SystemMouseCursors.click,
+                onTap: () => setState(() => _fontSize = (_fontSize + 1).clamp(9.0, 20.0)),
+                borderRadius: BorderRadius.circular(6),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Text(
+                    'A+',
+                    style: TextStyle(
+                      fontFamily: 'JetBrainsMono',
+                      fontSize: 11,
+                      color: Color(0xFFB4B4B4),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              TextButton.icon(
+                onPressed: () {
+                  _disconnect();
+                  _terminal.write('\x1bc');
+                  _connect();
+                },
+                icon: const Icon(LucideIcons.rotateCcw,
+                    size: 13, color: Color(0xFFB4B4B4)),
+                label: const Text(
+                  'Restart',
+                  style: TextStyle(fontSize: 11.5, color: Color(0xFFB4B4B4)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Container(
+            color: const Color(0xFF0E0E0E),
+            child: TerminalView(
+              _terminal,
+              focusNode: _focusNode,
+              autofocus: false,
+              autoResize: true,
+              padding: const EdgeInsets.all(6),
+              textStyle: TerminalStyle(
+                fontFamily: 'JetBrainsMono',
+                fontSize: _fontSize,
+              ),
+            ),
+          ),
+        ),
+        // Full-width terminal key bar shown ONLY while software keyboard is open
+        if (keyboardOpen)
+          Material(
+            color: t.sidebar,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: t.border)),
+              ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _TermKeyButton(
+                    label: 'Ctrl',
+                    active: _ctrlActive,
+                    onTap: () {
+                      setState(() => _ctrlActive = !_ctrlActive);
+                      _focusNode.requestFocus();
+                    },
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _TermKeyButton(
+                    label: 'Alt',
+                    active: _altActive,
+                    onTap: () {
+                      setState(() => _altActive = !_altActive);
+                      _focusNode.requestFocus();
+                    },
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _TermKeyButton(
+                    label: 'Esc',
+                    onTap: () => _sendSequence('\x1b'),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _TermKeyButton(
+                    label: 'Tab',
+                    onTap: () => _sendSequence('\t'),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _TermKeyButton(
+                    label: '←',
+                    onTap: () => _sendSequence('\x1b[D'),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _TermKeyButton(
+                    label: '↑',
+                    onTap: () => _sendSequence('\x1b[A'),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _TermKeyButton(
+                    label: '↓',
+                    onTap: () => _sendSequence('\x1b[B'),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _TermKeyButton(
+                    label: '→',
+                    onTap: () => _sendSequence('\x1b[C'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          ),
+      ],
+    );
+  }
+}
+
+class _TermKeyButton extends StatelessWidget {
+  const _TermKeyButton({
+    required this.label,
+    required this.onTap,
+    this.active = false,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        mouseCursor: SystemMouseCursors.click,
+        onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        height: 34,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: active ? EnsembleTokens.mint : t.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active ? EnsembleTokens.mint : t.border,
+          ),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          style: TextStyle(
+            fontFamily: 'JetBrainsMono',
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            color: active ? Colors.black : t.text,
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+}

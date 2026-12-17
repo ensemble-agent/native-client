@@ -1,0 +1,1780 @@
+import 'dart:typed_data';
+
+enum PermissionPolicy {
+  ask('ask', 'Ask before actions'),
+  autoRead('auto-read', 'Auto-approve reads'),
+  autoAll('auto-all', 'Auto-approve all');
+
+  const PermissionPolicy(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static PermissionPolicy? parse(Object? raw) {
+    if (raw == 'ask') return PermissionPolicy.ask;
+    if (raw == 'auto-read') return PermissionPolicy.autoRead;
+    if (raw == 'auto-all') return PermissionPolicy.autoAll;
+    return null;
+  }
+}
+
+enum ThinkingLevel {
+  off('off', 'Off'),
+  minimal('minimal', 'Min'),
+  low('low', 'Low'),
+  medium('medium', 'Med'),
+  high('high', 'High'),
+  xhigh('xhigh', 'XHigh'),
+  max('max', 'Max');
+
+  const ThinkingLevel(this.wire, this.shortLabel);
+  final String wire;
+  final String shortLabel;
+
+  static ThinkingLevel? parse(Object? raw) {
+    for (final v in values) {
+      if (v.wire == raw) return v;
+    }
+    return null;
+  }
+}
+
+enum ModelIconKey {
+  gemini('gemini'),
+  claude('claude'),
+  openai('openai'),
+  codex('codex'),
+  opencode('opencode'),
+  deepseek('deepseek'),
+  qwen('qwen'),
+  glm('glm'),
+  grok('grok'),
+  kimi('kimi'),
+  minimax('minimax'),
+  llama('llama'),
+  mistral('mistral'),
+  cohere('cohere'),
+  perplexity('perplexity'),
+  nvidia('nvidia'),
+  phi('phi'),
+  nova('nova'),
+  ensemble('ensemble'),
+  sandbox('sandbox'),
+  agent('agent'),
+  spark('spark');
+
+  const ModelIconKey(this.wire);
+  final String wire;
+
+  static ModelIconKey parse(Object? raw) {
+    for (final v in values) {
+      if (v.wire == raw) return v;
+    }
+    return ModelIconKey.spark;
+  }
+}
+
+class UserPublic {
+  const UserPublic({
+    required this.id,
+    required this.username,
+    required this.email,
+    required this.role,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String username;
+  final String email;
+  final String role;
+  final int createdAt;
+
+  factory UserPublic.fromJson(Map<String, dynamic> json) {
+    return UserPublic(
+      id: json['id']?.toString() ?? '',
+      username: json['username']?.toString() ?? '',
+      email: json['email']?.toString() ?? '',
+      role: json['role']?.toString() ?? 'user',
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AuthStatusResponse {
+  const AuthStatusResponse({
+    required this.user,
+    required this.hasUsers,
+    required this.allowRegistration,
+    required this.workspaceExplorerEnabled,
+    required this.artifactsEnabled,
+    required this.maxUploadSizeMb,
+    required this.modelPickerSplitByProvider,
+    required this.tasksEnabled,
+    required this.projectsEnabled,
+    required this.contextIndicatorEnabled,
+    required this.autoCompactEnabled,
+    required this.voiceInputEnabled,
+    required this.ttsEnabled,
+    required this.liveVoiceEnabled,
+    required this.liveVoiceCameraEnabled,
+    required this.draftsEnabled,
+    required this.fileUploadsEnabled,
+    this.chatSharingEnabled = true,
+    this.allowPublicChatSharing = true,
+  });
+
+  final UserPublic? user;
+  final bool hasUsers;
+  final bool allowRegistration;
+  final bool workspaceExplorerEnabled;
+  final bool artifactsEnabled;
+  final int maxUploadSizeMb;
+  final bool modelPickerSplitByProvider;
+  final bool tasksEnabled;
+  final bool projectsEnabled;
+  final bool contextIndicatorEnabled;
+  final bool autoCompactEnabled;
+  final bool voiceInputEnabled;
+  final bool ttsEnabled;
+  final bool liveVoiceEnabled;
+  final bool liveVoiceCameraEnabled;
+  final bool draftsEnabled;
+  final bool fileUploadsEnabled;
+  final bool chatSharingEnabled;
+  final bool allowPublicChatSharing;
+
+  factory AuthStatusResponse.fromJson(Map<String, dynamic> json) {
+    final userJson = json['user'];
+    return AuthStatusResponse(
+      user: userJson is Map<String, dynamic> ? UserPublic.fromJson(userJson) : null,
+      hasUsers: json['hasUsers'] as bool? ?? true,
+      allowRegistration: json['allowRegistration'] as bool? ?? true,
+      workspaceExplorerEnabled: json['workspaceExplorerEnabled'] as bool? ?? true,
+      artifactsEnabled: json['artifactsEnabled'] as bool? ?? true,
+      maxUploadSizeMb: (json['maxUploadSizeMb'] as num?)?.toInt() ?? 25,
+      modelPickerSplitByProvider: json['modelPickerSplitByProvider'] as bool? ?? true,
+      tasksEnabled: json['tasksEnabled'] as bool? ?? true,
+      projectsEnabled: json['projectsEnabled'] as bool? ?? true,
+      contextIndicatorEnabled: json['contextIndicatorEnabled'] as bool? ?? true,
+      autoCompactEnabled: json['autoCompactEnabled'] as bool? ?? true,
+      voiceInputEnabled: json['voiceInputEnabled'] as bool? ?? true,
+      ttsEnabled: json['ttsEnabled'] as bool? ?? true,
+      liveVoiceEnabled: json['liveVoiceEnabled'] as bool? ?? false,
+      liveVoiceCameraEnabled: json['liveVoiceCameraEnabled'] as bool? ?? false,
+      draftsEnabled: json['draftsEnabled'] as bool? ?? true,
+      fileUploadsEnabled: json['fileUploadsEnabled'] as bool? ?? true,
+      chatSharingEnabled: json['chatSharingEnabled'] as bool? ?? true,
+      allowPublicChatSharing: json['allowPublicChatSharing'] as bool? ?? true,
+    );
+  }
+}
+
+enum ChatShareMode {
+  public('public'),
+  registered('registered');
+
+  const ChatShareMode(this.wire);
+  final String wire;
+
+  static ChatShareMode? parse(Object? raw) {
+    if (raw == 'public') return ChatShareMode.public;
+    if (raw == 'registered') return ChatShareMode.registered;
+    return null;
+  }
+}
+
+class SharedChatPayload {
+  const SharedChatPayload({
+    required this.token,
+    required this.mode,
+    required this.title,
+    required this.ownerUsername,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.messages,
+  });
+
+  final String token;
+  final ChatShareMode mode;
+  final String title;
+  final String ownerUsername;
+  final int createdAt;
+  final int updatedAt;
+  final List<ChatMessage> messages;
+
+  factory SharedChatPayload.fromJson(Map<String, dynamic> json) {
+    final owner = json['owner'];
+    final rawMsgs = json['messages'] as List? ?? const [];
+    return SharedChatPayload(
+      token: json['token']?.toString() ?? '',
+      mode: ChatShareMode.parse(json['mode']) ?? ChatShareMode.registered,
+      title: json['title']?.toString() ?? 'Shared chat',
+      ownerUsername: owner is Map<String, dynamic>
+          ? (owner['username']?.toString() ?? 'Unknown')
+          : 'Unknown',
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
+      messages: rawMsgs
+          .whereType<Map<String, dynamic>>()
+          .map(ChatMessage.fromJson)
+          .toList(),
+    );
+  }
+}
+
+class WorkspaceFileEntry {
+  const WorkspaceFileEntry({
+    required this.name,
+    required this.path,
+    required this.isDirectory,
+    required this.size,
+    required this.modifiedAt,
+  });
+
+  final String name;
+  final String path;
+  final bool isDirectory;
+  final int size;
+  final int modifiedAt;
+
+  factory WorkspaceFileEntry.fromJson(Map<String, dynamic> json) {
+    return WorkspaceFileEntry(
+      name: json['name']?.toString() ?? '',
+      path: json['path']?.toString() ?? '',
+      isDirectory: json['isDirectory'] as bool? ?? false,
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      modifiedAt: (json['modifiedAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class WorkspaceFileContent {
+  const WorkspaceFileContent({
+    required this.path,
+    required this.name,
+    required this.size,
+    required this.modifiedAt,
+    required this.mimeType,
+    required this.isBinary,
+    required this.tooLarge,
+    required this.content,
+  });
+
+  final String path;
+  final String name;
+  final int size;
+  final int modifiedAt;
+  final String mimeType;
+  final bool isBinary;
+  final bool tooLarge;
+  final String content;
+
+  factory WorkspaceFileContent.fromJson(Map<String, dynamic> json) {
+    return WorkspaceFileContent(
+      path: json['path']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      modifiedAt: (json['modifiedAt'] as num?)?.toInt() ?? 0,
+      mimeType: json['mimeType']?.toString() ?? 'text/plain',
+      isBinary: json['isBinary'] as bool? ?? false,
+      tooLarge: json['tooLarge'] as bool? ?? false,
+      content: json['content']?.toString() ?? '',
+    );
+  }
+}
+
+class LiveVoiceState {
+  const LiveVoiceState({
+    this.status = 'connecting', // connecting | listening | speaking | error | closed
+    this.conversationId,
+    this.model = '',
+    this.liveModel = '',
+    this.muted = false,
+    this.delegating = false,
+    this.delegatingPrompt = '',
+    this.userTranscript = '',
+    this.assistantTranscript = '',
+    this.micLevel = 0.0,
+    this.error,
+  });
+
+  final String status;
+  final String? conversationId;
+  final String model;
+  final String liveModel;
+  final bool muted;
+  final bool delegating;
+  final String delegatingPrompt;
+  final String userTranscript;
+  final String assistantTranscript;
+  final double micLevel;
+  final String? error;
+
+  LiveVoiceState copyWith({
+    String? status,
+    String? conversationId,
+    String? model,
+    String? liveModel,
+    bool? muted,
+    bool? delegating,
+    String? delegatingPrompt,
+    String? userTranscript,
+    String? assistantTranscript,
+    double? micLevel,
+    String? error,
+  }) {
+    return LiveVoiceState(
+      status: status ?? this.status,
+      conversationId: conversationId ?? this.conversationId,
+      model: model ?? this.model,
+      liveModel: liveModel ?? this.liveModel,
+      muted: muted ?? this.muted,
+      delegating: delegating ?? this.delegating,
+      delegatingPrompt: delegatingPrompt ?? this.delegatingPrompt,
+      userTranscript: userTranscript ?? this.userTranscript,
+      assistantTranscript: assistantTranscript ?? this.assistantTranscript,
+      micLevel: micLevel ?? this.micLevel,
+      error: error,
+    );
+  }
+}
+
+class AcpCommandInfo {
+  const AcpCommandInfo({
+    required this.name,
+    required this.description,
+    this.inputHint,
+  });
+
+  final String name;
+  final String description;
+  final String? inputHint;
+
+  factory AcpCommandInfo.fromJson(Map<String, dynamic> json) {
+    return AcpCommandInfo(
+      name: json['name']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      inputHint: json['inputHint']?.toString(),
+    );
+  }
+}
+
+class UserModelOption {
+  const UserModelOption({
+    required this.id,
+    required this.displayName,
+    required this.iconKey,
+    this.providerGroup,
+    this.description,
+    this.thinkingLevels,
+    this.defaultThinkingLevel,
+    this.accessScope,
+    this.kind,
+    this.isHidden = false,
+    this.contextWindowTokens,
+    this.defaultPermissionPolicy,
+    this.maxPermissionPolicy,
+    this.userPermissionPolicy,
+  });
+
+  final String id;
+  final String displayName;
+  final ModelIconKey iconKey;
+  final String? providerGroup;
+  final String? description;
+  final List<ThinkingLevel>? thinkingLevels;
+  final ThinkingLevel? defaultThinkingLevel;
+  final String? accessScope;
+  final String? kind;
+  final bool isHidden;
+  final int? contextWindowTokens;
+  final PermissionPolicy? defaultPermissionPolicy;
+  final PermissionPolicy? maxPermissionPolicy;
+  final PermissionPolicy? userPermissionPolicy;
+
+  factory UserModelOption.fromJson(Map<String, dynamic> json) {
+    final rawLevels = json['thinkingLevels'];
+    final levels = rawLevels is List
+        ? rawLevels
+            .map(ThinkingLevel.parse)
+            .whereType<ThinkingLevel>()
+            .toList()
+        : null;
+    return UserModelOption(
+      id: json['id']?.toString() ?? '',
+      displayName: json['displayName']?.toString() ?? 'Model',
+      iconKey: ModelIconKey.parse(json['iconKey']),
+      providerGroup: json['providerGroup']?.toString(),
+      description: json['description']?.toString(),
+      thinkingLevels: levels,
+      defaultThinkingLevel: ThinkingLevel.parse(json['defaultThinkingLevel']),
+      accessScope: json['accessScope']?.toString(),
+      kind: json['kind']?.toString(),
+      isHidden: json['isHidden'] as bool? ?? false,
+      contextWindowTokens: (json['contextWindowTokens'] as num?)?.toInt(),
+      defaultPermissionPolicy: PermissionPolicy.parse(json['defaultPermissionPolicy']),
+      maxPermissionPolicy: PermissionPolicy.parse(json['maxPermissionPolicy']),
+      userPermissionPolicy: PermissionPolicy.parse(json['userPermissionPolicy']),
+    );
+  }
+
+  Map<String, dynamic> toCompactJson() => {
+        'id': id,
+        'displayName': displayName,
+        'iconKey': iconKey.wire,
+        if (providerGroup != null) 'providerGroup': providerGroup,
+        if (description != null) 'description': description,
+      };
+}
+
+class ModelProviderGroup {
+  const ModelProviderGroup({
+    required this.key,
+    required this.label,
+    required this.iconKey,
+    required this.order,
+    required this.models,
+  });
+
+  final String key;
+  final String label;
+  final ModelIconKey iconKey;
+  final int order;
+  final List<UserModelOption> models;
+}
+
+class ProviderGroupMeta {
+  const ProviderGroupMeta(this.key, this.label, this.iconKey, this.order);
+  final String key;
+  final String label;
+  final ModelIconKey iconKey;
+  final int order;
+}
+
+const Map<ModelIconKey, ProviderGroupMeta> _iconToGroup = {
+  ModelIconKey.agent: ProviderGroupMeta('your-agents', 'Your Agents', ModelIconKey.agent, 5),
+  ModelIconKey.gemini: ProviderGroupMeta('gemini', 'Gemini', ModelIconKey.gemini, 10),
+  ModelIconKey.openai: ProviderGroupMeta('openai', 'GPT / OpenAI', ModelIconKey.openai, 20),
+  ModelIconKey.claude: ProviderGroupMeta('claude', 'Claude', ModelIconKey.claude, 30),
+  ModelIconKey.deepseek: ProviderGroupMeta('deepseek', 'DeepSeek', ModelIconKey.deepseek, 40),
+  ModelIconKey.qwen: ProviderGroupMeta('qwen', 'Qwen', ModelIconKey.qwen, 50),
+  ModelIconKey.glm: ProviderGroupMeta('glm', 'GLM', ModelIconKey.glm, 55),
+  ModelIconKey.codex: ProviderGroupMeta('codex', 'Codex', ModelIconKey.codex, 60),
+  ModelIconKey.grok: ProviderGroupMeta('grok', 'Grok', ModelIconKey.grok, 65),
+  ModelIconKey.kimi: ProviderGroupMeta('kimi', 'Kimi', ModelIconKey.kimi, 68),
+  ModelIconKey.llama: ProviderGroupMeta('llama', 'Llama', ModelIconKey.llama, 70),
+  ModelIconKey.mistral: ProviderGroupMeta('mistral', 'Mistral', ModelIconKey.mistral, 80),
+  ModelIconKey.opencode: ProviderGroupMeta('opencode', 'OpenCode', ModelIconKey.opencode, 90),
+  ModelIconKey.minimax: ProviderGroupMeta('minimax', 'MiniMax', ModelIconKey.minimax, 92),
+  ModelIconKey.nvidia: ProviderGroupMeta('nvidia', 'NVIDIA', ModelIconKey.nvidia, 94),
+  ModelIconKey.phi: ProviderGroupMeta('phi', 'Phi', ModelIconKey.phi, 95),
+  ModelIconKey.cohere: ProviderGroupMeta('cohere', 'Cohere', ModelIconKey.cohere, 96),
+  ModelIconKey.perplexity: ProviderGroupMeta('perplexity', 'Perplexity', ModelIconKey.perplexity, 97),
+  ModelIconKey.nova: ProviderGroupMeta('nova', 'Nova', ModelIconKey.nova, 98),
+  ModelIconKey.ensemble: ProviderGroupMeta('ensemble', 'Ensemble', ModelIconKey.ensemble, 100),
+  ModelIconKey.sandbox: ProviderGroupMeta('ensemble', 'Ensemble', ModelIconKey.ensemble, 100),
+};
+
+ProviderGroupMeta resolveModelProviderGroup(UserModelOption model) {
+  final customGroup = model.providerGroup?.trim();
+  if (customGroup != null && customGroup.isNotEmpty) {
+    return ProviderGroupMeta(
+      'custom:${customGroup.toLowerCase()}',
+      customGroup,
+      model.iconKey,
+      50,
+    );
+  }
+  if (model.kind == 'agent') {
+    return _iconToGroup[ModelIconKey.agent]!;
+  }
+  final meta = _iconToGroup[model.iconKey];
+  if (meta != null) return meta;
+  return const ProviderGroupMeta('other', 'Other', ModelIconKey.spark, 110);
+}
+
+List<ModelProviderGroup> groupModelsByProvider(List<UserModelOption> models) {
+  final buckets = <String, ({ProviderGroupMeta meta, List<UserModelOption> models})>{};
+  for (final model in models) {
+    final meta = resolveModelProviderGroup(model);
+    final existing = buckets[meta.key];
+    if (existing == null) {
+      buckets[meta.key] = (meta: meta, models: [model]);
+    } else {
+      existing.models.add(model);
+    }
+  }
+  final list = buckets.values
+      .map(
+        (b) => ModelProviderGroup(
+          key: b.meta.key,
+          label: b.meta.label,
+          iconKey: b.meta.iconKey,
+          order: b.meta.order,
+          models: b.models,
+        ),
+      )
+      .toList();
+  list.sort((a, b) {
+    final cmp = a.order.compareTo(b.order);
+    return cmp != 0 ? cmp : a.label.compareTo(b.label);
+  });
+  return list;
+}
+
+class Project {
+  const Project({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.instructions,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+  final String instructions;
+  final int createdAt;
+  final int updatedAt;
+
+  factory Project.fromJson(Map<String, dynamic> json) {
+    return Project(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      instructions: json['instructions']?.toString() ?? '',
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class Conversation {
+  const Conversation({
+    required this.id,
+    required this.userId,
+    this.projectId,
+    required this.title,
+    required this.modelEntryId,
+    required this.permissionPolicy,
+    this.thinkingLevel,
+    this.containerName,
+    required this.containerStatus,
+    this.pinned = false,
+    this.messageCount,
+    this.isRunning = false,
+    this.shareMode,
+    this.shareToken,
+    this.sharedAt,
+    this.shareExpiresAt,
+    this.shareOneTime = false,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String userId;
+  final String? projectId;
+  final String title;
+  final String modelEntryId;
+  final PermissionPolicy permissionPolicy;
+  final ThinkingLevel? thinkingLevel;
+  final String? containerName;
+  final String containerStatus;
+  final bool pinned;
+  final int? messageCount;
+  final bool isRunning;
+  final ChatShareMode? shareMode;
+  final String? shareToken;
+  final int? sharedAt;
+  final int? shareExpiresAt;
+  final bool shareOneTime;
+  final int createdAt;
+  final int updatedAt;
+
+  Conversation copyWith({
+    String? title,
+    String? modelEntryId,
+    PermissionPolicy? permissionPolicy,
+    ThinkingLevel? thinkingLevel,
+    String? containerStatus,
+    bool? pinned,
+    int? messageCount,
+    bool? isRunning,
+    ChatShareMode? shareMode,
+    bool clearShareMode = false,
+    String? shareToken,
+    bool clearShareToken = false,
+    int? sharedAt,
+    int? shareExpiresAt,
+    bool clearShareExpiresAt = false,
+    bool? shareOneTime,
+    int? updatedAt,
+  }) {
+    return Conversation(
+      id: id,
+      userId: userId,
+      projectId: projectId,
+      title: title ?? this.title,
+      modelEntryId: modelEntryId ?? this.modelEntryId,
+      permissionPolicy: permissionPolicy ?? this.permissionPolicy,
+      thinkingLevel: thinkingLevel ?? this.thinkingLevel,
+      containerName: containerName,
+      containerStatus: containerStatus ?? this.containerStatus,
+      pinned: pinned ?? this.pinned,
+      messageCount: messageCount ?? this.messageCount,
+      isRunning: isRunning ?? this.isRunning,
+      shareMode: clearShareMode ? null : (shareMode ?? this.shareMode),
+      shareToken: clearShareToken ? null : (shareToken ?? this.shareToken),
+      sharedAt: clearShareMode ? null : (sharedAt ?? this.sharedAt),
+      shareExpiresAt:
+          clearShareExpiresAt ? null : (shareExpiresAt ?? this.shareExpiresAt),
+      shareOneTime: shareOneTime ?? this.shareOneTime,
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  factory Conversation.fromJson(Map<String, dynamic> json) {
+    return Conversation(
+      id: json['id']?.toString() ?? '',
+      userId: json['userId']?.toString() ?? '',
+      projectId: json['projectId']?.toString(),
+      title: json['title']?.toString() ?? 'New chat',
+      modelEntryId: json['modelEntryId']?.toString() ?? '',
+      permissionPolicy:
+          PermissionPolicy.parse(json['permissionPolicy']) ?? PermissionPolicy.ask,
+      thinkingLevel: ThinkingLevel.parse(json['thinkingLevel']),
+      containerName: json['containerName']?.toString(),
+      containerStatus: json['containerStatus']?.toString() ?? 'none',
+      pinned: json['pinned'] as bool? ?? false,
+      messageCount: (json['messageCount'] as num?)?.toInt(),
+      isRunning: json['isRunning'] as bool? ?? false,
+      shareMode: ChatShareMode.parse(json['shareMode']),
+      shareToken: json['shareToken']?.toString(),
+      sharedAt: (json['sharedAt'] as num?)?.toInt(),
+      shareExpiresAt: (json['shareExpiresAt'] as num?)?.toInt(),
+      shareOneTime: json['shareOneTime'] as bool? ?? false,
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class ChatAttachment {
+  const ChatAttachment({
+    required this.id,
+    required this.name,
+    required this.workspacePath,
+    required this.mimeType,
+    required this.size,
+    required this.category,
+    required this.attachedToContext,
+  });
+
+  final String id;
+  final String name;
+  final String workspacePath;
+  final String mimeType;
+  final int size;
+  final String category;
+  final bool attachedToContext;
+
+  factory ChatAttachment.fromJson(Map<String, dynamic> json) {
+    return ChatAttachment(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      workspacePath: json['workspacePath']?.toString() ?? '',
+      mimeType: json['mimeType']?.toString() ?? 'application/octet-stream',
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      category: json['category']?.toString() ?? 'binary',
+      attachedToContext: json['attachedToContext'] as bool? ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'workspacePath': workspacePath,
+        'mimeType': mimeType,
+        'size': size,
+        'category': category,
+        'attachedToContext': attachedToContext,
+      };
+}
+
+class PendingComposerAttachment {
+  const PendingComposerAttachment({
+    required this.localId,
+    required this.name,
+    required this.size,
+    required this.mimeType,
+    required this.status,
+    this.bytes,
+    this.filePath,
+    this.error,
+    this.attachment,
+  });
+
+  final String localId;
+  final String name;
+  final int size;
+  final String mimeType;
+  final String status; // 'staged' | 'uploading' | 'ready' | 'error'
+  final Uint8List? bytes;
+  final String? filePath;
+  final String? error;
+  final ChatAttachment? attachment;
+
+  PendingComposerAttachment copyWith({
+    String? status,
+    String? error,
+    ChatAttachment? attachment,
+  }) {
+    return PendingComposerAttachment(
+      localId: localId,
+      name: name,
+      size: size,
+      mimeType: mimeType,
+      status: status ?? this.status,
+      bytes: bytes,
+      filePath: filePath,
+      error: error,
+      attachment: attachment ?? this.attachment,
+    );
+  }
+}
+
+class PlanEntryItem {
+  const PlanEntryItem({
+    this.id,
+    required this.content,
+    required this.priority,
+    required this.status,
+    this.activeForm,
+  });
+
+  final String? id;
+  final String content;
+  final String priority;
+  final String status; // 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'failed'
+  final String? activeForm;
+
+  factory PlanEntryItem.fromJson(Map<String, dynamic> json) {
+    return PlanEntryItem(
+      id: json['id']?.toString(),
+      content: json['content']?.toString() ?? '',
+      priority: json['priority']?.toString() ?? 'medium',
+      status: json['status']?.toString() ?? 'pending',
+      activeForm: json['activeForm']?.toString(),
+    );
+  }
+}
+
+class ToolCallContentPart {
+  const ToolCallContentPart({
+    required this.type,
+    this.text,
+    this.path,
+    this.oldText,
+    this.newText,
+  });
+
+  final String type;
+  final String? text;
+  final String? path;
+  final String? oldText;
+  final String? newText;
+
+  factory ToolCallContentPart.fromJson(Map<String, dynamic> json) {
+    return ToolCallContentPart(
+      type: json['type']?.toString() ?? 'text',
+      text: json['text']?.toString(),
+      path: json['path']?.toString(),
+      oldText: json['oldText']?.toString(),
+      newText: json['newText']?.toString(),
+    );
+  }
+}
+
+class ToolCallItem {
+  const ToolCallItem({
+    required this.toolCallId,
+    required this.title,
+    this.name,
+    this.kind,
+    required this.status,
+    this.rawInput,
+    this.rawOutput,
+    this.content = const [],
+  });
+
+  final String toolCallId;
+  final String title;
+  final String? name;
+  final String? kind;
+  final String status; // 'pending' | 'in_progress' | 'completed' | 'failed'
+  final Object? rawInput;
+  final Object? rawOutput;
+  final List<ToolCallContentPart> content;
+
+  factory ToolCallItem.fromJson(Map<String, dynamic> json) {
+    final partsRaw = json['content'];
+    return ToolCallItem(
+      toolCallId: json['toolCallId']?.toString() ?? '',
+      title: json['title']?.toString() ?? 'Tool',
+      name: json['name']?.toString(),
+      kind: json['kind']?.toString(),
+      status: json['status']?.toString() ?? 'pending',
+      rawInput: json['rawInput'],
+      rawOutput: json['rawOutput'],
+      content: partsRaw is List
+          ? partsRaw
+              .whereType<Map<String, dynamic>>()
+              .map(ToolCallContentPart.fromJson)
+              .toList()
+          : const [],
+    );
+  }
+}
+
+class PermissionOptionItem {
+  const PermissionOptionItem({
+    required this.optionId,
+    required this.name,
+    required this.kind,
+  });
+
+  final String optionId;
+  final String name;
+  final String kind;
+
+  factory PermissionOptionItem.fromJson(Map<String, dynamic> json) {
+    return PermissionOptionItem(
+      optionId: json['optionId']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? 'allow_once',
+    );
+  }
+}
+
+class PermissionRequestItem {
+  const PermissionRequestItem({
+    required this.requestId,
+    required this.sessionId,
+    this.toolTitle,
+    this.toolName,
+    this.toolRawInput,
+    required this.options,
+    required this.status,
+    this.selectedOptionId,
+  });
+
+  final String requestId;
+  final String sessionId;
+  final String? toolTitle;
+  final String? toolName;
+  final Object? toolRawInput;
+  final List<PermissionOptionItem> options;
+  final String status; // 'pending' | 'resolved' | 'cancelled'
+  final String? selectedOptionId;
+
+  PermissionRequestItem copyWith({String? status, String? selectedOptionId}) {
+    return PermissionRequestItem(
+      requestId: requestId,
+      sessionId: sessionId,
+      toolTitle: toolTitle,
+      toolName: toolName,
+      toolRawInput: toolRawInput,
+      options: options,
+      status: status ?? this.status,
+      selectedOptionId: selectedOptionId ?? this.selectedOptionId,
+    );
+  }
+
+  factory PermissionRequestItem.fromJson(Map<String, dynamic> json) {
+    final tc = json['toolCall'] is Map<String, dynamic>
+        ? json['toolCall'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final opts = json['options'] is List
+        ? (json['options'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(PermissionOptionItem.fromJson)
+            .toList()
+        : const <PermissionOptionItem>[];
+    return PermissionRequestItem(
+      requestId: json['requestId']?.toString() ?? '',
+      sessionId: json['sessionId']?.toString() ?? '',
+      toolTitle: tc['title']?.toString(),
+      toolName: tc['name']?.toString(),
+      toolRawInput: tc['rawInput'],
+      options: opts,
+      status: json['status']?.toString() ?? 'pending',
+      selectedOptionId: json['selectedOptionId']?.toString(),
+    );
+  }
+}
+
+class AcpTraceEntry {
+  const AcpTraceEntry({
+    required this.timestamp,
+    required this.direction,
+    required this.method,
+    required this.summary,
+  });
+
+  final int timestamp;
+  final String direction;
+  final String method;
+  final String summary;
+
+  factory AcpTraceEntry.fromJson(Map<String, dynamic> json) {
+    return AcpTraceEntry(
+      timestamp: (json['timestamp'] as num?)?.toInt() ?? 0,
+      direction: json['direction']?.toString() ?? 'system',
+      method: json['method']?.toString() ?? '',
+      summary: json['summary']?.toString() ?? '',
+    );
+  }
+}
+
+class ArtifactItem {
+  const ArtifactItem({
+    required this.id,
+    required this.conversationId,
+    required this.userId,
+    this.messageId,
+    required this.title,
+    required this.filePath,
+    required this.type,
+    this.language,
+    required this.content,
+    required this.version,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  final String id;
+  final String conversationId;
+  final String userId;
+  final String? messageId;
+  final String title;
+  final String filePath;
+  final String type; // 'html' | 'react' | 'svg' | 'mermaid' | 'markdown' | 'csv' | 'code'
+  final String? language;
+  final String content;
+  final int version;
+  final int createdAt;
+  final int updatedAt;
+
+  factory ArtifactItem.fromJson(Map<String, dynamic> json) {
+    return ArtifactItem(
+      id: json['id']?.toString() ?? '',
+      conversationId: json['conversationId']?.toString() ?? '',
+      userId: json['userId']?.toString() ?? '',
+      messageId: json['messageId']?.toString(),
+      title: json['title']?.toString() ?? 'Artifact',
+      filePath: json['filePath']?.toString() ?? '',
+      type: json['type']?.toString() ?? 'code',
+      language: json['language']?.toString(),
+      content: json['content']?.toString() ?? '',
+      version: (json['version'] as num?)?.toInt() ?? 1,
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class MessageBlock {
+  const MessageBlock({
+    required this.id,
+    required this.type,
+    this.text = '',
+    this.toolCallId,
+    this.artifactId,
+  });
+
+  final String id;
+  final String type; // 'thought' | 'text' | 'tool_call' | 'artifact'
+  final String text;
+  final String? toolCallId;
+  final String? artifactId;
+
+  MessageBlock copyWith({String? text}) {
+    return MessageBlock(
+      id: id,
+      type: type,
+      text: text ?? this.text,
+      toolCallId: toolCallId,
+      artifactId: artifactId,
+    );
+  }
+
+  factory MessageBlock.fromJson(Map<String, dynamic> json) {
+    return MessageBlock(
+      id: json['id']?.toString() ?? '',
+      type: json['type']?.toString() ?? 'text',
+      text: json['text']?.toString() ?? '',
+      toolCallId: json['toolCallId']?.toString(),
+      artifactId: json['artifactId']?.toString(),
+    );
+  }
+}
+
+class ChatMessage {
+  const ChatMessage({
+    required this.id,
+    required this.conversationId,
+    required this.userId,
+    required this.role,
+    required this.content,
+    this.attachments = const [],
+    this.thought,
+    this.blocks = const [],
+    this.toolCalls = const [],
+    this.plan = const [],
+    this.permissions = const [],
+    this.trace = const [],
+    this.modelEntryId,
+    this.modelDisplayName,
+    this.stopReason,
+    this.error,
+    this.isStreaming = false,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String conversationId;
+  final String userId;
+  final String role; // 'user' | 'assistant'
+  final String content;
+  final List<ChatAttachment> attachments;
+  final String? thought;
+  final List<MessageBlock> blocks;
+  final List<ToolCallItem> toolCalls;
+  final List<PlanEntryItem> plan;
+  final List<PermissionRequestItem> permissions;
+  final List<AcpTraceEntry> trace;
+  final String? modelEntryId;
+  final String? modelDisplayName;
+  final String? stopReason;
+  final String? error;
+  final bool isStreaming;
+  final int createdAt;
+
+  int get completenessScore =>
+      content.length +
+      (thought?.length ?? 0) +
+      blocks.length * 16 +
+      toolCalls.length * 32 +
+      plan.length * 16 +
+      permissions.length * 16;
+
+  ChatMessage copyWith({
+    String? content,
+    String? thought,
+    List<MessageBlock>? blocks,
+    List<ToolCallItem>? toolCalls,
+    List<PlanEntryItem>? plan,
+    List<PermissionRequestItem>? permissions,
+    List<AcpTraceEntry>? trace,
+    String? stopReason,
+    String? error,
+    bool? isStreaming,
+  }) {
+    return ChatMessage(
+      id: id,
+      conversationId: conversationId,
+      userId: userId,
+      role: role,
+      content: content ?? this.content,
+      attachments: attachments,
+      thought: thought ?? this.thought,
+      blocks: blocks ?? this.blocks,
+      toolCalls: toolCalls ?? this.toolCalls,
+      plan: plan ?? this.plan,
+      permissions: permissions ?? this.permissions,
+      trace: trace ?? this.trace,
+      modelEntryId: modelEntryId,
+      modelDisplayName: modelDisplayName,
+      stopReason: stopReason ?? this.stopReason,
+      error: error ?? this.error,
+      isStreaming: isStreaming ?? this.isStreaming,
+      createdAt: createdAt,
+    );
+  }
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    return ChatMessage(
+      id: json['id']?.toString() ?? '',
+      conversationId: json['conversationId']?.toString() ?? '',
+      userId: json['userId']?.toString() ?? '',
+      role: json['role']?.toString() ?? 'assistant',
+      content: json['content']?.toString() ?? '',
+      attachments: (json['attachments'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(ChatAttachment.fromJson)
+              .toList() ??
+          const [],
+      thought: json['thought']?.toString(),
+      blocks: (json['blocks'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(MessageBlock.fromJson)
+              .toList() ??
+          const [],
+      toolCalls: (json['toolCalls'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(ToolCallItem.fromJson)
+              .toList() ??
+          const [],
+      plan: (json['plan'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(PlanEntryItem.fromJson)
+              .toList() ??
+          const [],
+      permissions: (json['permissions'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(PermissionRequestItem.fromJson)
+              .toList() ??
+          const [],
+      trace: (json['trace'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(AcpTraceEntry.fromJson)
+              .toList() ??
+          const [],
+      modelEntryId: json['modelEntryId']?.toString(),
+      modelDisplayName: json['modelDisplayName']?.toString(),
+      stopReason: json['stopReason']?.toString(),
+      error: json['error']?.toString(),
+      isStreaming: json['isStreaming'] as bool? ?? false,
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class ContainerProgress {
+  const ContainerProgress({
+    required this.step,
+    required this.progress,
+    required this.label,
+  });
+
+  final String step;
+  final int progress;
+  final String label;
+
+  factory ContainerProgress.fromJson(Map<String, dynamic> json) {
+    return ContainerProgress(
+      step: json['step']?.toString() ?? 'container',
+      progress: (json['progress'] as num?)?.toInt() ?? 0,
+      label: json['label']?.toString() ?? 'Preparing workspace...',
+    );
+  }
+}
+
+class AcpModeOption {
+  const AcpModeOption({
+    required this.id,
+    required this.name,
+    this.description,
+  });
+
+  final String id;
+  final String name;
+  final String? description;
+
+  factory AcpModeOption.fromJson(Map<String, dynamic> json) {
+    return AcpModeOption(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      description: json['description']?.toString(),
+    );
+  }
+}
+
+class AcpModeState {
+  const AcpModeState({
+    required this.currentModeId,
+    required this.availableModes,
+  });
+
+  final String currentModeId;
+  final List<AcpModeOption> availableModes;
+
+  factory AcpModeState.fromJson(Map<String, dynamic> json) {
+    return AcpModeState(
+      currentModeId: json['currentModeId']?.toString() ?? '',
+      availableModes: (json['availableModes'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(AcpModeOption.fromJson)
+              .toList() ??
+          const [],
+    );
+  }
+}
+
+class ContextBreakdownSegment {
+  const ContextBreakdownSegment({
+    required this.key,
+    required this.label,
+    required this.tokens,
+    required this.percent,
+  });
+
+  final String key;
+  final String label;
+  final int tokens;
+  final double percent;
+
+  factory ContextBreakdownSegment.fromJson(Map<String, dynamic> json) {
+    return ContextBreakdownSegment(
+      key: json['key']?.toString() ?? 'messages',
+      label: json['label']?.toString() ?? 'Messages',
+      tokens: (json['tokens'] as num?)?.toInt() ?? 0,
+      percent: (json['percent'] as num?)?.toDouble() ?? 0,
+    );
+  }
+}
+
+class ConversationContextUsage {
+  const ConversationContextUsage({
+    required this.usedTokens,
+    required this.contextWindowTokens,
+    required this.usedPercent,
+    required this.thresholdPercent,
+    required this.source,
+    required this.compactedCount,
+    this.canCompact = false,
+    this.isCompacting = false,
+    this.segments = const [],
+  });
+
+  final int usedTokens;
+  final int contextWindowTokens;
+  final double usedPercent;
+  final double thresholdPercent;
+  final String source;
+  final int compactedCount;
+  final bool canCompact;
+  final bool isCompacting;
+  final List<ContextBreakdownSegment> segments;
+
+  factory ConversationContextUsage.fromJson(Map<String, dynamic> json) {
+    return ConversationContextUsage(
+      usedTokens: (json['usedTokens'] as num?)?.toInt() ?? 0,
+      contextWindowTokens: (json['contextWindowTokens'] as num?)?.toInt() ?? 128000,
+      usedPercent: (json['usedPercent'] as num?)?.toDouble() ?? 0,
+      thresholdPercent: (json['thresholdPercent'] as num?)?.toDouble() ?? 85,
+      source: json['source']?.toString() ?? 'estimated',
+      compactedCount: (json['compactedCount'] as num?)?.toInt() ?? 0,
+      canCompact: json['canCompact'] as bool? ?? false,
+      isCompacting: json['isCompacting'] as bool? ?? false,
+      segments: (json['segments'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .map(ContextBreakdownSegment.fromJson)
+              .toList() ??
+          const [],
+    );
+  }
+}
+
+class SessionRuntimeState {
+  const SessionRuntimeState({
+    required this.conversationId,
+    required this.status,
+    required this.containerStatus,
+    this.progress,
+    this.modes,
+    this.permissionPolicy,
+    this.thinkingLevel,
+    this.contextUsage,
+    this.notice,
+    this.error,
+  });
+
+  final String conversationId;
+  final String status;
+  final String containerStatus;
+  final ContainerProgress? progress;
+  final AcpModeState? modes;
+  final PermissionPolicy? permissionPolicy;
+  final ThinkingLevel? thinkingLevel;
+  final ConversationContextUsage? contextUsage;
+  final String? notice;
+  final String? error;
+
+  factory SessionRuntimeState.fromJson(Map<String, dynamic> json) {
+    return SessionRuntimeState(
+      conversationId: json['conversationId']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'idle',
+      containerStatus: json['containerStatus']?.toString() ?? 'none',
+      progress: json['progress'] is Map<String, dynamic>
+          ? ContainerProgress.fromJson(json['progress'] as Map<String, dynamic>)
+          : null,
+      modes: json['modes'] is Map<String, dynamic>
+          ? AcpModeState.fromJson(json['modes'] as Map<String, dynamic>)
+          : null,
+      permissionPolicy: PermissionPolicy.parse(json['permissionPolicy']),
+      thinkingLevel: ThinkingLevel.parse(json['thinkingLevel']),
+      contextUsage: json['contextUsage'] is Map<String, dynamic>
+          ? ConversationContextUsage.fromJson(json['contextUsage'] as Map<String, dynamic>)
+          : null,
+      notice: json['notice']?.toString(),
+      error: json['error']?.toString(),
+    );
+  }
+}
+
+class QueuedPromptItem {
+  const QueuedPromptItem({
+    required this.id,
+    required this.conversationId,
+    required this.content,
+    required this.modelEntryId,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String conversationId;
+  final String content;
+  final String modelEntryId;
+  final int createdAt;
+
+  factory QueuedPromptItem.fromJson(Map<String, dynamic> json) {
+    return QueuedPromptItem(
+      id: json['id']?.toString() ?? '',
+      conversationId: json['conversationId']?.toString() ?? '',
+      content: json['content']?.toString() ?? '',
+      modelEntryId: json['modelEntryId']?.toString() ?? '',
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+const Map<PermissionPolicy, int> _policyRank = {
+  PermissionPolicy.ask: 0,
+  PermissionPolicy.autoRead: 1,
+  PermissionPolicy.autoAll: 2,
+};
+
+PermissionPolicy clampPermissionPolicy(
+  PermissionPolicy? policy,
+  PermissionPolicy? maxPolicy,
+) {
+  final norm = policy ?? PermissionPolicy.ask;
+  final maxNorm = maxPolicy ?? PermissionPolicy.autoAll;
+  return (_policyRank[norm]! <= _policyRank[maxNorm]!) ? norm : maxNorm;
+}
+
+bool isPermissionPolicyAllowed(
+  PermissionPolicy policy,
+  PermissionPolicy? maxPolicy,
+) {
+  final maxNorm = maxPolicy ?? PermissionPolicy.autoAll;
+  return _policyRank[policy]! <= _policyRank[maxNorm]!;
+}
+
+const Set<String> _fullAutoPermissionModes = {
+  'bypasspermissions',
+  'bypass-permissions',
+  'bypass',
+  'dontask',
+  'dont-ask',
+  'yolo',
+  'agent-full-access',
+  'full-access',
+};
+
+const Set<String> _knownPermissionModes = {
+  ..._fullAutoPermissionModes,
+  'accept-edits',
+  'acceptedits',
+  'auto',
+  'autoedit',
+  'auto-edit',
+  'auto-approve',
+  'read-only',
+  'readonly',
+  'suggest',
+};
+
+bool isAgentPermissionModeList(List<AcpModeOption>? modes) {
+  if (modes == null || modes.isEmpty) return false;
+  final ids = modes.map((m) => m.id.trim().toLowerCase()).toList();
+  if (ids.any(_knownPermissionModes.contains)) return true;
+  return ids.contains('default') && ids.contains('plan');
+}
+
+PermissionPolicy derivePermissionPolicyForMode(
+  String modeId,
+  PermissionPolicy currentPolicy,
+) {
+  final lower = modeId.trim().toLowerCase();
+  if (_fullAutoPermissionModes.contains(lower)) {
+    return PermissionPolicy.autoAll;
+  }
+  if (lower == 'plan' || lower == 'read-only' || lower == 'readonly') {
+    return PermissionPolicy.autoRead;
+  }
+  if (lower == 'default' ||
+      lower == 'ask' ||
+      lower == 'accept-edits' ||
+      lower == 'acceptedits' ||
+      lower == 'autoedit' ||
+      lower == 'auto-edit' ||
+      lower == 'auto' ||
+      lower == 'suggest') {
+    return currentPolicy == PermissionPolicy.autoRead && lower == 'default'
+        ? PermissionPolicy.autoRead
+        : PermissionPolicy.ask;
+  }
+  return currentPolicy;
+}
+
+String detectMimeType(String filename) {
+  final dot = filename.lastIndexOf('.');
+  final ext = dot >= 0 ? filename.substring(dot + 1).toLowerCase() : '';
+  switch (ext) {
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    case 'svg':
+      return 'image/svg+xml';
+    case 'mp4':
+      return 'video/mp4';
+    case 'webm':
+      return 'video/webm';
+    case 'pdf':
+      return 'application/pdf';
+    case 'json':
+      return 'application/json';
+    case 'md':
+      return 'text/markdown';
+    case 'txt':
+    case 'log':
+      return 'text/plain';
+    case 'csv':
+      return 'text/csv';
+    case 'html':
+      return 'text/html';
+    case 'dart':
+    case 'ts':
+    case 'tsx':
+    case 'js':
+    case 'py':
+    case 'rs':
+    case 'go':
+    case 'kt':
+    case 'swift':
+    case 'yaml':
+    case 'yml':
+      return 'text/plain';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+/// Normalizes LaTeX delimiters (`\[...\]` and `\(...\)`) into `$$...$$` and `$...$`
+/// outside fenced code blocks and inline code spans.
+String normalizeLatexDelimiters(String markdown) {
+  if (markdown.isEmpty ||
+      (!markdown.contains(r'\[') && !markdown.contains(r'\('))) {
+    return markdown;
+  }
+  final lines = markdown.split('\n');
+  final out = <String>[];
+  var inFence = false;
+  var fenceChar = '';
+  var fenceLen = 0;
+
+  var i = 0;
+  final fenceStartRe = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+  while (i < lines.length) {
+    final line = lines[i];
+    final fenceMatch = fenceStartRe.firstMatch(line);
+
+    if (!inFence && fenceMatch != null) {
+      inFence = true;
+      fenceChar = fenceMatch.group(1)![0];
+      fenceLen = fenceMatch.group(1)!.length;
+      out.add(line);
+      i++;
+      continue;
+    }
+
+    if (inFence) {
+      out.add(line);
+      final closeRe = RegExp('^ {0,3}${RegExp.escape(fenceChar)}{$fenceLen,}\\s*\$');
+      if (closeRe.hasMatch(line)) {
+        inFence = false;
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      i++;
+      continue;
+    }
+
+    final chunkLines = <String>[];
+    while (i < lines.length && !fenceStartRe.hasMatch(lines[i])) {
+      chunkLines.add(lines[i]);
+      i++;
+    }
+    out.add(_transformOutsideInlineCode(chunkLines.join('\n')));
+  }
+  return out.join('\n');
+}
+
+String _transformOutsideInlineCode(String text) {
+  final buf = StringBuffer();
+  var pos = 0;
+  final len = text.length;
+  while (pos < len) {
+    if (text[pos] == '`') {
+      var tickLen = 1;
+      while (pos + tickLen < len && text[pos + tickLen] == '`') {
+        tickLen++;
+      }
+      final closeMarker = '`' * tickLen;
+      final closeIdx = text.indexOf(closeMarker, pos + tickLen);
+      if (closeIdx != -1) {
+        buf.write(text.substring(pos, closeIdx + tickLen));
+        pos = closeIdx + tickLen;
+        continue;
+      }
+      buf.write(text.substring(pos, pos + tickLen));
+      pos += tickLen;
+      continue;
+    }
+    final nextTick = text.indexOf('`', pos);
+    final segment = nextTick == -1 ? text.substring(pos) : text.substring(pos, nextTick);
+    buf.write(_replaceMathDelimiters(segment));
+    pos = nextTick == -1 ? len : nextTick;
+  }
+  return buf.toString();
+}
+
+bool _isEscaped(String str, int index) {
+  var backslashes = 0;
+  var k = index - 1;
+  while (k >= 0 && str[k] == r'\') {
+    backslashes++;
+    k--;
+  }
+  return backslashes.isOdd;
+}
+
+String _replaceMathDelimiters(String segment) {
+  final out = StringBuffer();
+  var i = 0;
+  final len = segment.length;
+  while (i < len) {
+    if (segment[i] == r'\' && !_isEscaped(segment, i) && i + 1 < len) {
+      final next = segment[i + 1];
+      if (next == '[' || next == '(') {
+        final closeToken = next == '[' ? r'\]' : r'\)';
+        var searchFrom = i + 2;
+        var closeIdx = -1;
+        while (searchFrom < len) {
+          final candidate = segment.indexOf(closeToken, searchFrom);
+          if (candidate == -1) break;
+          if (!_isEscaped(segment, candidate)) {
+            closeIdx = candidate;
+            break;
+          }
+          searchFrom = candidate + 2;
+        }
+        if (closeIdx != -1) {
+          final inner = segment.substring(i + 2, closeIdx).trim();
+          if (next == '[') {
+            final current = out.toString();
+            if (current.isNotEmpty && !current.endsWith('\n')) {
+              out.write('\n');
+            }
+            out.write('\$\$\n$inner\n\$\$');
+            final after = segment.substring(closeIdx + 2);
+            if (after.isNotEmpty && !after.startsWith('\n')) {
+              out.write('\n');
+            }
+          } else {
+            out.write('\$$inner\$');
+          }
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+    out.write(segment[i]);
+    i++;
+  }
+  return out.toString();
+}
+
+sealed class ChatTimelineWorkItem {
+  const ChatTimelineWorkItem({required this.id});
+  final String id;
+}
+
+class ThoughtTimelineWorkItem extends ChatTimelineWorkItem {
+  const ThoughtTimelineWorkItem({
+    required super.id,
+    required this.text,
+    required this.isStreaming,
+  });
+
+  final String text;
+  final bool isStreaming;
+}
+
+class ToolCallTimelineWorkItem extends ChatTimelineWorkItem {
+  const ToolCallTimelineWorkItem({
+    required super.id,
+    required this.toolCallId,
+  });
+
+  final String toolCallId;
+}
+
+sealed class ChatTimelineSegment {
+  const ChatTimelineSegment({required this.id});
+  final String id;
+}
+
+class WorkTimelineSegment extends ChatTimelineSegment {
+  const WorkTimelineSegment({
+    required super.id,
+    required this.items,
+    required this.isLive,
+  });
+
+  final List<ChatTimelineWorkItem> items;
+  final bool isLive;
+
+  WorkTimelineSegment copyWith({bool? isLive}) => WorkTimelineSegment(
+        id: id,
+        items: items,
+        isLive: isLive ?? this.isLive,
+      );
+}
+
+class TextTimelineSegment extends ChatTimelineSegment {
+  const TextTimelineSegment({
+    required super.id,
+    required this.text,
+  });
+
+  final String text;
+}
+
+class ArtifactTimelineSegment extends ChatTimelineSegment {
+  const ArtifactTimelineSegment({
+    required super.id,
+    required this.artifactId,
+  });
+
+  final String artifactId;
+}
+
+/// Groups consecutive agent work (reasoning/thoughts + tool calls) into expandable
+/// Work sections split cleanly by text/artifact blocks (`work > text > work > text`).
+List<ChatTimelineSegment> buildChatTimeline(ChatMessage message) {
+  final segments = <ChatTimelineSegment>[];
+  var pendingWork = <ChatTimelineWorkItem>[];
+
+  void flushWork() {
+    if (pendingWork.isEmpty) return;
+    segments.add(
+      WorkTimelineSegment(
+        id: 'work:${pendingWork.first.id}',
+        items: List<ChatTimelineWorkItem>.unmodifiable(pendingWork),
+        isLive: false,
+      ),
+    );
+    pendingWork = [];
+  }
+
+  final blocks = message.blocks;
+  if (blocks.isNotEmpty) {
+    for (var idx = 0; idx < blocks.length; idx++) {
+      final block = blocks[idx];
+      final isLastBlock = idx == blocks.length - 1;
+      if (block.type == 'thought') {
+        if (block.text.trim().isEmpty) continue;
+        pendingWork.add(
+          ThoughtTimelineWorkItem(
+            id: block.id,
+            text: block.text,
+            isStreaming: message.isStreaming && isLastBlock,
+          ),
+        );
+        continue;
+      }
+      if (block.type == 'tool_call' && block.toolCallId != null) {
+        pendingWork.add(
+          ToolCallTimelineWorkItem(
+            id: block.id,
+            toolCallId: block.toolCallId!,
+          ),
+        );
+        continue;
+      }
+      flushWork();
+      if (block.type == 'artifact' && block.artifactId != null) {
+        segments.add(
+          ArtifactTimelineSegment(
+            id: 'artifact:${block.id}',
+            artifactId: block.artifactId!,
+          ),
+        );
+      } else if (block.text.isNotEmpty) {
+        segments.add(
+          TextTimelineSegment(
+            id: 'text:${block.id}',
+            text: block.text,
+          ),
+        );
+      }
+    }
+    flushWork();
+  } else {
+    if (message.thought != null && message.thought!.trim().isNotEmpty) {
+      pendingWork.add(
+        ThoughtTimelineWorkItem(
+          id: 'thought',
+          text: message.thought!,
+          isStreaming: message.isStreaming,
+        ),
+      );
+    }
+    for (final tool in message.toolCalls) {
+      pendingWork.add(
+        ToolCallTimelineWorkItem(
+          id: 'tool:${tool.toolCallId}',
+          toolCallId: tool.toolCallId,
+        ),
+      );
+    }
+    flushWork();
+    if (message.content.isNotEmpty) {
+      segments.add(
+        TextTimelineSegment(
+          id: 'text:content',
+          text: message.content,
+        ),
+      );
+    }
+  }
+
+  if (segments.isNotEmpty && segments.last is WorkTimelineSegment && message.isStreaming) {
+    final last = segments.last as WorkTimelineSegment;
+    segments[segments.length - 1] = last.copyWith(isLive: true);
+  }
+
+  return segments;
+}

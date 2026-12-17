@@ -1,0 +1,956 @@
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../models/ensemble_types.dart';
+import '../theme/ensemble_theme.dart';
+import 'brand_icons.dart';
+import 'spring_animations.dart';
+
+class EnsembleSidebar extends StatefulWidget {
+  const EnsembleSidebar({
+    super.key,
+    required this.user,
+    required this.models,
+    required this.conversations,
+    required this.activeConversationId,
+    required this.darkMode,
+    required this.draftsByConversation,
+    required this.newChatDraft,
+    required this.workspaceExplorerEnabled,
+    required this.sidebarWidth,
+    required this.isMobileDrawer,
+    required this.onResizeWidth,
+    required this.onSelectConversation,
+    required this.onNewChat,
+    required this.onOpenWorkspace,
+    required this.onDeleteConversation,
+    required this.onTogglePin,
+    this.sharingEnabled = true,
+    this.onShareConversation,
+    required this.onToggleTheme,
+    required this.onOpenSettings,
+    required this.onLogout,
+    required this.onClose,
+  });
+
+  final UserPublic user;
+  final List<UserModelOption> models;
+  final List<Conversation> conversations;
+  final String activeConversationId;
+  final bool darkMode;
+  final Map<String, String> draftsByConversation;
+  final String newChatDraft;
+  final bool workspaceExplorerEnabled;
+  final double sidebarWidth;
+  final bool isMobileDrawer;
+  final ValueChanged<double> onResizeWidth;
+  final ValueChanged<String> onSelectConversation;
+  final VoidCallback onNewChat;
+  final VoidCallback onOpenWorkspace;
+  final ValueChanged<Conversation> onDeleteConversation;
+  final ValueChanged<Conversation> onTogglePin;
+  final bool sharingEnabled;
+  final ValueChanged<Conversation>? onShareConversation;
+  final VoidCallback onToggleTheme;
+  final VoidCallback onOpenSettings;
+  final VoidCallback onLogout;
+  final VoidCallback onClose;
+
+  @override
+  State<EnsembleSidebar> createState() => _EnsembleSidebarState();
+}
+
+class _EnsembleSidebarState extends State<EnsembleSidebar> {
+  bool _searchOpen = false;
+  final _searchCtrl = TextEditingController();
+  bool _accountMenuOpen = false;
+  bool _draggingWidth = false;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  List<({String label, List<Conversation> items})> _groupConversations(
+    List<Conversation> items,
+  ) {
+    final now = DateTime.now();
+    final startOfToday = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+    final startOfYesterday = startOfToday - 86400000;
+    final startOfWeek = startOfToday - 6 * 86400000;
+
+    final pinned = <Conversation>[];
+    final today = <Conversation>[];
+    final yesterday = <Conversation>[];
+    final week = <Conversation>[];
+    final older = <Conversation>[];
+
+    for (final c in items) {
+      if (c.pinned) {
+        pinned.add(c);
+      } else if (c.updatedAt >= startOfToday) {
+        today.add(c);
+      } else if (c.updatedAt >= startOfYesterday) {
+        yesterday.add(c);
+      } else if (c.updatedAt >= startOfWeek) {
+        week.add(c);
+      } else {
+        older.add(c);
+      }
+    }
+
+    return [
+      if (pinned.isNotEmpty) (label: 'Pinned', items: pinned),
+      if (today.isNotEmpty) (label: 'Today', items: today),
+      if (yesterday.isNotEmpty) (label: 'Yesterday', items: yesterday),
+      if (week.isNotEmpty) (label: 'Previous 7 Days', items: week),
+      if (older.isNotEmpty) (label: 'Older', items: older),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? widget.conversations
+        : widget.conversations
+            .where((c) => c.title.toLowerCase().contains(q))
+            .toList();
+    final groups = _groupConversations(filtered);
+
+    final modelIcons = {
+      for (final m in widget.models) m.id: m.iconKey,
+    };
+
+    final content = SizedBox(
+      width: widget.isMobileDrawer ? 280 : widget.sidebarWidth,
+      child: Material(
+        color: t.sidebar,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(right: BorderSide(color: t.border)),
+          ),
+          child: SafeArea(
+        right: false,
+        child: Stack(
+          children: [
+            Column(
+              children: [
+                // Header
+                SizedBox(
+                  height: 56,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Flexible(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                onPressed: widget.onClose,
+                                tooltip: 'Close sidebar',
+                                icon: Icon(
+                                  LucideIcons.panelLeftClose,
+                                  size: 19,
+                                  color: t.textSecondary,
+                                ),
+                              ),
+                              Flexible(
+                                child: InkWell(
+                                  mouseCursor: SystemMouseCursors.click,
+                                  hoverColor:
+                                      t.surfaceHover.withValues(alpha: 0.85),
+                                  onTap: () {
+                                    widget.onNewChat();
+                                    if (widget.isMobileDrawer) widget.onClose();
+                                  },
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 4,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const ModelIcon(
+                                          iconKey: ModelIconKey.ensemble,
+                                          size: 20,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: Text(
+                                            'Ensemble',
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600,
+                                              letterSpacing: -0.2,
+                                              color: t.text,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              onPressed: () {
+                                setState(() {
+                                  _searchOpen = !_searchOpen;
+                                  if (!_searchOpen) _searchCtrl.clear();
+                                });
+                              },
+                              tooltip: 'Search chats',
+                              icon: Icon(
+                                LucideIcons.search,
+                                size: 18,
+                                color: t.textSecondary,
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () {
+                                widget.onNewChat();
+                                if (widget.isMobileDrawer) widget.onClose();
+                              },
+                              tooltip: 'New chat',
+                              icon: Icon(
+                                LucideIcons.squarePen,
+                                size: 18,
+                                color: t.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // New Chat & Workspace action rows
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                  child: Column(
+                    children: [
+                      InkWell(
+                        mouseCursor: SystemMouseCursors.click,
+                        hoverColor: t.surfaceHover.withValues(alpha: 0.85),
+                        onTap: () {
+                          widget.onNewChat();
+                          if (widget.isMobileDrawer) widget.onClose();
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 10,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                LucideIcons.squarePen,
+                                size: 16,
+                                color: t.textSecondary,
+                              ),
+                              const SizedBox(width: 10),
+                              Text(
+                                'New chat',
+                                style: TextStyle(fontSize: 14, color: t.text),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (widget.workspaceExplorerEnabled &&
+                          widget.activeConversationId.isNotEmpty)
+                        InkWell(
+                          mouseCursor: SystemMouseCursors.click,
+                          hoverColor: t.surfaceHover.withValues(alpha: 0.85),
+                          onTap: () {
+                            widget.onOpenWorkspace();
+                            if (widget.isMobileDrawer) widget.onClose();
+                          },
+                          borderRadius: BorderRadius.circular(10),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 10,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  LucideIcons.folderCode,
+                                  size: 16,
+                                  color: t.textSecondary,
+                                ),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Files & Terminal',
+                                  style: TextStyle(fontSize: 14, color: t.text),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+
+                // Collapsible Search
+                SpringCollapse(
+                  visible: _searchOpen,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                    child: TextField(
+                      controller: _searchCtrl,
+                      autofocus: true,
+                      onChanged: (_) => setState(() {}),
+                      style: TextStyle(fontSize: 13.5, color: t.text),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: 'Search chats...',
+                        hintStyle: TextStyle(color: t.textMuted),
+                        prefixIcon: Icon(
+                          LucideIcons.search,
+                          size: 14,
+                          color: t.textMuted,
+                        ),
+                        filled: true,
+                        fillColor: t.bg,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 9,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: t.border),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: t.border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(color: t.textMuted),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                // Conversations list
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    children: [
+                      if (widget.newChatDraft.trim().isNotEmpty &&
+                          (q.isEmpty ||
+                              widget.newChatDraft.toLowerCase().contains(q)))
+                        _NewChatDraftRow(
+                          snippet: widget.newChatDraft.trim().replaceAll(
+                            RegExp(r'\s+'),
+                            ' ',
+                          ),
+                          isActive: widget.activeConversationId.isEmpty,
+                          onTap: () {
+                            widget.onNewChat();
+                            if (widget.isMobileDrawer) widget.onClose();
+                          },
+                        ),
+                      if (groups.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 32),
+                          child: Center(
+                            child: Text(
+                              'No chats yet',
+                              style: TextStyle(fontSize: 12, color: t.textMuted),
+                            ),
+                          ),
+                        )
+                      else
+                        for (final g in groups) ...[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
+                            child: Text(
+                              g.label,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                                color: t.textMuted,
+                              ),
+                            ),
+                          ),
+                          for (final conv in g.items)
+                            _ConversationRow(
+                              conv: conv,
+                              iconKey:
+                                  modelIcons[conv.modelEntryId] ?? ModelIconKey.ensemble,
+                              isActive: conv.id == widget.activeConversationId,
+                              isMobile: widget.isMobileDrawer,
+                              draftText: widget.draftsByConversation[conv.id] ?? '',
+                              onSelect: () {
+                                widget.onSelectConversation(conv.id);
+                                if (widget.isMobileDrawer) widget.onClose();
+                              },
+                              onTogglePin: () => widget.onTogglePin(conv),
+                              onShare: widget.sharingEnabled &&
+                                      widget.onShareConversation != null
+                                  ? () => widget.onShareConversation!(conv)
+                                  : null,
+                              onDelete: () => widget.onDeleteConversation(conv),
+                            ),
+                        ],
+                    ],
+                  ),
+                ),
+
+                // Account Popover Menu
+                if (_accountMenuOpen)
+                  SpringEntrance(
+                    offsetY: 8,
+                    initialScale: 0.97,
+                    duration: const Duration(milliseconds: 200),
+                    child: Container(
+                      margin: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: t.border),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x40000000),
+                            blurRadius: 24,
+                            offset: Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Material(
+                        color: t.popover,
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              border: Border(bottom: BorderSide(color: t.border)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.user.username,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: t.text,
+                                  ),
+                                ),
+                                Text(
+                                  widget.user.email,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: t.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          _AccountMenuItem(
+                            icon: LucideIcons.settings,
+                            label: 'Settings',
+                            onTap: () {
+                              setState(() => _accountMenuOpen = false);
+                              if (widget.isMobileDrawer) widget.onClose();
+                              widget.onOpenSettings();
+                            },
+                          ),
+                          _AccountMenuItem(
+                            icon: widget.darkMode
+                                ? LucideIcons.sun
+                                : LucideIcons.moon,
+                            label: widget.darkMode ? 'Light mode' : 'Dark mode',
+                            onTap: () {
+                              setState(() => _accountMenuOpen = false);
+                              widget.onToggleTheme();
+                            },
+                          ),
+                          Divider(color: t.border, height: 10),
+                          _AccountMenuItem(
+                            icon: LucideIcons.logOut,
+                            label: 'Sign out',
+                            color: const Color(0xFFFB7185),
+                            onTap: () {
+                              setState(() => _accountMenuOpen = false);
+                              widget.onLogout();
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+                // Bottom Account Button
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: t.border)),
+                  ),
+                  child: InkWell(
+                    mouseCursor: SystemMouseCursors.click,
+                    hoverColor: t.surfaceHover.withValues(alpha: 0.85),
+                    onTap: () =>
+                        setState(() => _accountMenuOpen = !_accountMenuOpen),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: t.surface,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Center(
+                              child: Text(
+                                widget.user.username.isNotEmpty
+                                    ? widget.user.username[0].toUpperCase()
+                                    : 'U',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: t.text,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.user.username,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    color: t.text,
+                                  ),
+                                ),
+                                Text(
+                                  widget.user.role,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: t.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          AnimatedRotation(
+                            turns: _accountMenuOpen ? 0.5 : 0.0,
+                            duration: const Duration(milliseconds: 200),
+                            child: Icon(
+                              LucideIcons.chevronUp,
+                              size: 16,
+                              color: t.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            // Desktop resize drag handle
+            if (!widget.isMobileDrawer)
+              Positioned(
+                top: 0,
+                bottom: 0,
+                right: 0,
+                width: 7,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.resizeColumn,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onHorizontalDragStart: (_) =>
+                        setState(() => _draggingWidth = true),
+                    onHorizontalDragUpdate: (d) =>
+                        widget.onResizeWidth(widget.sidebarWidth + d.delta.dx),
+                    onHorizontalDragEnd: (_) =>
+                        setState(() => _draggingWidth = false),
+                    onDoubleTap: () => widget.onResizeWidth(260.0),
+                    child: Center(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        width: _draggingWidth ? 3 : 2,
+                        height: _draggingWidth ? 56 : 36,
+                        decoration: BoxDecoration(
+                          color: _draggingWidth
+                              ? t.text
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+    ),
+    );
+
+    return content;
+  }
+}
+
+class _NewChatDraftRow extends StatelessWidget {
+  const _NewChatDraftRow({
+    required this.snippet,
+    required this.isActive,
+    required this.onTap,
+  });
+
+  final String snippet;
+  final bool isActive;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 4),
+      decoration: BoxDecoration(
+        color: isActive ? t.surface : t.surface.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: t.border),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          mouseCursor: SystemMouseCursors.click,
+          hoverColor: t.surfaceHover.withValues(alpha: 0.7),
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: Icon(
+                  LucideIcons.penLine,
+                  size: 15,
+                  color: Color(0xFFF59E0B),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Unsent Draft',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: t.text,
+                      ),
+                    ),
+                    Text(
+                      snippet,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: t.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+}
+
+class _ConversationRow extends StatefulWidget {
+  const _ConversationRow({
+    required this.conv,
+    required this.iconKey,
+    required this.isActive,
+    required this.isMobile,
+    required this.draftText,
+    required this.onSelect,
+    required this.onTogglePin,
+    this.onShare,
+    required this.onDelete,
+  });
+
+  final Conversation conv;
+  final ModelIconKey iconKey;
+  final bool isActive;
+  final bool isMobile;
+  final String draftText;
+  final VoidCallback onSelect;
+  final VoidCallback onTogglePin;
+  final VoidCallback? onShare;
+  final VoidCallback onDelete;
+
+  @override
+  State<_ConversationRow> createState() => _ConversationRowState();
+}
+
+class _ConversationRowState extends State<_ConversationRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final hasDraft = widget.draftText.trim().isNotEmpty;
+    final showActions = widget.isMobile ||
+        widget.isActive ||
+        _hovered ||
+        widget.conv.pinned ||
+        (widget.conv.shareToken?.isNotEmpty ?? false);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 2),
+        decoration: BoxDecoration(
+          color: widget.isActive
+              ? t.surface
+              : _hovered
+                  ? t.surfaceHover.withValues(alpha: 0.7)
+                  : Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          border: hasDraft ? Border.all(color: t.border) : null,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            mouseCursor: SystemMouseCursors.click,
+            onTap: widget.onSelect,
+            borderRadius: BorderRadius.circular(10),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 30),
+                child: Row(
+                  children: [
+                    ModelIcon(iconKey: widget.iconKey, size: 16),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  widget.conv.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: widget.isActive
+                                        ? FontWeight.w500
+                                        : FontWeight.w400,
+                                    color: t.text,
+                                  ),
+                                ),
+                              ),
+                              if (widget.conv.isRunning)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 6),
+                                  child: SizedBox(
+                                    width: 12,
+                                    height: 12,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1.8,
+                                      color: t.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          if (hasDraft)
+                            Text(
+                              widget.draftText
+                                  .trim()
+                                  .replaceAll(RegExp(r'\s+'), ' '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: t.textSecondary,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (showActions) ...[
+                      const SizedBox(width: 2),
+                      InkWell(
+                        mouseCursor: SystemMouseCursors.click,
+                        onTap: widget.onTogglePin,
+                        borderRadius: BorderRadius.circular(8),
+                        child: SizedBox(
+                          width: 30,
+                          height: 30,
+                          child: Center(
+                            child: Container(
+                              width: 24,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                color: widget.conv.pinned
+                                    ? t.surfaceHover
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Icon(
+                                LucideIcons.pin,
+                                size: 13.5,
+                                color: widget.conv.pinned
+                                    ? EnsembleTokens.mint
+                                    : t.textMuted.withValues(alpha: 0.78),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (widget.onShare != null)
+                        InkWell(
+                          mouseCursor: SystemMouseCursors.click,
+                          onTap: widget.onShare,
+                          borderRadius: BorderRadius.circular(8),
+                          child: SizedBox(
+                            width: 28,
+                            height: 30,
+                            child: Center(
+                              child: Container(
+                                width: 24,
+                                height: 24,
+                                decoration: BoxDecoration(
+                                  color: (widget.conv.shareToken?.isNotEmpty ??
+                                          false)
+                                      ? t.surfaceHover
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Icon(
+                                  LucideIcons.share2,
+                                  size: 13,
+                                  color: (widget.conv.shareToken?.isNotEmpty ??
+                                          false)
+                                      ? EnsembleTokens.cyan
+                                      : t.textMuted.withValues(alpha: 0.78),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      InkWell(
+                        mouseCursor: SystemMouseCursors.click,
+                        onTap: widget.onDelete,
+                        borderRadius: BorderRadius.circular(8),
+                        child: SizedBox(
+                          width: 30,
+                          height: 30,
+                          child: Center(
+                            child: Icon(
+                              LucideIcons.trash2,
+                              size: 13.5,
+                              color: t.textMuted.withValues(alpha: 0.78),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AccountMenuItem extends StatelessWidget {
+  const _AccountMenuItem({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return InkWell(
+      mouseCursor: SystemMouseCursors.click,
+      hoverColor: t.surfaceHover.withValues(alpha: 0.85),
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Row(
+          children: [
+            Icon(icon, size: 15.5, color: color ?? t.textSecondary),
+            const SizedBox(width: 10),
+            Text(
+              label,
+              style: TextStyle(fontSize: 13, color: color ?? t.text),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

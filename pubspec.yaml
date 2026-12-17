@@ -1,0 +1,56 @@
+name: ensemble_client
+description: "Native Dart/Flutter client for Ensemble — multi-user ACP & Direct API AI workspace."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.8
+  shared_preferences: ^2.5.6
+  flutter_secure_storage: ^11.2.0
+  flutter_svg: ^2.6.0
+  markdown: ^7.4.0
+  flutter_highlight: ^0.7.0
+  flutter_math_fork: ^0.7.4
+  url_launcher: ^6.3.3
+  path_provider: ^2.1.6
+  lucide_icons_flutter: ^4.0.5
+  desktop_drop: ^0.7.0
+  file_selector: ^1.1.0
+  image_picker: ^1.2.4
+  record: ^7.2.0
+  xterm: ^4.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon.svg
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Inter-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Inter-Bold.ttf
+          weight: 700
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/JetBrainsMono-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/JetBrainsMono-Bold.ttf
+          weight: 700

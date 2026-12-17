@@ -1,0 +1,5 @@
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="dev.ensemble.ensemble_client.assistant.EnsembleVoiceInteractionSessionService"
+    android:recognitionService="dev.ensemble.ensemble_client.assistant.EnsembleRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true" />

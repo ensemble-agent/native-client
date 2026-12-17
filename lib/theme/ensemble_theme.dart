@@ -1,0 +1,211 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
+
+class EnsembleTokens extends ThemeExtension<EnsembleTokens> {
+  const EnsembleTokens({
+    required this.bg,
+    required this.sidebar,
+    required this.surface,
+    required this.surfaceHover,
+    required this.popover,
+    required this.border,
+    required this.text,
+    required this.textSecondary,
+    required this.textMuted,
+    required this.codeBg,
+    required this.codeHeader,
+    required this.isDark,
+  });
+
+  final Color bg;
+  final Color sidebar;
+  final Color surface;
+  final Color surfaceHover;
+  final Color popover;
+  final Color border;
+  final Color text;
+  final Color textSecondary;
+  final Color textMuted;
+  final Color codeBg;
+  final Color codeHeader;
+  final bool isDark;
+
+  static const Color ink = Color(0xFF090D16);
+  static const Color night = Color(0xFF111827);
+  static const Color mint = Color(0xFF10B981);
+  static const Color cyan = Color(0xFF06B6D4);
+  static const Color indigo = Color(0xFF6366F1);
+
+  static const LinearGradient brandGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [mint, cyan, indigo],
+  );
+
+  static const light = EnsembleTokens(
+    bg: Color(0xFFFFFFFF),
+    sidebar: Color(0xFFF9F9F9),
+    surface: Color(0xFFF4F4F4),
+    surfaceHover: Color(0xFFECECEC),
+    popover: Color(0xFFFFFFFF),
+    border: Color(0x14000000),
+    text: Color(0xFF0D0D0D),
+    textSecondary: Color(0xFF5D5D5D),
+    textMuted: Color(0xFF8F8F8F),
+    codeBg: Color(0xFFF9F9F9),
+    codeHeader: Color(0xFFEFEFEF),
+    isDark: false,
+  );
+
+  static const dark = EnsembleTokens(
+    bg: Color(0xFF212121),
+    sidebar: Color(0xFF171717),
+    surface: Color(0xFF2F2F2F),
+    surfaceHover: Color(0xFF3A3A3A),
+    popover: Color(0xFF2F2F2F),
+    border: Color(0x17FFFFFF),
+    text: Color(0xFFECECEC),
+    textSecondary: Color(0xFFB4B4B4),
+    textMuted: Color(0xFF8E8E8E),
+    codeBg: Color(0xFF0D0D0D),
+    codeHeader: Color(0xFF1E1E1E),
+    isDark: true,
+  );
+
+  @override
+  EnsembleTokens copyWith({
+    Color? bg,
+    Color? sidebar,
+    Color? surface,
+    Color? surfaceHover,
+    Color? popover,
+    Color? border,
+    Color? text,
+    Color? textSecondary,
+    Color? textMuted,
+    Color? codeBg,
+    Color? codeHeader,
+    bool? isDark,
+  }) {
+    return EnsembleTokens(
+      bg: bg ?? this.bg,
+      sidebar: sidebar ?? this.sidebar,
+      surface: surface ?? this.surface,
+      surfaceHover: surfaceHover ?? this.surfaceHover,
+      popover: popover ?? this.popover,
+      border: border ?? this.border,
+      text: text ?? this.text,
+      textSecondary: textSecondary ?? this.textSecondary,
+      textMuted: textMuted ?? this.textMuted,
+      codeBg: codeBg ?? this.codeBg,
+      codeHeader: codeHeader ?? this.codeHeader,
+      isDark: isDark ?? this.isDark,
+    );
+  }
+
+  @override
+  EnsembleTokens lerp(ThemeExtension<EnsembleTokens>? other, double t) {
+    if (other is! EnsembleTokens) return this;
+    return EnsembleTokens(
+      bg: Color.lerp(bg, other.bg, t)!,
+      sidebar: Color.lerp(sidebar, other.sidebar, t)!,
+      surface: Color.lerp(surface, other.surface, t)!,
+      surfaceHover: Color.lerp(surfaceHover, other.surfaceHover, t)!,
+      popover: Color.lerp(popover, other.popover, t)!,
+      border: Color.lerp(border, other.border, t)!,
+      text: Color.lerp(text, other.text, t)!,
+      textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
+      textMuted: Color.lerp(textMuted, other.textMuted, t)!,
+      codeBg: Color.lerp(codeBg, other.codeBg, t)!,
+      codeHeader: Color.lerp(codeHeader, other.codeHeader, t)!,
+      isDark: t < 0.5 ? isDark : other.isDark,
+    );
+  }
+}
+
+extension EnsembleThemeBuildContext on BuildContext {
+  EnsembleTokens get tokens =>
+      Theme.of(this).extension<EnsembleTokens>() ?? EnsembleTokens.dark;
+}
+
+class EnsembleSprings {
+  static const SpringDescription ui =
+      SpringDescription(mass: 1.0, stiffness: 400.0, damping: 34.0);
+  static const SpringDescription pill =
+      SpringDescription(mass: 1.0, stiffness: 480.0, damping: 34.0);
+  static const SpringDescription drawer =
+      SpringDescription(mass: 1.0, stiffness: 400.0, damping: 38.0);
+  static const SpringDescription sheet =
+      SpringDescription(mass: 1.0, stiffness: 450.0, damping: 34.0);
+  static const Curve appleEase = Cubic(0.22, 1.0, 0.36, 1.0);
+  static final Curve springCurve = EnsembleSpringCurve(pill);
+}
+
+class EnsembleSpringCurve extends Curve {
+  EnsembleSpringCurve(this.description)
+      : _sim = SpringSimulation(description, 0.0, 1.0, 0.0);
+
+  final SpringDescription description;
+  final SpringSimulation _sim;
+
+  @override
+  double transformInternal(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return _sim.x(t * 0.48);
+  }
+}
+
+ThemeData buildEnsembleTheme({required bool dark}) {
+  final t = dark ? EnsembleTokens.dark : EnsembleTokens.light;
+  final base = dark ? ThemeData.dark(useMaterial3: true) : ThemeData.light(useMaterial3: true);
+  return base.copyWith(
+    brightness: dark ? Brightness.dark : Brightness.light,
+    scaffoldBackgroundColor: t.bg,
+    colorScheme: (dark ? const ColorScheme.dark() : const ColorScheme.light()).copyWith(
+      surface: t.surface,
+      primary: t.text,
+      onPrimary: t.bg,
+      secondary: EnsembleTokens.cyan,
+      outline: t.border,
+    ),
+    textTheme: base.textTheme.apply(
+      fontFamily: 'Inter',
+      bodyColor: t.text,
+      displayColor: t.text,
+    ),
+    dividerColor: t.border,
+    hoverColor: t.surfaceHover.withValues(alpha: dark ? 0.72 : 0.85),
+    splashColor: t.surfaceHover.withValues(alpha: 0.4),
+    highlightColor: Colors.transparent,
+    iconButtonTheme: IconButtonThemeData(
+      style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
+        overlayColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.hovered)) {
+            return t.surfaceHover.withValues(alpha: dark ? 0.8 : 0.9);
+          }
+          if (states.contains(WidgetState.pressed)) {
+            return t.surfaceHover;
+          }
+          return null;
+        }),
+      ),
+    ),
+    textButtonTheme: const TextButtonThemeData(
+      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    ),
+    elevatedButtonTheme: const ElevatedButtonThemeData(
+      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    ),
+    outlinedButtonTheme: const OutlinedButtonThemeData(
+      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    ),
+    scrollbarTheme: ScrollbarThemeData(
+      thumbColor: WidgetStateProperty.all(const Color(0x478E8E8E)),
+      radius: const Radius.circular(9999),
+      thickness: WidgetStateProperty.all(6),
+    ),
+    extensions: [t],
+  );
+}

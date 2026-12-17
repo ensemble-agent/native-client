@@ -1,0 +1,107 @@
+package dev.ensemble.ensemble_client
+
+import android.app.Application
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngineCache
+import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodChannel
+import java.util.UUID
+
+data class PendingAssistantPrompt(
+    val requestId: String = UUID.randomUUID().toString(),
+    val prompt: String,
+    val modelId: String?,
+    val screenshotPath: String?,
+)
+
+class EnsembleApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+    }
+
+    companion object {
+        const val WARM_ENGINE_ID = "ensemble_warm_engine"
+        const val ASSISTANT_CHANNEL = "dev.ensemble.ensemble_client/assistant"
+
+        private val lock = Any()
+        private val deliveredIds = LinkedHashSet<String>()
+
+        @Volatile
+        var pendingPrompt: PendingAssistantPrompt? = null
+
+        @Volatile
+        private var channel: MethodChannel? = null
+
+        fun ensureWarmEngine(context: Context): FlutterEngine {
+            val cache = FlutterEngineCache.getInstance()
+            val existing = cache.get(WARM_ENGINE_ID)
+            if (existing != null) return existing
+
+            val appContext = context.applicationContext
+            val engine = FlutterEngine(appContext)
+            engine.dartExecutor.executeDartEntrypoint(
+                DartExecutor.DartEntrypoint.createDefault()
+            )
+            cache.put(WARM_ENGINE_ID, engine)
+            bindChannel(engine)
+            return engine
+        }
+
+        fun bindChannel(engine: FlutterEngine): MethodChannel {
+            val existing = channel
+            if (existing != null) return existing
+            val created = MethodChannel(engine.dartExecutor.binaryMessenger, ASSISTANT_CHANNEL)
+            channel = created
+            return created
+        }
+
+        fun consumePendingPrompt(): PendingAssistantPrompt? {
+            synchronized(lock) {
+                val p = pendingPrompt ?: return null
+                pendingPrompt = null
+                if (!markDeliveredLocked(p.requestId)) return null
+                return p
+            }
+        }
+
+        fun dispatchAssistantPrompt(prompt: PendingAssistantPrompt) {
+            synchronized(lock) {
+                if (deliveredIds.contains(prompt.requestId)) return
+                pendingPrompt = prompt
+            }
+            dispatchPendingIfReady()
+        }
+
+        fun dispatchPendingIfReady() {
+            val ch = channel ?: return
+            Handler(Looper.getMainLooper()).post {
+                val p = consumePendingPrompt() ?: return@post
+                ch.invokeMethod(
+                    "onAssistantPrompt",
+                    mapOf(
+                        "requestId" to p.requestId,
+                        "prompt" to p.prompt,
+                        "modelId" to p.modelId,
+                        "screenshotPath" to p.screenshotPath,
+                    ),
+                )
+            }
+        }
+
+        private fun markDeliveredLocked(requestId: String): Boolean {
+            if (deliveredIds.contains(requestId)) return false
+            deliveredIds.add(requestId)
+            if (deliveredIds.size > 32) {
+                val it = deliveredIds.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            return true
+        }
+    }
+}

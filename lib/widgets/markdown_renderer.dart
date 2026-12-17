@@ -1,0 +1,743 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_highlight/flutter_highlight.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:markdown/markdown.dart' as md;
+import 'package:url_launcher/url_launcher.dart';
+import '../models/ensemble_types.dart';
+import '../theme/ensemble_theme.dart';
+
+class MarkdownRenderer extends StatefulWidget {
+  const MarkdownRenderer({
+    super.key,
+    required this.content,
+    this.conversationId,
+    this.resolveDownloadUrl,
+    this.fetchBytes,
+    this.onOpenWorkspaceFile,
+  });
+
+  final String content;
+  final String? conversationId;
+  final String Function(String convId, String path)? resolveDownloadUrl;
+  final Future<Uint8List> Function(String url)? fetchBytes;
+  final void Function(String path, {int? line})? onOpenWorkspaceFile;
+
+  @override
+  State<MarkdownRenderer> createState() => _MarkdownRendererState();
+}
+
+class _MarkdownRendererState extends State<MarkdownRenderer> {
+  final List<TapGestureRecognizer> _recognizers = [];
+
+  @override
+  void dispose() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    super.dispose();
+  }
+
+  void _clearRecognizers() {
+    for (final r in _recognizers) {
+      r.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  static const Set<String> _blockTags = {
+    'p',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+    'pre',
+    'blockquote',
+    'ul',
+    'ol',
+    'hr',
+    'table',
+    'div',
+  };
+
+  bool _isBlockNode(md.Node node) =>
+      node is md.Element && _blockTags.contains(node.tag);
+
+  @override
+  Widget build(BuildContext context) {
+    _clearRecognizers();
+    final normalized = normalizeLatexDelimiters(widget.content);
+    final doc = md.Document(
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+      encodeHtml: false,
+    );
+    final nodes = doc.parse(normalized);
+
+    return SelectionArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: _buildMixedNodes(context, nodes, blockGap: 12),
+      ),
+    );
+  }
+
+  /// Groups consecutive inline nodes (text, links, bold, code, etc.) into single
+  /// flowing paragraphs, while keeping block elements (nested lists, code blocks,
+  /// headings, tables) stacked vertically. Fixes tight GFM list rendering.
+  List<Widget> _buildMixedNodes(
+    BuildContext context,
+    List<md.Node> nodes, {
+    double blockGap = 8,
+  }) {
+    final out = <Widget>[];
+    final inlineBuf = <md.Node>[];
+
+    void flushInline() {
+      if (inlineBuf.isEmpty) return;
+      final hasNonWhitespace = inlineBuf.any((n) {
+        if (n is md.Text) return n.text.trim().isNotEmpty;
+        return true;
+      });
+      if (hasNonWhitespace) {
+        if (out.isNotEmpty) out.add(SizedBox(height: blockGap));
+        out.add(_buildRichParagraph(context, List<md.Node>.from(inlineBuf)));
+      }
+      inlineBuf.clear();
+    }
+
+    for (final node in nodes) {
+      if (_isBlockNode(node)) {
+        flushInline();
+        final w = _buildBlockNode(context, node as md.Element);
+        if (w != null) {
+          if (out.isNotEmpty) out.add(SizedBox(height: blockGap));
+          out.add(w);
+        }
+      } else {
+        inlineBuf.add(node);
+      }
+    }
+    flushInline();
+    return out;
+  }
+
+  Widget? _buildBlockNode(BuildContext context, md.Element node) {
+    final t = context.tokens;
+
+    switch (node.tag) {
+      case 'p':
+        final children = node.children ?? const [];
+        if (children.length == 1 &&
+            children.first is md.Element &&
+            (children.first as md.Element).tag == 'img') {
+          return _buildImage(context, children.first as md.Element);
+        }
+        return _buildRichParagraph(context, children);
+
+      case 'h1':
+      case 'h2':
+      case 'h3':
+      case 'h4':
+      case 'h5':
+      case 'h6':
+        final size = node.tag == 'h1'
+            ? 22.0
+            : node.tag == 'h2'
+                ? 19.0
+                : node.tag == 'h3'
+                    ? 16.5
+                    : 15.5;
+        return Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text.rich(
+            TextSpan(
+              style: TextStyle(
+                fontSize: size,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.3,
+                color: t.text,
+                height: 1.35,
+              ),
+              children: _buildInlineSpans(context, node.children ?? const []),
+            ),
+          ),
+        );
+
+      case 'pre':
+        final codeElem = node.children?.whereType<md.Element>().firstOrNull;
+        final rawCode = (codeElem?.textContent ?? node.textContent).replaceFirst(
+          RegExp(r'\n$'),
+          '',
+        );
+        final cls = codeElem?.attributes['class'] ?? '';
+        final match = RegExp(r'language-([\w+-]+)').firstMatch(cls);
+        final lang = match?.group(1) ?? 'text';
+        return _CodeBlockView(code: rawCode, language: lang);
+
+      case 'blockquote':
+        return Container(
+          padding: const EdgeInsets.only(left: 14, top: 2, bottom: 2),
+          decoration: BoxDecoration(
+            border: Border(
+              left: BorderSide(color: t.textMuted, width: 2),
+            ),
+          ),
+          child: DefaultTextStyle(
+            style: TextStyle(
+              fontSize: 15,
+              height: 1.65,
+              color: t.textSecondary,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: _buildMixedNodes(
+                context,
+                node.children ?? const [],
+                blockGap: 8,
+              ),
+            ),
+          ),
+        );
+
+      case 'ul':
+      case 'ol':
+        final ordered = node.tag == 'ol';
+        final startAttr = int.tryParse(node.attributes['start'] ?? '') ?? 1;
+        final items =
+            (node.children ?? const []).whereType<md.Element>().toList();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var idx = 0; idx < items.length; idx++)
+              Padding(
+                padding: EdgeInsets.only(bottom: idx == items.length - 1 ? 0 : 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 22,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Text(
+                          ordered ? '${startAttr + idx}.' : '•',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            height: 1.65,
+                            color: t.textSecondary,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: _buildMixedNodes(
+                          context,
+                          items[idx].children ?? const [],
+                          blockGap: 6,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+
+      case 'hr':
+        return Divider(color: t.border, height: 20, thickness: 1);
+
+      case 'table':
+        return _buildTable(context, node);
+
+      default:
+        return _buildRichParagraph(
+          context,
+          node.children ?? [md.Text(node.textContent)],
+        );
+    }
+  }
+
+  Widget _buildRichParagraph(BuildContext context, List<md.Node> children) {
+    final t = context.tokens;
+    final fullText = children.map((c) => c.textContent).join();
+    final trimmed = fullText.trim();
+    if (trimmed.startsWith(r'$$') &&
+        trimmed.endsWith(r'$$') &&
+        trimmed.length > 4) {
+      final math = trimmed.substring(2, trimmed.length - 2).trim();
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Math.tex(
+          math,
+          mathStyle: MathStyle.display,
+          textStyle: TextStyle(fontSize: 16, color: t.text),
+          onErrorFallback: (_) => Text(trimmed, style: TextStyle(color: t.text)),
+        ),
+      );
+    }
+
+    final spans = _buildInlineSpans(context, children);
+    return Text.rich(
+      TextSpan(
+        style: TextStyle(fontSize: 15.5, height: 1.68, color: t.text),
+        children: spans,
+      ),
+    );
+  }
+
+  List<InlineSpan> _buildInlineSpans(
+    BuildContext context,
+    List<md.Node> nodes, {
+    TextStyle? baseStyle,
+  }) {
+    final t = context.tokens;
+    final spans = <InlineSpan>[];
+    for (final node in nodes) {
+      if (node is md.Text) {
+        spans.addAll(_parseInlineMathSpans(context, node.text, baseStyle));
+      } else if (node is md.Element) {
+        switch (node.tag) {
+          case 'strong':
+            spans.addAll(_buildInlineSpans(
+              context,
+              node.children ?? const [],
+              baseStyle: (baseStyle ?? const TextStyle()).copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ));
+            break;
+          case 'em':
+            spans.addAll(_buildInlineSpans(
+              context,
+              node.children ?? const [],
+              baseStyle: (baseStyle ?? const TextStyle()).copyWith(
+                fontStyle: FontStyle.italic,
+              ),
+            ));
+            break;
+          case 'del':
+            spans.addAll(_buildInlineSpans(
+              context,
+              node.children ?? const [],
+              baseStyle: (baseStyle ?? const TextStyle()).copyWith(
+                decoration: TextDecoration.lineThrough,
+              ),
+            ));
+            break;
+          case 'code':
+            spans.add(
+              TextSpan(
+                text: ' ${node.textContent} ',
+                style: (baseStyle ?? const TextStyle()).copyWith(
+                  fontFamily: 'JetBrainsMono',
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: t.text,
+                  backgroundColor: t.surface,
+                ),
+              ),
+            );
+            break;
+          case 'a':
+            final href = node.attributes['href'] ?? '';
+            final recognizer = TapGestureRecognizer()
+              ..onTap = () {
+                if (widget.onOpenWorkspaceFile != null) {
+                  final parsed = _parseWorkspaceFileHref(href);
+                  if (parsed != null) {
+                    widget.onOpenWorkspaceFile!(parsed.path, line: parsed.line);
+                    return;
+                  }
+                }
+                final uri = Uri.tryParse(href);
+                if (uri != null &&
+                    (uri.scheme == 'http' || uri.scheme == 'https')) {
+                  launchUrl(uri, mode: LaunchMode.externalApplication);
+                }
+              };
+            _recognizers.add(recognizer);
+            spans.add(
+              TextSpan(
+                text: node.textContent,
+                recognizer: recognizer,
+                style: (baseStyle ?? const TextStyle()).copyWith(
+                  fontWeight: FontWeight.w500,
+                  color: t.text,
+                  decoration: TextDecoration.underline,
+                  decorationColor: t.textMuted,
+                ),
+              ),
+            );
+            break;
+          case 'img':
+            spans.add(
+              WidgetSpan(
+                alignment: PlaceholderAlignment.middle,
+                child: _buildImage(context, node),
+              ),
+            );
+            break;
+          case 'br':
+            spans.add(const TextSpan(text: '\n'));
+            break;
+          default:
+            spans.addAll(_buildInlineSpans(
+              context,
+              node.children ?? [md.Text(node.textContent)],
+              baseStyle: baseStyle,
+            ));
+        }
+      }
+    }
+    return spans;
+  }
+
+  static ({String path, int? line})? _parseWorkspaceFileHref(String rawHref) {
+    final href = rawHref.trim();
+    if (href.isEmpty) return null;
+
+    final lower = href.toLowerCase();
+    if (lower.startsWith('http://') ||
+        lower.startsWith('https://') ||
+        lower.startsWith('mailto:') ||
+        lower.startsWith('tel:')) {
+      return null;
+    }
+
+    int? line;
+    var pathPart = href;
+    final hashIdx = pathPart.indexOf('#');
+    if (hashIdx >= 0) {
+      final frag = pathPart.substring(hashIdx + 1);
+      pathPart = pathPart.substring(0, hashIdx);
+      final lineMatch = RegExp(r'^L?(\d+)').firstMatch(frag);
+      if (lineMatch != null) {
+        line = int.tryParse(lineMatch.group(1)!);
+      }
+    }
+
+    if (pathPart.startsWith('file:///workspace/')) {
+      pathPart = pathPart.substring('file:///workspace/'.length);
+    } else if (pathPart.startsWith('file://')) {
+      pathPart = pathPart.substring('file://'.length);
+    } else if (pathPart.startsWith('/workspace/')) {
+      pathPart = pathPart.substring('/workspace/'.length);
+    } else if (pathPart == '/workspace') {
+      return (path: '', line: null);
+    } else if (pathPart.contains('/files/download')) {
+      final u = Uri.tryParse(pathPart);
+      final qp = u?.queryParameters['path'];
+      if (qp != null && qp.isNotEmpty) {
+        return (path: qp, line: line);
+      }
+      return null;
+    } else if (pathPart.startsWith('/api/') || pathPart.startsWith('#')) {
+      return null;
+    }
+
+    if (pathPart.startsWith('./')) pathPart = pathPart.substring(2);
+    pathPart = pathPart.replaceAll(RegExp(r'^/+'), '');
+    if (pathPart.isEmpty) return null;
+    return (path: Uri.decodeFull(pathPart), line: line);
+  }
+
+  List<InlineSpan> _parseInlineMathSpans(
+    BuildContext context,
+    String text,
+    TextStyle? style,
+  ) {
+    final t = context.tokens;
+    if (!text.contains(r'$')) {
+      return [TextSpan(text: text, style: style)];
+    }
+    final re = RegExp(r'\$([^$\n]+?)\$');
+    final out = <InlineSpan>[];
+    var last = 0;
+    for (final m in re.allMatches(text)) {
+      if (m.start > last) {
+        out.add(TextSpan(text: text.substring(last, m.start), style: style));
+      }
+      final expr = m.group(1)!.trim();
+      out.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Math.tex(
+            expr,
+            mathStyle: MathStyle.text,
+            textStyle: TextStyle(fontSize: 15, color: t.text),
+            onErrorFallback: (_) => Text(m.group(0)!, style: style),
+          ),
+        ),
+      );
+      last = m.end;
+    }
+    if (last < text.length) {
+      out.add(TextSpan(text: text.substring(last), style: style));
+    }
+    return out;
+  }
+
+  Widget _buildImage(BuildContext context, md.Element img) {
+    final t = context.tokens;
+    final src = img.attributes['src'] ?? '';
+    final convId = widget.conversationId;
+    final resolved = (convId != null &&
+            convId.isNotEmpty &&
+            widget.resolveDownloadUrl != null &&
+            !src.startsWith('http://') &&
+            !src.startsWith('https://'))
+        ? widget.resolveDownloadUrl!(
+            convId,
+            src.replaceFirst(RegExp(r'^/workspace/'), ''),
+          )
+        : src;
+
+    if (widget.fetchBytes != null && resolved.isNotEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: FutureBuilder<Uint8List>(
+          future: widget.fetchBytes!(resolved),
+          builder: (context, snap) {
+            if (!snap.hasData) {
+              return Container(
+                height: 140,
+                width: 220,
+                decoration: BoxDecoration(
+                  color: t.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: t.border),
+                ),
+                child: const Center(
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              );
+            }
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.memory(
+                snap.data!,
+                fit: BoxFit.contain,
+                width: 340,
+              ),
+            );
+          },
+        ),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _buildTable(BuildContext context, md.Element table) {
+    final t = context.tokens;
+    final rows = <List<String>>[];
+    bool hasHeader = false;
+
+    for (final section in (table.children ?? const []).whereType<md.Element>()) {
+      if (section.tag == 'thead') hasHeader = true;
+      for (final tr in (section.children ?? const []).whereType<md.Element>()) {
+        if (tr.tag != 'tr') continue;
+        final cells = (tr.children ?? const [])
+            .whereType<md.Element>()
+            .map((c) => c.textContent)
+            .toList();
+        if (cells.isNotEmpty) rows.add(cells);
+      }
+    }
+    if (rows.isEmpty) return const SizedBox.shrink();
+    final colCount = rows.map((r) => r.length).reduce((a, b) => a > b ? a : b);
+
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: t.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Table(
+          defaultColumnWidth: const IntrinsicColumnWidth(),
+          border: TableBorder(
+            horizontalInside: BorderSide(color: t.border),
+            verticalInside: BorderSide(color: t.border),
+          ),
+          children: [
+            for (var rIdx = 0; rIdx < rows.length; rIdx++)
+              TableRow(
+                decoration: BoxDecoration(
+                  color: hasHeader && rIdx == 0 ? t.surface : null,
+                ),
+                children: [
+                  for (var cIdx = 0; cIdx < colCount; cIdx++)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      child: Text(
+                        cIdx < rows[rIdx].length ? rows[rIdx][cIdx] : '',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: hasHeader && rIdx == 0
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          color: t.text,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CodeBlockView extends StatefulWidget {
+  const _CodeBlockView({required this.code, required this.language});
+  final String code;
+  final String language;
+
+  @override
+  State<_CodeBlockView> createState() => _CodeBlockViewState();
+}
+
+class _CodeBlockViewState extends State<_CodeBlockView> {
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.code));
+    if (!mounted) return;
+    setState(() => _copied = true);
+    Future.delayed(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final themeMap = t.isDark ? _darkCodeTheme : _lightCodeTheme;
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: t.codeBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: t.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            color: t.codeHeader,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  widget.language.toLowerCase(),
+                  style: TextStyle(
+                    fontFamily: 'JetBrainsMono',
+                    fontSize: 12,
+                    color: t.textSecondary,
+                  ),
+                ),
+                InkWell(
+                  mouseCursor: SystemMouseCursors.click,
+                  onTap: _copy,
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _copied ? LucideIcons.check : LucideIcons.copy,
+                          size: 13.5,
+                          color: _copied ? EnsembleTokens.mint : t.textSecondary,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          _copied ? 'Copied!' : 'Copy code',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.all(14),
+            child: HighlightView(
+              widget.code,
+              language: widget.language == 'text' ? 'plaintext' : widget.language,
+              theme: themeMap,
+              padding: EdgeInsets.zero,
+              textStyle: TextStyle(
+                fontFamily: 'JetBrainsMono',
+                fontSize: 13.5,
+                height: 1.6,
+                color: t.isDark ? const Color(0xFFE4E4E7) : const Color(0xFF1F2937),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+const Map<String, TextStyle> _darkCodeTheme = {
+  'root': TextStyle(backgroundColor: Colors.transparent, color: Color(0xFFE4E4E7)),
+  'comment': TextStyle(color: Color(0xFF6B7280), fontStyle: FontStyle.italic),
+  'quote': TextStyle(color: Color(0xFF6B7280), fontStyle: FontStyle.italic),
+  'keyword': TextStyle(color: Color(0xFFDF3079)),
+  'selector-tag': TextStyle(color: Color(0xFFDF3079)),
+  'subst': TextStyle(color: Color(0xFFDF3079)),
+  'string': TextStyle(color: Color(0xFF00A67D)),
+  'title': TextStyle(color: Color(0xFF00A67D)),
+  'section': TextStyle(color: Color(0xFF00A67D)),
+  'attribute': TextStyle(color: Color(0xFF00A67D)),
+  'number': TextStyle(color: Color(0xFFE9950C)),
+  'literal': TextStyle(color: Color(0xFFE9950C)),
+  'variable': TextStyle(color: Color(0xFFE9950C)),
+  'type': TextStyle(color: Color(0xFF2E95D3)),
+  'built_in': TextStyle(color: Color(0xFF2E95D3)),
+};
+
+const Map<String, TextStyle> _lightCodeTheme = {
+  'root': TextStyle(backgroundColor: Colors.transparent, color: Color(0xFF1F2937)),
+  'comment': TextStyle(color: Color(0xFF6B7280), fontStyle: FontStyle.italic),
+  'quote': TextStyle(color: Color(0xFF6B7280), fontStyle: FontStyle.italic),
+  'keyword': TextStyle(color: Color(0xFFB91C1C)),
+  'selector-tag': TextStyle(color: Color(0xFFB91C1C)),
+  'subst': TextStyle(color: Color(0xFFB91C1C)),
+  'string': TextStyle(color: Color(0xFF047857)),
+  'title': TextStyle(color: Color(0xFF047857)),
+  'section': TextStyle(color: Color(0xFF047857)),
+  'attribute': TextStyle(color: Color(0xFF047857)),
+  'number': TextStyle(color: Color(0xFFB45309)),
+  'literal': TextStyle(color: Color(0xFFB45309)),
+  'variable': TextStyle(color: Color(0xFFB45309)),
+  'type': TextStyle(color: Color(0xFF1D4ED8)),
+  'built_in': TextStyle(color: Color(0xFF1D4ED8)),
+};

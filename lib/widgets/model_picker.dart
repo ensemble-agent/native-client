@@ -1,0 +1,980 @@
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../models/ensemble_types.dart';
+import '../theme/ensemble_theme.dart';
+import 'brand_icons.dart';
+import 'spring_animations.dart';
+
+class ModelPickerTrigger extends StatelessWidget {
+  const ModelPickerTrigger({
+    super.key,
+    required this.models,
+    required this.selectedModelId,
+    required this.thinkingLevel,
+    required this.splitByProvider,
+    required this.onSelectModel,
+    required this.onSelectThinkingLevel,
+    this.onManageVisibility,
+  });
+
+  final List<UserModelOption> models;
+  final String selectedModelId;
+  final ThinkingLevel? thinkingLevel;
+  final bool splitByProvider;
+  final ValueChanged<UserModelOption> onSelectModel;
+  final ValueChanged<ThinkingLevel> onSelectThinkingLevel;
+  final VoidCallback? onManageVisibility;
+
+  UserModelOption? get _selected {
+    if (models.isEmpty) return null;
+    for (final m in models) {
+      if (m.id == selectedModelId) return m;
+    }
+    return models.first;
+  }
+
+  ThinkingLevel? get _effectiveThinking {
+    final s = _selected;
+    if (s == null) return null;
+    final levels = s.thinkingLevels ?? const <ThinkingLevel>[];
+    if (levels.isEmpty) return null;
+    if (thinkingLevel != null && levels.contains(thinkingLevel)) {
+      return thinkingLevel;
+    }
+    if (s.defaultThinkingLevel != null &&
+        levels.contains(s.defaultThinkingLevel)) {
+      return s.defaultThinkingLevel;
+    }
+    return levels.first;
+  }
+
+  void _openPicker(BuildContext context) {
+    final width = MediaQuery.of(context).size.width;
+    if (width < 640) {
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => _MobileModelPickerSheet(
+          models: models,
+          selectedModelId: selectedModelId,
+          thinkingLevel: thinkingLevel,
+          splitByProvider: splitByProvider,
+          onSelectModel: onSelectModel,
+          onSelectThinkingLevel: onSelectThinkingLevel,
+          onManageVisibility: onManageVisibility,
+        ),
+      );
+      return;
+    }
+
+    final box = context.findRenderObject() as RenderBox?;
+    final origin = box?.localToGlobal(Offset.zero) ?? const Offset(16, 56);
+    final triggerHeight = box?.size.height ?? 38;
+
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black26,
+      builder: (ctx) {
+        return Stack(
+          children: [
+            Positioned(
+              left: origin.dx.clamp(12.0, width - 520.0).toDouble(),
+              top: origin.dy + triggerHeight + 6,
+              child: Material(
+                color: Colors.transparent,
+                child: SpringEntrance(
+                  offsetY: -6,
+                  initialScale: 0.97,
+                  duration: const Duration(milliseconds: 220),
+                  child: _DesktopModelPickerPopover(
+                    models: models,
+                    selectedModelId: selectedModelId,
+                    thinkingLevel: thinkingLevel,
+                    splitByProvider: splitByProvider,
+                    onSelectModel: onSelectModel,
+                    onSelectThinkingLevel: onSelectThinkingLevel,
+                    onManageVisibility: onManageVisibility,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final selected = _selected;
+    final effectiveThinking = _effectiveThinking;
+
+    final showThinkingInTrigger = MediaQuery.sizeOf(context).width >= 640;
+
+    return InkWell(
+      mouseCursor: SystemMouseCursors.click,
+      hoverColor: t.surfaceHover.withValues(alpha: 0.7),
+      onTap: () => _openPicker(context),
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          switchInCurve: EnsembleSprings.springCurve,
+          switchOutCurve: EnsembleSprings.appleEase,
+          child: Row(
+            key: ValueKey(selected?.id ?? 'none'),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (selected != null) ...[
+                ModelIcon(iconKey: selected.iconKey, size: 17),
+                const SizedBox(width: 8),
+              ],
+              Flexible(
+                child: Text(
+                  selected?.displayName ?? 'Select Model',
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.25,
+                    color: t.text,
+                  ),
+                ),
+              ),
+              if (effectiveThinking != null && showThinkingInTrigger) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: t.surface,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: t.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(LucideIcons.brain, size: 12, color: t.textSecondary),
+                      const SizedBox(width: 4),
+                      Text(
+                        effectiveThinking.shortLabel,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: t.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(width: 4),
+              Icon(LucideIcons.chevronDown, size: 16, color: t.textMuted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopModelPickerPopover extends StatelessWidget {
+  const _DesktopModelPickerPopover({
+    required this.models,
+    required this.selectedModelId,
+    required this.thinkingLevel,
+    required this.splitByProvider,
+    required this.onSelectModel,
+    required this.onSelectThinkingLevel,
+    this.onManageVisibility,
+  });
+
+  final List<UserModelOption> models;
+  final String selectedModelId;
+  final ThinkingLevel? thinkingLevel;
+  final bool splitByProvider;
+  final ValueChanged<UserModelOption> onSelectModel;
+  final ValueChanged<ThinkingLevel> onSelectThinkingLevel;
+  final VoidCallback? onManageVisibility;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final groups = groupModelsByProvider(models);
+    final isSplit = splitByProvider && groups.length > 1;
+    final width = isSplit ? 500.0 : 320.0;
+
+    return Container(
+      width: width,
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.of(context).size.width - 24,
+        maxHeight: MediaQuery.of(context).size.height * 0.72,
+      ),
+      decoration: BoxDecoration(
+        color: t.popover,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: t.border),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x55000000),
+            blurRadius: 32,
+            offset: Offset(0, 14),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: _ModelPickerBody(
+        models: models,
+        selectedModelId: selectedModelId,
+        thinkingLevel: thinkingLevel,
+        splitByProvider: splitByProvider,
+        isMobile: false,
+        onSelectModel: onSelectModel,
+        onSelectThinkingLevel: onSelectThinkingLevel,
+        onManageVisibility: onManageVisibility,
+      ),
+    );
+  }
+}
+
+class _MobileModelPickerSheet extends StatelessWidget {
+  const _MobileModelPickerSheet({
+    required this.models,
+    required this.selectedModelId,
+    required this.thinkingLevel,
+    required this.splitByProvider,
+    required this.onSelectModel,
+    required this.onSelectThinkingLevel,
+    this.onManageVisibility,
+  });
+
+  final List<UserModelOption> models;
+  final String selectedModelId;
+  final ThinkingLevel? thinkingLevel;
+  final bool splitByProvider;
+  final ValueChanged<UserModelOption> onSelectModel;
+  final ValueChanged<ThinkingLevel> onSelectThinkingLevel;
+  final VoidCallback? onManageVisibility;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
+    final screenH = MediaQuery.sizeOf(context).height;
+    final availH = (screenH - viewInsetsBottom).clamp(240.0, screenH);
+
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 180),
+      curve: EnsembleSprings.appleEase,
+      padding: EdgeInsets.only(bottom: viewInsetsBottom),
+      child: Container(
+        constraints: BoxConstraints(
+          maxHeight: availH * 0.85,
+        ),
+        decoration: BoxDecoration(
+          color: t.popover,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border(
+            top: BorderSide(color: t.border),
+            left: BorderSide(color: t.border),
+            right: BorderSide(color: t.border),
+          ),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 8),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: t.border,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Flexible(
+                child: _ModelPickerBody(
+                  models: models,
+                  selectedModelId: selectedModelId,
+                  thinkingLevel: thinkingLevel,
+                  splitByProvider: splitByProvider,
+                  isMobile: true,
+                  onSelectModel: onSelectModel,
+                  onSelectThinkingLevel: onSelectThinkingLevel,
+                  onManageVisibility: onManageVisibility,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModelPickerBody extends StatefulWidget {
+  const _ModelPickerBody({
+    required this.models,
+    required this.selectedModelId,
+    required this.thinkingLevel,
+    required this.splitByProvider,
+    required this.isMobile,
+    required this.onSelectModel,
+    required this.onSelectThinkingLevel,
+    this.onManageVisibility,
+  });
+
+  final List<UserModelOption> models;
+  final String selectedModelId;
+  final ThinkingLevel? thinkingLevel;
+  final bool splitByProvider;
+  final bool isMobile;
+  final ValueChanged<UserModelOption> onSelectModel;
+  final ValueChanged<ThinkingLevel> onSelectThinkingLevel;
+  final VoidCallback? onManageVisibility;
+
+  @override
+  State<_ModelPickerBody> createState() => _ModelPickerBodyState();
+}
+
+class _ModelPickerBodyState extends State<_ModelPickerBody> {
+  final _searchCtrl = TextEditingController();
+  late String _selectedId;
+  late ThinkingLevel? _thinking;
+  late String _activeGroupKey;
+  int _slideDir = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedId = widget.selectedModelId;
+    _thinking = widget.thinkingLevel;
+    final groups = groupModelsByProvider(widget.models);
+    final selected = widget.models
+        .where((m) => m.id == _selectedId)
+        .firstOrNull;
+    _activeGroupKey = selected != null
+        ? (groups
+                .where((g) => g.models.any((m) => m.id == selected.id))
+                .firstOrNull
+                ?.key ??
+            groups.firstOrNull?.key ??
+            '')
+        : (groups.firstOrNull?.key ?? '');
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final groups = groupModelsByProvider(widget.models);
+    final isSplit = widget.splitByProvider && groups.length > 1;
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final activeGroup =
+        groups.where((g) => g.key == _activeGroupKey).firstOrNull ??
+            groups.firstOrNull;
+
+    final filtered = q.isEmpty
+        ? const <UserModelOption>[]
+        : widget.models.where((m) {
+            return m.displayName.toLowerCase().contains(q) ||
+                (m.description?.toLowerCase().contains(q) ?? false) ||
+                (m.providerGroup?.toLowerCase().contains(q) ?? false);
+          }).toList();
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.models.length > 4)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: t.border)),
+            ),
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: (_) => setState(() {}),
+              style: TextStyle(fontSize: 13, color: t.text),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: 'Search models or providers...',
+                hintStyle: TextStyle(fontSize: 12.5, color: t.textMuted),
+                prefixIcon: Icon(LucideIcons.search, size: 14, color: t.textMuted),
+                suffixIcon: q.isNotEmpty
+                    ? IconButton(
+                        icon: Icon(LucideIcons.x, size: 13, color: t.textMuted),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          setState(() {});
+                        },
+                      )
+                    : null,
+                filled: true,
+                fillColor: t.bg.withValues(alpha: 0.7),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: t.border),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: t.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: t.textMuted),
+                ),
+              ),
+            ),
+          ),
+        Flexible(
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 260),
+            curve: EnsembleSprings.springCurve,
+            alignment: Alignment.topCenter,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              switchInCurve: EnsembleSprings.appleEase,
+              switchOutCurve: EnsembleSprings.appleEase,
+              child: widget.models.isEmpty
+                  ? Padding(
+                      key: const ValueKey('empty'),
+                      padding: const EdgeInsets.all(20),
+                      child: Text(
+                        'No models enabled yet.',
+                        style: TextStyle(fontSize: 12.5, color: t.textMuted),
+                      ),
+                    )
+                  : q.isNotEmpty
+                      ? ListView(
+                          key: ValueKey('search_${filtered.length}'),
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.all(6),
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              child: Text(
+                                'Matching models (${filtered.length})',
+                                style: TextStyle(fontSize: 11, color: t.textMuted),
+                              ),
+                            ),
+                            if (filtered.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.all(20),
+                                child: Center(
+                                  child: Text(
+                                    'No models match "${_searchCtrl.text.trim()}".',
+                                    style: TextStyle(fontSize: 12, color: t.textMuted),
+                                  ),
+                                ),
+                              )
+                            else
+                              for (final m in filtered) _buildModelRow(m),
+                          ],
+                        )
+                      : isSplit && activeGroup != null
+                          ? KeyedSubtree(
+                              key: const ValueKey('split'),
+                              child: _buildSplitLayout(context, groups, activeGroup),
+                            )
+                          : ListView(
+                              key: const ValueKey('flat'),
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.all(6),
+                              children: [
+                                for (final m in widget.models) _buildModelRow(m),
+                              ],
+                            ),
+            ),
+          ),
+        ),
+        if (widget.onManageVisibility != null)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: t.bg.withValues(alpha: 0.4),
+              border: Border(top: BorderSide(color: t.border)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    widget.onManageVisibility!();
+                  },
+                  icon: Icon(LucideIcons.eye, size: 13, color: t.textSecondary),
+                  label: Text(
+                    'Hide Models',
+                    style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSplitLayout(
+    BuildContext context,
+    List<ModelProviderGroup> groups,
+    ModelProviderGroup activeGroup,
+  ) {
+    final t = context.tokens;
+
+    void selectGroup(ModelProviderGroup g) {
+      if (g.key == activeGroup.key) return;
+      final prevIdx = groups.indexWhere((x) => x.key == activeGroup.key);
+      final nextIdx = groups.indexWhere((x) => x.key == g.key);
+      setState(() {
+        _slideDir = nextIdx >= prevIdx ? 1 : -1;
+        _activeGroupKey = g.key;
+      });
+    }
+
+    final activeKey = ValueKey(activeGroup.key);
+
+    final listPane = AnimatedSize(
+      duration: const Duration(milliseconds: 260),
+      curve: EnsembleSprings.springCurve,
+      alignment: Alignment.topCenter,
+      child: ClipRect(
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 240),
+          switchInCurve: EnsembleSprings.appleEase,
+          switchOutCurve: const Interval(0.45, 1.0, curve: Curves.easeOut),
+          layoutBuilder: (currentChild, previousChildren) {
+            return Stack(
+              alignment: Alignment.topCenter,
+              clipBehavior: Clip.hardEdge,
+              children: [
+                ...previousChildren,
+                if (currentChild != null) currentChild,
+              ],
+            );
+          },
+          transitionBuilder: (child, anim) {
+            final isIncoming = child.key == activeKey;
+            final beginOffset = widget.isMobile
+                ? Offset(isIncoming ? _slideDir * 0.12 : -_slideDir * 0.08, 0)
+                : Offset(0, isIncoming ? _slideDir * 0.06 : -_slideDir * 0.04);
+            final slide = Tween<Offset>(
+              begin: beginOffset,
+              end: Offset.zero,
+            ).animate(CurvedAnimation(parent: anim, curve: EnsembleSprings.appleEase));
+            return FadeTransition(
+              opacity: anim,
+              child: SlideTransition(
+                position: slide,
+                child: ColoredBox(
+                  color: t.popover,
+                  child: child,
+                ),
+              ),
+            );
+          },
+          child: ListView(
+            key: activeKey,
+            shrinkWrap: true,
+            padding: const EdgeInsets.all(6),
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        ModelIcon(iconKey: activeGroup.iconKey, size: 14),
+                        const SizedBox(width: 6),
+                        Text(
+                          activeGroup.label,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: t.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      '${activeGroup.models.length} ${activeGroup.models.length == 1 ? 'model' : 'models'}',
+                      style: TextStyle(fontSize: 11, color: t.textMuted),
+                    ),
+                  ],
+                ),
+              ),
+              for (final m in activeGroup.models) _buildModelRow(m),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (widget.isMobile) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            height: 48,
+            decoration: BoxDecoration(
+              color: t.bg.withValues(alpha: 0.3),
+              border: Border(bottom: BorderSide(color: t.border)),
+            ),
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              itemCount: groups.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 6),
+              itemBuilder: (ctx, i) {
+                final g = groups[i];
+                final active = g.key == activeGroup.key;
+                return SpringTapScale(
+                  onTap: () => selectGroup(g),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 240),
+                    curve: EnsembleSprings.springCurve,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: active ? t.text : t.bg.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(999),
+                      border: active ? null : Border.all(color: t.border),
+                    ),
+                    child: Row(
+                      children: [
+                        ModelIcon(
+                          iconKey: g.iconKey,
+                          size: 14,
+                          colorOverride: active ? t.bg : null,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          g.label,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: active ? t.bg : t.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          '${g.models.length}',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: active
+                                ? t.bg.withValues(alpha: 0.75)
+                                : t.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          Flexible(child: listPane),
+        ],
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 172,
+          decoration: BoxDecoration(
+            color: t.bg.withValues(alpha: 0.3),
+            border: Border(right: BorderSide(color: t.border)),
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.all(6),
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                child: Text(
+                  'Providers',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: t.textMuted,
+                  ),
+                ),
+              ),
+              for (final g in groups)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: InkWell(
+                    mouseCursor: SystemMouseCursors.click,
+                    onTap: () => selectGroup(g),
+                    borderRadius: BorderRadius.circular(12),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      curve: EnsembleSprings.appleEase,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: g.key == activeGroup.key
+                            ? t.text
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          ModelIcon(
+                            iconKey: g.iconKey,
+                            size: 16,
+                            colorOverride:
+                                g.key == activeGroup.key ? t.bg : null,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              g.label,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: g.key == activeGroup.key
+                                    ? t.bg
+                                    : t.textSecondary,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${g.models.length}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: g.key == activeGroup.key
+                                  ? t.bg.withValues(alpha: 0.75)
+                                  : t.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(child: listPane),
+      ],
+    );
+  }
+
+  Widget _buildModelRow(UserModelOption model) {
+    final t = context.tokens;
+    final active = model.id == _selectedId;
+    final levels = model.thinkingLevels ?? const <ThinkingLevel>[];
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: EnsembleSprings.springCurve,
+      margin: const EdgeInsets.only(bottom: 2),
+      decoration: BoxDecoration(
+        color: active ? t.surfaceHover.withValues(alpha: 0.8) : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            mouseCursor: SystemMouseCursors.click,
+            onTap: () {
+              setState(() {
+                _selectedId = model.id;
+                if (levels.isNotEmpty) {
+                  if (_thinking == null || !levels.contains(_thinking)) {
+                    _thinking = model.defaultThinkingLevel ?? levels.first;
+                  }
+                } else {
+                  _thinking = null;
+                }
+              });
+              widget.onSelectModel(model);
+            },
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  ModelIcon(iconKey: model.iconKey, size: 16),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          model.displayName,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: t.text,
+                          ),
+                        ),
+                        if (model.description?.isNotEmpty == true)
+                          Text(
+                            model.description!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (active) Icon(LucideIcons.check, size: 16, color: t.text),
+                ],
+              ),
+            ),
+          ),
+          SpringCollapse(
+            visible: active && levels.isNotEmpty,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: t.border)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(LucideIcons.brain, size: 12, color: t.textMuted),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Thinking level',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                          color: t.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  _SlidingThinkingPillRow(
+                    levels: levels,
+                    selected: _thinking,
+                    onSelect: (lvl) {
+                      setState(() => _thinking = lvl);
+                      widget.onSelectThinkingLevel(lvl);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SlidingThinkingPillRow extends StatelessWidget {
+  const _SlidingThinkingPillRow({
+    required this.levels,
+    required this.selected,
+    required this.onSelect,
+  });
+
+  final List<ThinkingLevel> levels;
+  final ThinkingLevel? selected;
+  final ValueChanged<ThinkingLevel> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final activeIdx = selected != null ? levels.indexOf(selected!) : 0;
+    final idx = activeIdx < 0 ? 0 : activeIdx;
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: t.bg.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: t.border),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final count = levels.isEmpty ? 1 : levels.length;
+          final slotWidth = constraints.maxWidth / count;
+          return SizedBox(
+            height: 28,
+            child: Stack(
+              children: [
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 280),
+                  curve: EnsembleSprings.springCurve,
+                  left: slotWidth * idx,
+                  top: 0,
+                  bottom: 0,
+                  width: slotWidth,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: t.text,
+                      borderRadius: BorderRadius.circular(9),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x26000000),
+                          blurRadius: 4,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    for (final lvl in levels)
+                      Expanded(
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => onSelect(lvl),
+                          child: Center(
+                            child: AnimatedDefaultTextStyle(
+                              duration: const Duration(milliseconds: 180),
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                                color: selected == lvl ? t.bg : t.textSecondary,
+                              ),
+                                child: Text(lvl.shortLabel),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

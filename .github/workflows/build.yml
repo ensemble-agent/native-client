@@ -1,0 +1,191 @@
+name: Build Ensemble Native Client
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub release tag to publish (e.g. v1.0.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Analyze & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            libsecret-1-dev libjsoncpp-dev \
+            desktop-file-utils curl file
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build linux --release
+      - name: Package Linux tar.gz & AppImage
+        run: |
+          mkdir -p dist
+          BUNDLE_DIR=$(find build/linux -type d -name bundle | head -n 1)
+          tar -czf "dist/ensemble-linux-${{ matrix.arch }}.tar.gz" -C "$BUNDLE_DIR" .
+          chmod +x linux/packaging/build_appimage.sh
+          ./linux/packaging/build_appimage.sh "$BUNDLE_DIR"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ensemble-linux-${{ matrix.arch }}
+          path: |
+            dist/ensemble-linux-${{ matrix.arch }}.tar.gz
+            dist/Ensemble-*.AppImage
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release
+      - name: Package Windows bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $bundle = Get-ChildItem -Path build/windows -Directory -Recurse -Filter "Release" | Select-Object -First 1 -ExpandProperty FullName
+          Compress-Archive -Path "$bundle/*" -DestinationPath "dist/ensemble-windows-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ensemble-windows-${{ matrix.arch }}
+          path: dist/ensemble-windows-${{ matrix.arch }}.zip
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build macos --release
+      - name: Package macOS app
+        run: |
+          mkdir -p dist
+          APP_PATH=$(find build/macos/Build/Products/Release -maxdepth 1 -name "*.app" | head -n 1)
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "dist/ensemble-macos-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ensemble-macos-${{ matrix.arch }}
+          path: dist/ensemble-macos-${{ matrix.arch }}.zip
+
+  android:
+    name: Android (ARM64)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build apk --release --target-platform android-arm64
+      - run: flutter build appbundle --release --target-platform android-arm64
+      - name: Collect Android ARM64 artifacts
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/ensemble-android-arm64.apk
+          cp build/app/outputs/bundle/release/app-release.aab dist/ensemble-android-arm64.aab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ensemble-android-arm64
+          path: |
+            dist/ensemble-android-arm64.apk
+            dist/ensemble-android-arm64.aab
+
+  release:
+    name: Publish GitHub Release
+    needs: [linux, windows, macos, android]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate checksums & publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ./* --clobber
+          else
+            gh release create "$TAG" ./* \
+              --title "Ensemble Native Client $TAG" \
+              --generate-notes
+          fi
