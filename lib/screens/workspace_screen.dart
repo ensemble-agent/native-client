@@ -13,6 +13,7 @@ import '../widgets/model_picker.dart';
 import '../widgets/settings_modal.dart';
 import '../widgets/share_dialog.dart';
 import '../widgets/sidebar.dart';
+import '../widgets/smooth_scroll.dart';
 import '../widgets/spring_animations.dart';
 import '../widgets/workspace_panel.dart';
 
@@ -31,13 +32,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _didInitLayout = false;
   bool _showScrollToBottom = false;
   bool _shouldAutoScroll = true;
-  final ScrollController _scrollCtrl = ScrollController();
+  final SmoothScrollController _scrollCtrl = SmoothScrollController();
 
   late final AnimationController _assistantRevealCtrl;
   late final AnimationController _drawerCtrl;
   late final AnimationController _workspaceCtrl;
   late final AnimationController _artifactCtrl;
   late final AnimationController _composerDockCtrl;
+  late final AnimationController _messageRevealCtrl;
   ArtifactItem? _lastArtifact;
   int _lastLaunchNonce = 0;
   WorkspaceFileRequest? _workspaceFileRequest;
@@ -56,6 +58,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     WidgetsBinding.instance.addObserver(this);
     _scrollCtrl.addListener(_onScroll);
     _lastIsEmpty = ctrl.messages.isEmpty;
+    _lastAutoScrollConvId = ctrl.activeConversationId;
+    _lastAutoScrollMsgCount = ctrl.messages.length;
+    _lastAutoScrollLastMsg = ctrl.messages.isEmpty ? null : ctrl.messages.last;
     _assistantRevealCtrl = AnimationController.unbounded(
       vsync: this,
       value: 1.0,
@@ -73,6 +78,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       value: 0.0,
     );
     _composerDockCtrl = AnimationController.unbounded(
+      vsync: this,
+      value: _lastIsEmpty ? 0.0 : 1.0,
+    );
+    _messageRevealCtrl = AnimationController.unbounded(
       vsync: this,
       value: _lastIsEmpty ? 0.0 : 1.0,
     );
@@ -165,6 +174,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final convId = ctrl.activeConversationId;
     final msgs = ctrl.messages;
     final convChanged = convId != _lastAutoScrollConvId;
+    final nowEmpty = msgs.isEmpty;
+    final becameNonEmpty = _lastIsEmpty && !nowEmpty;
+
     if (convChanged) {
       _lastAutoScrollConvId = convId;
       _shouldAutoScroll = true;
@@ -174,7 +186,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       }
     }
 
-    final nowEmpty = msgs.isEmpty;
     if (nowEmpty != _lastIsEmpty) {
       _lastIsEmpty = nowEmpty;
       _composerDockCtrl.animateSpringTo(
@@ -183,34 +194,50 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       );
     }
 
+    if ((convChanged || becameNonEmpty) && !nowEmpty) {
+      // Bottom-anchored ListView (reverse: true): offset 0.0 is the bottom.
+      // Reset synchronously before the new history lays out so Frame 1 paints
+      // from the bottom with the entrance reveal starting at 0.0 (no flash/jump).
+      if (_scrollCtrl.hasClients && _scrollCtrl.offset != 0.0) {
+        _scrollCtrl.jumpTo(0.0);
+      }
+      _shouldAutoScroll = true;
+      if (_showScrollToBottom) {
+        setState(() => _showScrollToBottom = false);
+      }
+      _messageRevealCtrl.stop();
+      _messageRevealCtrl.value = 0.0;
+      _messageRevealCtrl.animateSpringTo(1.0, spring: EnsembleSprings.ui);
+    }
+
     final lastMsg = msgs.isEmpty ? null : msgs.last;
     final changed = convChanged ||
         msgs.length != _lastAutoScrollMsgCount ||
         !identical(lastMsg, _lastAutoScrollLastMsg);
     if (!changed) return;
 
+    final appendedNew = !convChanged && msgs.length > _lastAutoScrollMsgCount;
     _lastAutoScrollMsgCount = msgs.length;
     _lastAutoScrollLastMsg = lastMsg;
 
-    if (_shouldAutoScroll && !_autoScrollScheduled && msgs.isNotEmpty) {
+    if (!convChanged &&
+        _shouldAutoScroll &&
+        !_autoScrollScheduled &&
+        msgs.isNotEmpty) {
       _autoScrollScheduled = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _autoScrollScheduled = false;
         if (!mounted || !_scrollCtrl.hasClients || !_shouldAutoScroll) return;
         final pos = _scrollCtrl.position;
-        if (pos.pixels < pos.maxScrollExtent) {
-          _scrollCtrl.jumpTo(pos.maxScrollExtent);
-          // Re-check once after jump in case offscreen items changed maxScrollExtent.
-          if (convChanged) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted || !_scrollCtrl.hasClients || !_shouldAutoScroll) {
-                return;
-              }
-              final nextPos = _scrollCtrl.position;
-              if (nextPos.pixels < nextPos.maxScrollExtent) {
-                _scrollCtrl.jumpTo(nextPos.maxScrollExtent);
-              }
-            });
+        if (pos.pixels > 0.0 && _scrollCtrl.effectivePixels <= 80.0) {
+          if (appendedNew) {
+            _scrollCtrl.animateTo(
+              0.0,
+              duration: const Duration(milliseconds: 220),
+              curve: EnsembleSprings.appleEase,
+            );
+          } else {
+            _scrollCtrl.jumpTo(0.0);
           }
         }
       });
@@ -220,10 +247,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   void _onScroll() {
     if (!_scrollCtrl.hasClients) return;
     final pos = _scrollCtrl.position;
-    final dist = pos.maxScrollExtent - pos.pixels;
+    final dist = _scrollCtrl.effectivePixels;
     final nearBottom = dist <= 80;
     _shouldAutoScroll = nearBottom;
-    final show = !nearBottom && pos.maxScrollExtent > 120;
+    final show = pos.pixels > 80 && pos.maxScrollExtent > 120;
     if (show != _showScrollToBottom) {
       setState(() => _showScrollToBottom = show);
     }
@@ -234,7 +261,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _shouldAutoScroll = true;
     setState(() => _showScrollToBottom = false);
     _scrollCtrl.animateTo(
-      _scrollCtrl.position.maxScrollExtent,
+      0.0,
       duration: const Duration(milliseconds: 280),
       curve: EnsembleSprings.appleEase,
     );
@@ -285,6 +312,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _workspaceCtrl.dispose();
     _artifactCtrl.dispose();
     _composerDockCtrl.dispose();
+    _messageRevealCtrl.dispose();
     super.dispose();
   }
 
@@ -714,13 +742,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           child: Stack(
             children: [
               AnimatedBuilder(
-                animation: _composerDockCtrl,
+                animation: Listenable.merge([
+                  _composerDockCtrl,
+                  _messageRevealCtrl,
+                ]),
                 builder: (context, child) {
                   final v = _composerDockCtrl.value;
+                  final revealV = _messageRevealCtrl.value.clamp(0.0, 1.0);
                   final emptyOpacity = (1.0 - v * 2.2).clamp(0.0, 1.0);
                   final dockedOpacity = v.clamp(0.0, 1.0);
+                  final messagesOpacity = min(dockedOpacity, revealV);
                   final hideEmpty = v >= 0.999 && !_lastIsEmpty;
-                  final hideDocked = dockedOpacity <= 0.001;
+                  final hideDocked =
+                      dockedOpacity <= 0.001 && _lastIsEmpty;
 
                   return CustomMultiChildLayout(
                     delegate: _ChatBodyLayoutDelegate(dockProgress: v),
@@ -731,32 +765,39 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           offstage: hideDocked,
                           child: IgnorePointer(
                             ignoring: hideDocked,
-                            child: Opacity(
-                              opacity: dockedOpacity,
-                              child: ListenableBuilder(
-                                listenable: Listenable.merge([
-                                  ctrl.messagesListenable,
-                                  ctrl.artifactsListenable,
-                                  ctrl.authListenable,
-                                ]),
-                                builder: (context, _) {
-                                  if (ctrl.messages.isEmpty) {
-                                    return const SizedBox.shrink();
-                                  }
-                                  final modelIcons = {
-                                    for (final m in ctrl.models) m.id: m.iconKey,
-                                  };
-                                  return Stack(
-                                    children: [
-                                      ListView.separated(
-                                        controller: _scrollCtrl,
-                                        padding: const EdgeInsets.fromLTRB(
-                                            16, 12, 16, 20),
-                                        itemCount: ctrl.messages.length,
-                                        separatorBuilder: (_, _) =>
-                                            const SizedBox(height: 22),
-                                        itemBuilder: (_, idx) {
-                                          final msg = ctrl.messages[idx];
+                            child: Transform.translate(
+                              offset: Offset(0, 10.0 * (1.0 - revealV)),
+                              child: Opacity(
+                                opacity: messagesOpacity,
+                                child: ListenableBuilder(
+                                  listenable: Listenable.merge([
+                                    ctrl.messagesListenable,
+                                    ctrl.artifactsListenable,
+                                    ctrl.authListenable,
+                                  ]),
+                                  builder: (context, _) {
+                                    final msgs = ctrl.messages;
+                                    if (msgs.isEmpty) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    final modelIcons = {
+                                      for (final m in ctrl.models) m.id: m.iconKey,
+                                    };
+                                    return Stack(
+                                      children: [
+                                        ListView.separated(
+                                          key: const ValueKey(
+                                              'chat_message_list'),
+                                          controller: _scrollCtrl,
+                                          reverse: true,
+                                          padding: const EdgeInsets.fromLTRB(
+                                              16, 12, 16, 20),
+                                          itemCount: msgs.length,
+                                          separatorBuilder: (_, _) =>
+                                              const SizedBox(height: 22),
+                                          itemBuilder: (_, idx) {
+                                            final msg =
+                                                msgs[msgs.length - 1 - idx];
                                           final shouldAnimate =
                                               ctrl.shouldAnimateMessageEntrance(
                                                       msg.id) &&
@@ -859,6 +900,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           ),
                         ),
                       ),
+                    ),
                       LayoutId(
                         id: _ChatSlot.heading,
                         child: Offstage(
@@ -1266,19 +1308,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           );
 
     // Smooth Apple-like scale/fade reveal when opened from Android Assistant
-    return Scaffold(
-      backgroundColor: t.bg,
-      body: AnimatedBuilder(
-        animation: _assistantRevealCtrl,
-        builder: (context, child) {
-          final v = _assistantRevealCtrl.value;
-          final scale = 0.96 + 0.04 * v;
-          return Opacity(
-            opacity: v.clamp(0.0, 1.0),
-            child: Transform.scale(scale: scale, child: child),
-          );
-        },
-        child: wrappedWithMobileDrawer,
+    return SmoothWheelScrollScope(
+      child: Scaffold(
+        backgroundColor: t.bg,
+        body: AnimatedBuilder(
+          animation: _assistantRevealCtrl,
+          builder: (context, child) {
+            final v = _assistantRevealCtrl.value;
+            final scale = 0.96 + 0.04 * v;
+            return Opacity(
+              opacity: v.clamp(0.0, 1.0),
+              child: Transform.scale(scale: scale, child: child),
+            );
+          },
+          child: wrappedWithMobileDrawer,
+        ),
       ),
     );
   }
@@ -1332,53 +1376,30 @@ class _StarterChipsRow extends StatelessWidget {
   Widget build(BuildContext context) {
     if (compact) {
       // Strictly 2 rows of 2 pills on mobile phones, matching Ensemble web's 2-line chip grid
-      return ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Column(
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
+      return Center(
+        heightFactor: 1.0,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final chip in _starterChips)
                 _StarterChipButton(
-                  icon: _starterChips[0].icon,
-                  label: _starterChips[0].shortLabel,
+                  icon: chip.icon,
+                  label: chip.shortLabel,
                   compact: true,
-                  onTap: () => onSelectPrompt(_starterChips[0].prompt),
+                  onTap: () => onSelectPrompt(chip.prompt),
                 ),
-                const SizedBox(width: 8),
-                _StarterChipButton(
-                  icon: _starterChips[1].icon,
-                  label: _starterChips[1].shortLabel,
-                  compact: true,
-                  onTap: () => onSelectPrompt(_starterChips[1].prompt),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _StarterChipButton(
-                  icon: _starterChips[2].icon,
-                  label: _starterChips[2].shortLabel,
-                  compact: true,
-                  onTap: () => onSelectPrompt(_starterChips[2].prompt),
-                ),
-                const SizedBox(width: 8),
-                _StarterChipButton(
-                  icon: _starterChips[3].icon,
-                  label: _starterChips[3].shortLabel,
-                  compact: true,
-                  onTap: () => onSelectPrompt(_starterChips[3].prompt),
-                ),
-              ],
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
 
     return Center(
+      heightFactor: 1.0,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 768),
         child: Wrap(
@@ -1478,8 +1499,10 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
         max(0.0, size.height - footerSize.height - 6.0 - composerSize.height);
     final totalEmptyH =
         headingSize.height + 22.0 + composerSize.height + 16.0 + chipsSize.height;
-    final emptyTop = ((size.height - (totalEmptyH + 36.0)) / 2.0)
-        .clamp(8.0, max(8.0, size.height - composerSize.height - 16.0));
+    final availableCenterH = max(0.0, size.height - footerSize.height);
+    final maxEmptyTop = max(8.0, dockedY - headingSize.height - 22.0);
+    final emptyTop = ((availableCenterH - (totalEmptyH + 24.0)) / 2.0)
+        .clamp(8.0, maxEmptyTop);
     final minCenteredY = min(8.0, dockedY);
     final centeredY =
         (emptyTop + headingSize.height + 22.0).clamp(minCenteredY, dockedY);
