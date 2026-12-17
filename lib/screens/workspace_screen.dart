@@ -8,6 +8,9 @@ import '../theme/ensemble_theme.dart';
 import '../widgets/artifact_viewer.dart';
 import '../widgets/composer.dart';
 import '../widgets/container_progress_banner.dart';
+import '../widgets/device_activity_log.dart';
+import '../widgets/device_approval_dialog.dart';
+import '../widgets/device_control_banner.dart';
 import '../widgets/live_call_banner.dart';
 import '../widgets/message_item.dart';
 import '../widgets/model_picker.dart';
@@ -53,6 +56,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _autoScrollScheduled = false;
   bool _lastIsEmpty = true;
   double _lastScrollPixels = 0.0;
+  bool _approvalDialogOpen = false;
+  bool _approvalDialogScheduled = false;
+  bool _approvalDialogPopping = false;
 
   @override
   void initState() {
@@ -91,6 +97,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     ctrl.conversationsListenable.addListener(_onConversationsChanged);
     ctrl.artifactsListenable.addListener(_onArtifactsChanged);
     ctrl.messagesListenable.addListener(_onMessagesChanged);
+    ctrl.deviceControl.addListener(_onDeviceControlChanged);
+    _onDeviceControlChanged();
   }
 
   AppController get ctrl => widget.controller;
@@ -315,6 +323,82 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     );
   }
 
+  void _onDeviceControlChanged() {
+    if (!mounted) return;
+    final dc = ctrl.deviceControl;
+    if (dc.pendingApprovals.isNotEmpty &&
+        !_approvalDialogOpen &&
+        !_approvalDialogScheduled) {
+      _approvalDialogScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _approvalDialogScheduled = false;
+        if (!mounted) return;
+        _presentPendingApprovalQueue();
+      });
+    }
+  }
+
+  void _presentPendingApprovalQueue() {
+    final dc = ctrl.deviceControl;
+    if (_approvalDialogOpen || dc.pendingApprovals.isEmpty) return;
+    _approvalDialogOpen = true;
+    _approvalDialogPopping = false;
+
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      barrierLabel: 'Device action approval',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 200),
+      transitionBuilder: ensembleDialogTransitionBuilder(
+        alignment: Alignment.center,
+        initialScale: 0.96,
+        offsetY: 8.0,
+      ),
+      pageBuilder: (dialogCtx, _, _) => ListenableBuilder(
+        listenable: dc,
+        builder: (_, _) {
+          final queue = dc.pendingApprovals;
+          if (queue.isEmpty) {
+            if (!_approvalDialogPopping) {
+              _approvalDialogPopping = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                final nav = Navigator.maybeOf(dialogCtx);
+                if (nav != null && nav.canPop()) {
+                  nav.pop();
+                }
+              });
+            }
+            return const SizedBox.shrink();
+          }
+          final current = queue.first;
+          String? fallbackTitle;
+          for (final conv in ctrl.conversations) {
+            if (conv.id == current.conversationId) {
+              fallbackTitle = conv.title;
+              break;
+            }
+          }
+          return Center(
+            child: DeviceApprovalDialog(
+              key: ValueKey(current.id),
+              approval: current,
+              fallbackConversationTitle: fallbackTitle,
+              queueLength: queue.length,
+              onResolve: (decision) => dc.resolveApproval(current.id, decision),
+            ),
+          );
+        },
+      ),
+    ).whenComplete(() {
+      _approvalDialogOpen = false;
+      _approvalDialogPopping = false;
+      if (mounted && ctrl.deviceControl.pendingApprovals.isNotEmpty) {
+        _onDeviceControlChanged();
+      }
+    });
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -322,6 +406,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     ctrl.conversationsListenable.removeListener(_onConversationsChanged);
     ctrl.artifactsListenable.removeListener(_onArtifactsChanged);
     ctrl.messagesListenable.removeListener(_onMessagesChanged);
+    ctrl.deviceControl.removeListener(_onDeviceControlChanged);
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
     _assistantRevealCtrl.dispose();
@@ -483,6 +568,29 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  ctrl.deviceControl,
+                  ctrl.conversationsListenable,
+                ]),
+                builder: (_, _) {
+                  final dc = ctrl.deviceControl;
+                  if (dc.attachedConversationIds.isEmpty) {
+                    return const SizedBox.shrink();
+                  }
+                  return DeviceControlBanner(
+                    attachedCount: dc.attachedConversationIds.length,
+                    currentActivity: dc.currentActivity,
+                    deviceName: dc.settings.deviceName,
+                    onStop: dc.stopAll,
+                    onOpenLog: () => showDeviceActivityLogDialog(
+                      context,
+                      controller: dc,
+                      conversations: ctrl.conversations,
+                    ),
+                  );
+                },
+              ),
               ValueListenableBuilder<LiveVoiceState?>(
                 valueListenable: ctrl.liveVoiceNotifier,
                 builder: (_, liveState, _) {
@@ -501,11 +609,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   ctrl.runtimeListenable,
                   ctrl.conversationsListenable,
                   ctrl.authListenable,
+                  ctrl.deviceControl,
                 ]),
                 builder: (_, _) {
                   final maxAllowedPerm =
                       ctrl.selectedModel?.maxPermissionPolicy ??
                           PermissionPolicy.autoAll;
+                  final dc = ctrl.deviceControl;
+                  final activeConvId = ctrl.activeConversationId;
+                  final canShareDevice = dc.settings.enabled &&
+                      dc.registered &&
+                      activeConvId.isNotEmpty;
+                  final isDeviceShared = activeConvId.isNotEmpty &&
+                      dc.isAttached(activeConvId);
                   return ComposerBox(
                     input: ctrl.composerInput,
                     inputRevision: ctrl.composerTextRevision,
@@ -526,7 +642,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     contextUsage: ctrl.contextUsage,
                     autoCompactEnabled:
                         ctrl.authStatus?.autoCompactEnabled ?? true,
-                    hasConversation: ctrl.activeConversationId.isNotEmpty,
+                    hasConversation: activeConvId.isNotEmpty,
+                    canShareDevice: canShareDevice,
+                    isDeviceShared: isDeviceShared,
+                    onToggleShareDevice: activeConvId.isEmpty
+                        ? null
+                        : () => dc.setAttached(activeConvId, !isDeviceShared),
                     onInputChanged: ctrl.setComposerInput,
                     onSend: (text, {deliveryMode = 'steer'}) =>
                         ctrl.sendPrompt(text, deliveryMode: deliveryMode),
