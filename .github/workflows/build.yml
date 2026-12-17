@@ -51,10 +51,19 @@ jobs:
             libgtk-3-dev liblzma-dev libstdc++-12-dev \
             libsecret-1-dev libjsoncpp-dev \
             desktop-file-utils curl file
-      - uses: subosito/flutter-action@v2
+      - name: Set up Flutter (x86_64)
+        if: matrix.arch == 'x86_64'
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+      - name: Set up Flutter (arm64)
+        if: matrix.arch == 'arm64'
+        run: |
+          git clone --depth 1 --branch stable https://github.com/flutter/flutter.git "$HOME/flutter"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+          "$HOME/flutter/bin/flutter" --version
+          "$HOME/flutter/bin/flutter" precache --linux
       - run: flutter pub get
       - run: flutter build linux --release
       - name: Package Linux tar.gz & AppImage
@@ -67,6 +76,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ensemble-linux-${{ matrix.arch }}
+          if-no-files-found: error
           path: |
             dist/ensemble-linux-${{ matrix.arch }}.tar.gz
             dist/Ensemble-*.AppImage
@@ -85,21 +95,38 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - name: Set up Flutter (x86_64)
+        if: matrix.arch == 'x86_64'
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+      - name: Set up Flutter (arm64)
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          Write-Host "PROCESSOR_ARCHITECTURE = $env:PROCESSOR_ARCHITECTURE"
+          git clone --depth 1 --branch stable https://github.com/flutter/flutter.git "$HOME/flutter"
+          "$HOME\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$HOME\flutter\bin\flutter.bat" --version
+          & "$HOME\flutter\bin\flutter.bat" precache --windows
       - run: flutter pub get
       - run: flutter build windows --release
       - name: Package Windows bundle
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $bundle = Get-ChildItem -Path build/windows -Directory -Recurse -Filter "Release" | Select-Object -First 1 -ExpandProperty FullName
-          Compress-Archive -Path "$bundle/*" -DestinationPath "dist/ensemble-windows-${{ matrix.arch }}.zip"
+          $exe = Get-ChildItem -Path build/windows -File -Recurse -Filter "ensemble_client.exe" | Select-Object -First 1
+          if (-not $exe) { throw "ensemble_client.exe not found under build/windows" }
+          $bundle = $exe.Directory.FullName
+          Write-Host "Packaging Windows bundle from $bundle"
+          Get-ChildItem -Path $bundle
+          Compress-Archive -Path "$bundle/*" -DestinationPath "dist/ensemble-windows-${{ matrix.arch }}.zip" -Force
+          if (-not (Test-Path "dist/ensemble-windows-${{ matrix.arch }}.zip")) { throw "Failed to create zip archive" }
       - uses: actions/upload-artifact@v4
         with:
           name: ensemble-windows-${{ matrix.arch }}
+          if-no-files-found: error
           path: dist/ensemble-windows-${{ matrix.arch }}.zip
 
   macos:
@@ -130,6 +157,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ensemble-macos-${{ matrix.arch }}
+          if-no-files-found: error
           path: dist/ensemble-macos-${{ matrix.arch }}.zip
 
   android:
@@ -157,6 +185,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ensemble-android-arm64
+          if-no-files-found: error
           path: |
             dist/ensemble-android-arm64.apk
             dist/ensemble-android-arm64.aab
