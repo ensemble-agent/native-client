@@ -608,6 +608,106 @@ void main() {
       );
       expect(cancelled.ok, isFalse);
       expect(cancelled.error?.code, DeviceErrorCode.cancelled);
+
+      // Non-string button returns invalidArgs instead of executionFailed.
+      final badButton = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r4',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_click',
+          args: {'x': 10, 'y': 20, 'button': 123},
+        ),
+        _testContext(),
+      );
+      expect(badButton.ok, isFalse);
+      expect(badButton.error?.code, DeviceErrorCode.invalidArgs);
+
+      // Mid-flight cancellation & timeoutMs enforcement.
+      final slowChannel = _FakeDesktopChannel()
+        ..handler = (_, _) => Future<void>.delayed(const Duration(seconds: 5));
+      final slowExec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.windows,
+        channelClient: slowChannel,
+      );
+      final midCancel = CancellationToken();
+      final midFuture = slowExec.execute(
+        const DeviceToolCall(
+          requestId: 'r5',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_type',
+          args: {'text': 'slow'},
+        ),
+        _testContext(cancel: midCancel),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      midCancel.cancel();
+      final midRes = await midFuture;
+      expect(midRes.ok, isFalse);
+      expect(midRes.error?.code, DeviceErrorCode.cancelled);
+
+      final timedOut = await slowExec.execute(
+        const DeviceToolCall(
+          requestId: 'r6',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_type',
+          args: {'text': 'slow'},
+          timeoutMs: 25,
+        ),
+        _testContext(),
+      );
+      expect(timedOut.ok, isFalse);
+      expect(timedOut.error?.code, DeviceErrorCode.timeout);
+    });
+
+    test('Wayland scroll sign and ydotool shifted key chords match spec', () async {
+      final calls = <List<String>>[];
+      final ydotoolOnly = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            exe == 'ydotool' ? '/usr/bin/ydotool' : null,
+        processRunner: (exe, args, {stdinBytes, timeout}) async {
+          calls.add([exe, ...args]);
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final scrollRes = await ydotoolOnly.execute(
+        const DeviceToolCall(
+          requestId: 'r1',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_scroll',
+          args: {'x': 10, 'y': 20, 'dx': 80, 'dy': 80},
+        ),
+        _testContext(),
+      );
+      expect(scrollRes.ok, isTrue);
+      // dy=80 (scroll down) -> ydotool -y -2; dx=80 (scroll right) -> ydotool -x 2.
+      expect(calls.last, ['/usr/bin/ydotool', 'mousemove', '-w', '-x', '2', '-y', '-2']);
+
+      final plusRes = await ydotoolOnly.execute(
+        const DeviceToolCall(
+          requestId: 'r2',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_key',
+          args: {'keys': 'ctrl++'},
+        ),
+        _testContext(),
+      );
+      expect(plusRes.ok, isTrue);
+      expect(
+        calls.last,
+        ['/usr/bin/ydotool', 'key', '29:1', '42:1', '13:1', '13:0', '42:0', '29:0'],
+      );
     });
   });
 }

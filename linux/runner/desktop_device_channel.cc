@@ -112,6 +112,8 @@ uint8_t extract_channel(unsigned long pixel, unsigned long mask) {
   return static_cast<uint8_t>((raw * 255UL) / ((1UL << bits) - 1UL));
 }
 
+#endif  // GDK_WINDOWING_X11
+
 bool encode_pixbuf_to_jpeg(GdkPixbuf* source,
                            int max_width,
                            int max_bytes,
@@ -131,17 +133,21 @@ bool encode_pixbuf_to_jpeg(GdkPixbuf* source,
     return false;
   }
 
-  int target_w = orig_w;
-  int target_h = orig_h;
+  int base_w = orig_w;
+  int base_h = orig_h;
   if (max_width > 0 && orig_w > max_width) {
-    target_w = max_width;
-    target_h = std::max(
+    base_w = max_width;
+    base_h = std::max(
         1, static_cast<int>(std::llround(static_cast<double>(orig_h) *
-                                        target_w / orig_w)));
+                                        base_w / orig_w)));
   }
 
+  double scale_factor = 1.0;
   const int qualities[] = {85, 70, 55, 40, 25};
   for (int scale_attempt = 0; scale_attempt < 4; ++scale_attempt) {
+    int target_w = std::max(1, static_cast<int>(std::llround(base_w * scale_factor)));
+    int target_h = std::max(1, static_cast<int>(std::llround(base_h * scale_factor)));
+
     GdkPixbuf* working = nullptr;
     if (target_w == orig_w && target_h == orig_h) {
       working = GDK_PIXBUF(g_object_ref(source));
@@ -183,13 +189,17 @@ bool encode_pixbuf_to_jpeg(GdkPixbuf* source,
     }
 
     g_object_unref(working);
-    target_w = std::max(320, static_cast<int>(std::llround(target_w * 0.75)));
-    target_h = std::max(200, static_cast<int>(std::llround(target_h * 0.75)));
+    scale_factor *= 0.75;
+    if (base_w * scale_factor < 16.0 || base_h * scale_factor < 16.0) {
+      break;
+    }
   }
 
   *out_error = "Unable to compress JPEG within byte budget.";
   return false;
 }
+
+#ifdef GDK_WINDOWING_X11
 
 KeySym lookup_named_keysym(const std::string& key) {
   if (key == "enter") return XK_Return;
@@ -228,8 +238,9 @@ KeySym lookup_named_keysym(const std::string& key) {
     }
   }
 
-  gunichar cp = g_utf8_get_char_validated(key.c_str(), -1);
-  if (cp != static_cast<gunichar>(-1) && cp != static_cast<gunichar>(-2)) {
+  if (g_utf8_validate(key.c_str(), -1, nullptr) &&
+      g_utf8_strlen(key.c_str(), -1) == 1) {
+    gunichar cp = g_utf8_get_char(key.c_str());
     if (cp >= 0x20 && cp <= 0x7E) return static_cast<KeySym>(cp);
     return static_cast<KeySym>(0x01000000UL | cp);
   }
@@ -316,6 +327,8 @@ void send_keysym(Display* dpy,
   }
 
   if (remapped_kc != 0 && saved_syms != nullptr) {
+    // Allow X11 clients to process MappingNotify + KeyPress/KeyRelease before restoring.
+    g_usleep(50000);
     KeySym none = NoSymbol;
     XChangeKeyboardMapping(dpy, remapped_kc, 1, &none, 1);
     XSync(dpy, False);
@@ -477,6 +490,12 @@ void run_capture_screen_task(DesktopTaskData* data) {
   }
 
   const MonitorRect target = monitors[data->display];
+  if (target.width <= 0 || target.height <= 0) {
+    XCloseDisplay(dpy);
+    data->error_code = "execution_failed";
+    data->error_message = "Monitor has zero dimensions.";
+    return;
+  }
   data->display_count = static_cast<int>(monitors.size());
   data->resolved_display = data->display;
   data->origin_x = static_cast<double>(target.x);
@@ -563,7 +582,6 @@ void run_capture_screen_task(DesktopTaskData* data) {
 }
 
 void run_reencode_jpeg_task(DesktopTaskData* data) {
-#ifdef GDK_WINDOWING_X11
   if (data->input_bytes.empty()) {
     data->error_code = "invalid_args";
     data->error_message = "Empty JPEG buffer.";
@@ -597,10 +615,6 @@ void run_reencode_jpeg_task(DesktopTaskData* data) {
     data->error_code = "execution_failed";
     data->error_message = enc_err;
   }
-#else
-  data->error_code = "not_supported";
-  data->error_message = "JPEG re-encoding unavailable.";
-#endif
 }
 
 void run_xtest_input_task(DesktopTaskData* data) {
@@ -688,8 +702,9 @@ void run_xtest_input_task(DesktopTaskData* data) {
                               CurrentTime);
       xtest.fake_button_event(dpy, 1, True, CurrentTime);
       XFlush(dpy);
+      const int duration_ms = std::max(1, std::min(2000, data->duration_ms));
       const int steps = 12;
-      int sleep_us = std::max(1000, (data->duration_ms * 1000) / steps);
+      int sleep_us = std::max(1000, (duration_ms * 1000) / steps);
       for (int i = 1; i <= steps; ++i) {
         g_usleep(static_cast<gulong>(sleep_us));
         double t = static_cast<double>(i) / steps;

@@ -206,10 +206,11 @@ class LinuxWaylandBackend {
     }
 
     var jpegBytes = res.stdoutBytes;
-    var dims = readJpegDimensions(jpegBytes);
-    if (dims == null) {
+    final initialDims = readJpegDimensions(jpegBytes);
+    if (initialDims == null) {
       throw StateError('grim produced invalid JPEG output.');
     }
+    var dims = initialDims;
 
     // If output geometry wasn't known beforehand and captured width exceeds
     // maxWidth, or JPEG exceeds maxBytes, try re-encoding via native gdk-pixbuf
@@ -228,28 +229,38 @@ class LinuxWaylandBackend {
       if (reencoded != null) {
         jpegBytes = reencoded.bytes;
         dims = (width: reencoded.width, height: reencoded.height);
-      } else if (dims.width > maxWidth) {
-        final factor = maxWidth / dims.width;
-        final scaledArgs = <String>[
-          '-t',
-          'jpeg',
-          '-q',
-          '75',
-          if (selectedOutput != null) ...['-o', selectedOutput.name],
-          '-s',
-          factor.toStringAsFixed(4),
-          '-',
+      } else {
+        final attempts = <({int quality, double? scale})>[
+          if (dims.width > maxWidth)
+            (quality: 75, scale: maxWidth / dims.width),
+          (quality: 55, scale: dims.width > maxWidth ? maxWidth / dims.width : null),
+          (quality: 35, scale: dims.width > maxWidth ? maxWidth / dims.width : 0.75),
         ];
-        res = await runProcess(
-          grim,
-          scaledArgs,
-          timeout: const Duration(seconds: 15),
-        );
-        if (res.exitCode == 0) {
-          final scaledDims = readJpegDimensions(res.stdoutBytes);
-          if (scaledDims != null) {
-            jpegBytes = res.stdoutBytes;
-            dims = scaledDims;
+        for (final attempt in attempts) {
+          if (jpegBytes.length <= maxBytes && dims.width <= maxWidth) break;
+          final scaledArgs = <String>[
+            '-t',
+            'jpeg',
+            '-q',
+            '${attempt.quality}',
+            if (selectedOutput != null) ...['-o', selectedOutput.name],
+            if (attempt.scale != null) ...[
+              '-s',
+              attempt.scale!.toStringAsFixed(4),
+            ],
+            '-',
+          ];
+          res = await runProcess(
+            grim,
+            scaledArgs,
+            timeout: const Duration(seconds: 15),
+          );
+          if (res.exitCode == 0) {
+            final scaledDims = readJpegDimensions(res.stdoutBytes);
+            if (scaledDims != null) {
+              jpegBytes = res.stdoutBytes;
+              dims = scaledDims;
+            }
           }
         }
       }
@@ -344,12 +355,12 @@ class LinuxWaylandBackend {
     final wheelY = _scrollSteps(dy);
     final wheelX = _scrollSteps(dx);
     if (wheelY != 0 || wheelX != 0) {
-      // ydotool mousemove -w -x <horiz> -y <vert>; positive vertical scrolls up in ydotool.
+      // ydotool mousemove -w: positive -y scrolls up, positive -x scrolls right.
       await _runChecked(ydotool, [
         'mousemove',
         '-w',
         '-x',
-        '${-wheelX}',
+        '$wheelX',
         '-y',
         '${-wheelY}',
       ]);
@@ -427,14 +438,18 @@ class LinuxWaylandBackend {
     final ydotool = await findExecutable('ydotool');
     if (ydotool != null) {
       final modCodes = chord.modifiers.map(_evdevModifierCode).toList();
-      final keyCode = _evdevKeyCode(chord.key);
-      if (keyCode == null) {
+      final evdev = _evdevKey(chord.key);
+      if (evdev == null) {
         throw ArgumentError('Unsupported key "${chord.key}" for ydotool.');
       }
+      final addShift =
+          evdev.shift && !chord.modifiers.contains(DesktopKeyModifier.shift);
       final seq = <String>[
         for (final m in modCodes) '$m:1',
-        '$keyCode:1',
-        '$keyCode:0',
+        if (addShift) '42:1',
+        '${evdev.code}:1',
+        '${evdev.code}:0',
+        if (addShift) '42:0',
         for (final m in modCodes.reversed) '$m:0',
       ];
       await _runChecked(ydotool, ['key', ...seq]);
@@ -509,6 +524,36 @@ class LinuxWaylandBackend {
         'space' => 'space',
         '+' => 'plus',
         '-' => 'minus',
+        '=' => 'equal',
+        '[' => 'bracketleft',
+        ']' => 'bracketright',
+        '\\' => 'backslash',
+        ';' => 'semicolon',
+        "'" => 'apostrophe',
+        ',' => 'comma',
+        '.' => 'period',
+        '/' => 'slash',
+        '`' => 'grave',
+        '!' => 'exclam',
+        '@' => 'at',
+        '#' => 'numbersign',
+        r'$' => 'dollar',
+        '%' => 'percent',
+        '^' => 'asciicircum',
+        '&' => 'ampersand',
+        '*' => 'asterisk',
+        '(' => 'parenleft',
+        ')' => 'parenright',
+        '_' => 'underscore',
+        '{' => 'braceleft',
+        '}' => 'braceright',
+        '|' => 'bar',
+        ':' => 'colon',
+        '"' => 'quotedbl',
+        '<' => 'less',
+        '>' => 'greater',
+        '?' => 'question',
+        '~' => 'asciitilde',
         'f1' => 'F1',
         'f2' => 'F2',
         'f3' => 'F3',
@@ -531,82 +576,102 @@ class LinuxWaylandBackend {
         DesktopKeyModifier.meta => 125, // KEY_LEFTMETA
       };
 
-  static const Map<String, int> _evdevKeyCodes = {
-    'esc': 1,
-    '1': 2,
-    '2': 3,
-    '3': 4,
-    '4': 5,
-    '5': 6,
-    '6': 7,
-    '7': 8,
-    '8': 9,
-    '9': 10,
-    '0': 11,
-    '-': 12,
-    '=': 13,
-    '+': 13,
-    'backspace': 14,
-    'tab': 15,
-    'q': 16,
-    'w': 17,
-    'e': 18,
-    'r': 19,
-    't': 20,
-    'y': 21,
-    'u': 22,
-    'i': 23,
-    'o': 24,
-    'p': 25,
-    '[': 26,
-    ']': 27,
-    'enter': 28,
-    'a': 30,
-    's': 31,
-    'd': 32,
-    'f': 33,
-    'g': 34,
-    'h': 35,
-    'j': 36,
-    'k': 37,
-    'l': 38,
-    ';': 39,
-    "'": 40,
-    '`': 41,
-    '\\': 43,
-    'z': 44,
-    'x': 45,
-    'c': 46,
-    'v': 47,
-    'b': 48,
-    'n': 49,
-    'm': 50,
-    ',': 51,
-    '.': 52,
-    '/': 53,
-    'space': 57,
-    'f1': 59,
-    'f2': 60,
-    'f3': 61,
-    'f4': 62,
-    'f5': 63,
-    'f6': 64,
-    'f7': 65,
-    'f8': 66,
-    'f9': 67,
-    'f10': 68,
-    'f11': 87,
-    'f12': 88,
-    'home': 102,
-    'up': 103,
-    'pageup': 104,
-    'left': 105,
-    'right': 106,
-    'end': 107,
-    'down': 108,
-    'pagedown': 109,
-    'delete': 111,
+  static const Map<String, ({int code, bool shift})> _evdevKeyMap = {
+    'esc': (code: 1, shift: false),
+    '1': (code: 2, shift: false),
+    '2': (code: 3, shift: false),
+    '3': (code: 4, shift: false),
+    '4': (code: 5, shift: false),
+    '5': (code: 6, shift: false),
+    '6': (code: 7, shift: false),
+    '7': (code: 8, shift: false),
+    '8': (code: 9, shift: false),
+    '9': (code: 10, shift: false),
+    '0': (code: 11, shift: false),
+    '-': (code: 12, shift: false),
+    '=': (code: 13, shift: false),
+    '+': (code: 13, shift: true),
+    '!': (code: 2, shift: true),
+    '@': (code: 3, shift: true),
+    '#': (code: 4, shift: true),
+    r'$': (code: 5, shift: true),
+    '%': (code: 6, shift: true),
+    '^': (code: 7, shift: true),
+    '&': (code: 8, shift: true),
+    '*': (code: 9, shift: true),
+    '(': (code: 10, shift: true),
+    ')': (code: 11, shift: true),
+    '_': (code: 12, shift: true),
+    'backspace': (code: 14, shift: false),
+    'tab': (code: 15, shift: false),
+    'q': (code: 16, shift: false),
+    'w': (code: 17, shift: false),
+    'e': (code: 18, shift: false),
+    'r': (code: 19, shift: false),
+    't': (code: 20, shift: false),
+    'y': (code: 21, shift: false),
+    'u': (code: 22, shift: false),
+    'i': (code: 23, shift: false),
+    'o': (code: 24, shift: false),
+    'p': (code: 25, shift: false),
+    '[': (code: 26, shift: false),
+    ']': (code: 27, shift: false),
+    '{': (code: 26, shift: true),
+    '}': (code: 27, shift: true),
+    'enter': (code: 28, shift: false),
+    'a': (code: 30, shift: false),
+    's': (code: 31, shift: false),
+    'd': (code: 32, shift: false),
+    'f': (code: 33, shift: false),
+    'g': (code: 34, shift: false),
+    'h': (code: 35, shift: false),
+    'j': (code: 36, shift: false),
+    'k': (code: 37, shift: false),
+    'l': (code: 38, shift: false),
+    ';': (code: 39, shift: false),
+    ':': (code: 39, shift: true),
+    "'": (code: 40, shift: false),
+    '"': (code: 40, shift: true),
+    '`': (code: 41, shift: false),
+    '~': (code: 41, shift: true),
+    '\\': (code: 43, shift: false),
+    '|': (code: 43, shift: true),
+    'z': (code: 44, shift: false),
+    'x': (code: 45, shift: false),
+    'c': (code: 46, shift: false),
+    'v': (code: 47, shift: false),
+    'b': (code: 48, shift: false),
+    'n': (code: 49, shift: false),
+    'm': (code: 50, shift: false),
+    ',': (code: 51, shift: false),
+    '<': (code: 51, shift: true),
+    '.': (code: 52, shift: false),
+    '>': (code: 52, shift: true),
+    '/': (code: 53, shift: false),
+    '?': (code: 53, shift: true),
+    'space': (code: 57, shift: false),
+    'f1': (code: 59, shift: false),
+    'f2': (code: 60, shift: false),
+    'f3': (code: 61, shift: false),
+    'f4': (code: 62, shift: false),
+    'f5': (code: 63, shift: false),
+    'f6': (code: 64, shift: false),
+    'f7': (code: 65, shift: false),
+    'f8': (code: 66, shift: false),
+    'f9': (code: 67, shift: false),
+    'f10': (code: 68, shift: false),
+    'f11': (code: 87, shift: false),
+    'f12': (code: 88, shift: false),
+    'home': (code: 102, shift: false),
+    'up': (code: 103, shift: false),
+    'pageup': (code: 104, shift: false),
+    'left': (code: 105, shift: false),
+    'right': (code: 106, shift: false),
+    'end': (code: 107, shift: false),
+    'down': (code: 108, shift: false),
+    'pagedown': (code: 109, shift: false),
+    'delete': (code: 111, shift: false),
   };
 
-  static int? _evdevKeyCode(String key) => _evdevKeyCodes[key];
+  static ({int code, bool shift})? _evdevKey(String key) => _evdevKeyMap[key];
 }

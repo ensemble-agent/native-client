@@ -125,29 +125,49 @@ class DesktopGuiExecutor implements DeviceExecutor {
     }
 
     try {
-      switch (call.tool) {
-        case 'screen_capture':
-          return await _executeScreenCapture(call.args, ctx);
-        case 'input_click':
-          return await _executeInputClick(call.args, ctx);
-        case 'input_type':
-          return await _executeInputType(call.args, ctx);
-        case 'input_key':
-          return await _executeInputKey(call.args, ctx);
-        case 'input_scroll':
-          return await _executeInputScroll(call.args, ctx);
-        case 'input_drag':
-          return await _executeInputDrag(call.args, ctx);
-        default:
-          return DeviceToolResult.error(
-            DeviceErrorCode.notSupported,
-            '${call.tool} is not supported.',
-          );
+      final Future<DeviceToolResult> runFuture = switch (call.tool) {
+        'screen_capture' => _executeScreenCapture(call.args, ctx),
+        'input_click' => _executeInputClick(call.args, ctx),
+        'input_type' => _executeInputType(call.args, ctx),
+        'input_key' => _executeInputKey(call.args, ctx),
+        'input_scroll' => _executeInputScroll(call.args, ctx),
+        'input_drag' => _executeInputDrag(call.args, ctx),
+        _ => Future.value(
+            DeviceToolResult.error(
+              DeviceErrorCode.notSupported,
+              '${call.tool} is not supported.',
+            ),
+          ),
+      };
+
+      final Future<DeviceToolResult> guarded = Future.any<DeviceToolResult>([
+        runFuture,
+        ctx.cancel.whenCancelled.then(
+          (_) => DeviceToolResult.error(
+            DeviceErrorCode.cancelled,
+            'Tool call was cancelled.',
+          ),
+        ),
+      ]);
+
+      if (call.timeoutMs > 0) {
+        return await guarded.timeout(Duration(milliseconds: call.timeoutMs));
       }
+      return await guarded;
     } on _InvalidToolArgsException catch (e) {
       return DeviceToolResult.error(DeviceErrorCode.invalidArgs, e.message);
     } on FormatException catch (e) {
       return DeviceToolResult.error(DeviceErrorCode.invalidArgs, e.message);
+    } on ArgumentError catch (e) {
+      return DeviceToolResult.error(
+        DeviceErrorCode.invalidArgs,
+        e.message?.toString() ?? e.toString(),
+      );
+    } on TimeoutException catch (e) {
+      return DeviceToolResult.error(
+        DeviceErrorCode.timeout,
+        e.message ?? 'Desktop tool timed out after ${call.timeoutMs}ms.',
+      );
     } on PlatformException catch (e) {
       final code = switch (e.code) {
         'invalid_args' => DeviceErrorCode.invalidArgs,
@@ -457,7 +477,11 @@ class DesktopGuiExecutor implements DeviceExecutor {
   ) async {
     final x = _readRequiredNum(args, 'x').toDouble();
     final y = _readRequiredNum(args, 'y').toDouble();
-    final button = (args['button'] as String?) ?? 'left';
+    final rawButton = args['button'];
+    if (rawButton != null && rawButton is! String) {
+      throw const _InvalidToolArgsException('button must be a string.');
+    }
+    final button = (rawButton as String?) ?? 'left';
     if (button != 'left' && button != 'right' && button != 'middle') {
       throw _InvalidToolArgsException('Unsupported mouse button "$button".');
     }
@@ -748,6 +772,36 @@ class DesktopGuiExecutor implements DeviceExecutor {
       'space' => 'space',
       '+' => 'plus',
       '-' => 'minus',
+      '=' => 'equal',
+      '[' => 'bracketleft',
+      ']' => 'bracketright',
+      '\\' => 'backslash',
+      ';' => 'semicolon',
+      "'" => 'apostrophe',
+      ',' => 'comma',
+      '.' => 'period',
+      '/' => 'slash',
+      '`' => 'grave',
+      '!' => 'exclam',
+      '@' => 'at',
+      '#' => 'numbersign',
+      r'$' => 'dollar',
+      '%' => 'percent',
+      '^' => 'asciicircum',
+      '&' => 'ampersand',
+      '*' => 'asterisk',
+      '(' => 'parenleft',
+      ')' => 'parenright',
+      '_' => 'underscore',
+      '{' => 'braceleft',
+      '}' => 'braceright',
+      '|' => 'bar',
+      ':' => 'colon',
+      '"' => 'quotedbl',
+      '<' => 'less',
+      '>' => 'greater',
+      '?' => 'question',
+      '~' => 'asciitilde',
       'f1' => 'F1',
       'f2' => 'F2',
       'f3' => 'F3',

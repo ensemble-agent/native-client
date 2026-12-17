@@ -214,11 +214,23 @@ private final class DesktopDeviceChannelHandler {
     process.arguments = ["-x", "-t", "jpg", "-R", "\(rx),\(ry),\(rw),\(rh)", tempURL.path]
 
     let stderrPipe = Pipe()
+    process.standardOutput = FileHandle.nullDevice
     process.standardError = stderrPipe
+    let stderrGroup = DispatchGroup()
+    var errData = Data()
+    stderrGroup.enter()
+    DispatchQueue.global(qos: .utility).async {
+      errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+      stderrGroup.leave()
+    }
+
+    let exitSemaphore = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in
+      exitSemaphore.signal()
+    }
 
     do {
       try process.run()
-      process.waitUntilExit()
     } catch {
       replyError(
         result,
@@ -228,8 +240,19 @@ private final class DesktopDeviceChannelHandler {
       return
     }
 
+    if exitSemaphore.wait(timeout: .now() + .seconds(15)) == .timedOut {
+      process.terminate()
+      _ = exitSemaphore.wait(timeout: .now() + .seconds(2))
+      replyError(
+        result,
+        code: "timeout",
+        message: "screencapture timed out."
+      )
+      return
+    }
+    _ = stderrGroup.wait(timeout: .now() + .seconds(2))
+
     guard process.terminationStatus == 0 else {
-      let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
       let errMsg = String(data: errData, encoding: .utf8)?
         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       replyError(
@@ -299,12 +322,13 @@ private final class DesktopDeviceChannelHandler {
     initialHeight: Int,
     maxBytes: Int
   ) -> (data: Data, width: Int, height: Int)? {
-    var targetW = initialWidth
-    var targetH = initialHeight
+    var scaleFactor = 1.0
     let qualities: [CGFloat] = [0.85, 0.70, 0.55, 0.40, 0.25]
     let colorSpace = CGColorSpaceCreateDeviceRGB()
 
     for _ in 0..<4 {
+      let targetW = max(1, Int((Double(initialWidth) * scaleFactor).rounded()))
+      let targetH = max(1, Int((Double(initialHeight) * scaleFactor).rounded()))
       guard let ctx = CGContext(
         data: nil,
         width: targetW,
@@ -339,8 +363,11 @@ private final class DesktopDeviceChannelHandler {
         }
       }
 
-      targetW = max(320, Int((Double(targetW) * 0.75).rounded()))
-      targetH = max(200, Int((Double(targetH) * 0.75).rounded()))
+      scaleFactor *= 0.75
+      if Double(initialWidth) * scaleFactor < 16.0 ||
+         Double(initialHeight) * scaleFactor < 16.0 {
+        break
+      }
     }
     return nil
   }
@@ -389,31 +416,36 @@ private final class DesktopDeviceChannelHandler {
       cgButton = .left
     }
 
-    CGEvent(
+    guard let moveEv = CGEvent(
       mouseEventSource: source,
       mouseType: .mouseMoved,
       mouseCursorPosition: point,
       mouseButton: .left
-    )?.post(tap: .cghidEventTap)
+    ) else {
+      replyError(result, code: "execution_failed", message: "Failed to create CGEvent for mouse move.")
+      return
+    }
+    moveEv.post(tap: .cghidEventTap)
 
     for clickState in 1...count {
-      let down = CGEvent(
+      guard let down = CGEvent(
         mouseEventSource: source,
         mouseType: downType,
         mouseCursorPosition: point,
         mouseButton: cgButton
-      )
-      down?.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
-      down?.post(tap: .cghidEventTap)
-
-      let up = CGEvent(
+      ), let up = CGEvent(
         mouseEventSource: source,
         mouseType: upType,
         mouseCursorPosition: point,
         mouseButton: cgButton
-      )
-      up?.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
-      up?.post(tap: .cghidEventTap)
+      ) else {
+        replyError(result, code: "execution_failed", message: "Failed to create CGEvent for click.")
+        return
+      }
+      down.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+      down.post(tap: .cghidEventTap)
+      up.setIntegerValueField(.mouseEventClickState, value: Int64(clickState))
+      up.post(tap: .cghidEventTap)
     }
 
     reply(result, nil)
@@ -432,12 +464,16 @@ private final class DesktopDeviceChannelHandler {
 
     let source = CGEventSource(stateID: .hidSystemState)
     let point = CGPoint(x: x, y: y)
-    CGEvent(
+    guard let moveEv = CGEvent(
       mouseEventSource: source,
       mouseType: .mouseMoved,
       mouseCursorPosition: point,
       mouseButton: .left
-    )?.post(tap: .cghidEventTap)
+    ) else {
+      replyError(result, code: "execution_failed", message: "Failed to create CGEvent for scroll move.")
+      return
+    }
+    moveEv.post(tap: .cghidEventTap)
 
     let toLines: (Double) -> Int32 = { delta in
       if delta == 0 { return 0 }
@@ -452,14 +488,18 @@ private final class DesktopDeviceChannelHandler {
     let wheelY = -toLines(dy)
     let wheelX = -toLines(dx)
     if wheelY != 0 || wheelX != 0 {
-      CGEvent(
+      guard let scrollEv = CGEvent(
         scrollWheelEvent2Source: source,
         units: .line,
         wheelCount: 2,
         wheel1: wheelY,
         wheel2: wheelX,
         wheel3: 0
-      )?.post(tap: .cghidEventTap)
+      ) else {
+        replyError(result, code: "execution_failed", message: "Failed to create CGEvent for scroll.")
+        return
+      }
+      scrollEv.post(tap: .cghidEventTap)
     }
 
     reply(result, nil)
@@ -479,19 +519,22 @@ private final class DesktopDeviceChannelHandler {
     let source = CGEventSource(stateID: .hidSystemState)
     let startPoint = CGPoint(x: x1, y: y1)
 
-    CGEvent(
+    guard let moveEv = CGEvent(
       mouseEventSource: source,
       mouseType: .mouseMoved,
       mouseCursorPosition: startPoint,
       mouseButton: .left
-    )?.post(tap: .cghidEventTap)
-
-    CGEvent(
+    ), let downEv = CGEvent(
       mouseEventSource: source,
       mouseType: .leftMouseDown,
       mouseCursorPosition: startPoint,
       mouseButton: .left
-    )?.post(tap: .cghidEventTap)
+    ) else {
+      replyError(result, code: "execution_failed", message: "Failed to create CGEvent for drag start.")
+      return
+    }
+    moveEv.post(tap: .cghidEventTap)
+    downEv.post(tap: .cghidEventTap)
 
     let steps = 12
     let stepDelaySec = Double(durationMs) / 1000.0 / Double(steps)
@@ -507,12 +550,16 @@ private final class DesktopDeviceChannelHandler {
       )?.post(tap: .cghidEventTap)
     }
 
-    CGEvent(
+    guard let upEv = CGEvent(
       mouseEventSource: source,
       mouseType: .leftMouseUp,
       mouseCursorPosition: CGPoint(x: x2, y: y2),
       mouseButton: .left
-    )?.post(tap: .cghidEventTap)
+    ) else {
+      replyError(result, code: "execution_failed", message: "Failed to create CGEvent for drag end.")
+      return
+    }
+    upEv.post(tap: .cghidEventTap)
 
     reply(result, nil)
   }
@@ -563,6 +610,9 @@ private final class DesktopDeviceChannelHandler {
         flushChunk()
         postVirtualKey(source: source, keyCode: CGKeyCode(kVK_Tab), flags: [])
       } else {
+        if u >= 0xD800 && u <= 0xDBFF && chunk.count >= 19 {
+          flushChunk()
+        }
         chunk.append(u)
         if chunk.count >= 20 {
           flushChunk()

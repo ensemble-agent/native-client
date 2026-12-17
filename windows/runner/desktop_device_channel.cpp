@@ -7,10 +7,13 @@
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -321,6 +324,9 @@ void HandleCaptureScreen(
                                         target_w / target.width)));
   }
 
+  const int base_w = target_w;
+  const int base_h = target_h;
+  double scale_factor = 1.0;
   const float qualities[] = {0.85f, 0.70f, 0.55f, 0.40f, 0.25f};
   std::vector<uint8_t> jpeg_bytes;
   int final_w = target_w;
@@ -328,6 +334,8 @@ void HandleCaptureScreen(
   bool encoded = false;
 
   for (int scale_attempt = 0; scale_attempt < 4 && !encoded; ++scale_attempt) {
+    target_w = std::max(1, static_cast<int>(std::llround(base_w * scale_factor)));
+    target_h = std::max(1, static_cast<int>(std::llround(base_h * scale_factor)));
     ComPtr<IWICBitmapSource> source_to_encode;
     ComPtr<IWICBitmapScaler> scaler;
     if (target_w == target.width && target_h == target.height) {
@@ -360,8 +368,10 @@ void HandleCaptureScreen(
       }
     }
 
-    target_w = std::max(320, static_cast<int>(std::llround(target_w * 0.75)));
-    target_h = std::max(200, static_cast<int>(std::llround(target_h * 0.75)));
+    scale_factor *= 0.75;
+    if (base_w * scale_factor < 16.0 || base_h * scale_factor < 16.0) {
+      break;
+    }
   }
 
   if (!encoded) {
@@ -429,9 +439,9 @@ INPUT MakeKeyInput(WORD vk, bool key_up, bool extended = false) {
 bool LookupWinVirtualKey(const std::string& key,
                          WORD* out_vk,
                          bool* out_extended,
-                         bool* out_needs_shift) {
+                         WORD* out_extra_mod_mask) {
   *out_extended = false;
-  *out_needs_shift = false;
+  *out_extra_mod_mask = 0;
 
   if (key == "enter") {
     *out_vk = VK_RETURN;
@@ -498,11 +508,20 @@ bool LookupWinVirtualKey(const std::string& key,
     *out_vk = VK_SPACE;
     return true;
   }
-  if (key.size() >= 2 && key[0] == 'f') {
-    int fn = std::atoi(key.c_str() + 1);
-    if (fn >= 1 && fn <= 12) {
-      *out_vk = static_cast<WORD>(VK_F1 + (fn - 1));
-      return true;
+  if (key.size() >= 2 && key.size() <= 3 && key[0] == 'f') {
+    bool all_digits = true;
+    for (size_t i = 1; i < key.size(); ++i) {
+      if (!std::isdigit(static_cast<unsigned char>(key[i]))) {
+        all_digits = false;
+        break;
+      }
+    }
+    if (all_digits) {
+      int fn = std::atoi(key.c_str() + 1);
+      if (fn >= 1 && fn <= 12) {
+        *out_vk = static_cast<WORD>(VK_F1 + (fn - 1));
+        return true;
+      }
     }
   }
 
@@ -520,7 +539,7 @@ bool LookupWinVirtualKey(const std::string& key,
     SHORT vk_scan = ::VkKeyScanW(wc);
     if (vk_scan != -1) {
       *out_vk = static_cast<WORD>(vk_scan & 0xFF);
-      *out_needs_shift = (vk_scan & 0x0100) != 0;
+      *out_extra_mod_mask = static_cast<WORD>((vk_scan >> 8) & 0x07);
       return true;
     }
   }
@@ -650,6 +669,8 @@ void HandleInputKey(
   }
 
   std::vector<std::pair<WORD, bool>> mod_keys;
+  bool ctrl_held = false;
+  bool alt_held = false;
   bool shift_held = false;
   if (const auto* mods_val = LookupMapKey(*args, "modifiers")) {
     if (const auto* mods_list = std::get_if<flutter::EncodableList>(mods_val)) {
@@ -658,8 +679,10 @@ void HandleInputKey(
         if (!mod) continue;
         if (*mod == "ctrl") {
           mod_keys.push_back({VK_CONTROL, false});
+          ctrl_held = true;
         } else if (*mod == "alt") {
           mod_keys.push_back({VK_MENU, false});
+          alt_held = true;
         } else if (*mod == "shift") {
           mod_keys.push_back({VK_SHIFT, false});
           shift_held = true;
@@ -672,23 +695,34 @@ void HandleInputKey(
 
   WORD vk = 0;
   bool extended = false;
-  bool needs_shift = false;
-  if (!LookupWinVirtualKey(key, &vk, &extended, &needs_shift)) {
+  WORD extra_mod_mask = 0;
+  if (!LookupWinVirtualKey(key, &vk, &extended, &extra_mod_mask)) {
     result->Error("invalid_args", "Unsupported Windows key: " + key);
     return;
+  }
+
+  std::vector<WORD> auto_mods;
+  if ((extra_mod_mask & 0x01) != 0 && !shift_held) {
+    auto_mods.push_back(VK_SHIFT);
+  }
+  if ((extra_mod_mask & 0x02) != 0 && !ctrl_held) {
+    auto_mods.push_back(VK_CONTROL);
+  }
+  if ((extra_mod_mask & 0x04) != 0 && !alt_held) {
+    auto_mods.push_back(VK_MENU);
   }
 
   std::vector<INPUT> inputs;
   for (const auto& m : mod_keys) {
     inputs.push_back(MakeKeyInput(m.first, false, m.second));
   }
-  if (needs_shift && !shift_held) {
-    inputs.push_back(MakeKeyInput(VK_SHIFT, false, false));
+  for (WORD am : auto_mods) {
+    inputs.push_back(MakeKeyInput(am, false, false));
   }
   inputs.push_back(MakeKeyInput(vk, false, extended));
   inputs.push_back(MakeKeyInput(vk, true, extended));
-  if (needs_shift && !shift_held) {
-    inputs.push_back(MakeKeyInput(VK_SHIFT, true, false));
+  for (auto it = auto_mods.rbegin(); it != auto_mods.rend(); ++it) {
+    inputs.push_back(MakeKeyInput(*it, true, false));
   }
   for (auto it = mod_keys.rbegin(); it != mod_keys.rend(); ++it) {
     inputs.push_back(MakeKeyInput(it->first, true, it->second));
@@ -797,11 +831,19 @@ void HandleInputDrag(
     INPUT move = MakeMouseInput(
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, cx,
         cy);
-    ::SendInput(1, &move, sizeof(INPUT));
+    if (::SendInput(1, &move, sizeof(INPUT)) != 1) {
+      INPUT abort_up = MakeMouseInput(MOUSEEVENTF_LEFTUP);
+      ::SendInput(1, &abort_up, sizeof(INPUT));
+      result->Error("execution_failed", "SendInput failed during drag.");
+      return;
+    }
   }
 
   INPUT up = MakeMouseInput(MOUSEEVENTF_LEFTUP);
-  ::SendInput(1, &up, sizeof(INPUT));
+  if (::SendInput(1, &up, sizeof(INPUT)) != 1) {
+    result->Error("execution_failed", "SendInput failed ending drag.");
+    return;
+  }
   result->Success();
 }
 
