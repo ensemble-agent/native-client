@@ -670,56 +670,63 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
               color: t.bg.withValues(alpha: 0.3),
               border: Border(bottom: BorderSide(color: t.border)),
             ),
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
+            child: EnsembleHorizontalScroll(
+              allowMouseDrag: true,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              itemCount: groups.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (ctx, i) {
-                final g = groups[i];
-                final active = g.key == activeGroup.key;
-                return SpringTapScale(
-                  onTap: () => selectGroup(g),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    curve: EnsembleSprings.appleEase,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: active ? t.text : t.bg.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(999),
-                      border: active ? null : Border.all(color: t.border),
-                    ),
-                    child: Row(
-                      children: [
-                        ModelIcon(
-                          iconKey: g.iconKey,
-                          size: 14,
-                          colorOverride: active ? t.bg : null,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          g.label,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: active ? t.bg : t.textSecondary,
+              child: Row(
+                children: [
+                  for (var i = 0; i < groups.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    Builder(
+                      builder: (ctx) {
+                        final g = groups[i];
+                        final active = g.key == activeGroup.key;
+                        return SpringTapScale(
+                          onTap: () => selectGroup(g),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            curve: EnsembleSprings.appleEase,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            decoration: BoxDecoration(
+                              color: active ? t.text : t.bg.withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(999),
+                              border: active ? null : Border.all(color: t.border),
+                            ),
+                            child: Row(
+                              children: [
+                                ModelIcon(
+                                  iconKey: g.iconKey,
+                                  size: 14,
+                                  colorOverride: active ? t.bg : null,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  g.label,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: active ? t.bg : t.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '${g.models.length}',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: active
+                                        ? t.bg.withValues(alpha: 0.75)
+                                        : t.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '${g.models.length}',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: active
-                                ? t.bg.withValues(alpha: 0.75)
-                                : t.textMuted,
-                          ),
-                        ),
-                      ],
+                        );
+                      },
                     ),
-                  ),
-                );
-              },
+                  ],
+                ],
+              ),
             ),
           ),
           Flexible(child: listPane),

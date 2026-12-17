@@ -600,8 +600,7 @@ class _SettingsModalState extends State<SettingsModal> {
                                   borderRadius: BorderRadius.circular(9),
                                   border: Border.all(color: t.border),
                                 ),
-                                child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
+                                child: EnsembleHorizontalScroll(
                                   child: Text(
                                     url,
                                     style: TextStyle(

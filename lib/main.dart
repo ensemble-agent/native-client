@@ -32,6 +32,7 @@ class EnsembleApp extends StatelessWidget {
             title: 'Ensemble',
             debugShowCheckedModeBanner: false,
             theme: buildEnsembleTheme(dark: isDark),
+            scrollBehavior: const EnsembleScrollBehavior(),
             home: child,
           ),
         );

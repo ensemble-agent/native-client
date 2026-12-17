@@ -243,38 +243,40 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
           .map((l) => l.split(','))
           .toList();
       if (rows.isEmpty) return const SizedBox.shrink();
-      return SingleChildScrollView(
+      return EnsembleHorizontalScroll(
         padding: const EdgeInsets.all(16),
-        scrollDirection: Axis.horizontal,
-        child: SingleChildScrollView(
-          child: DataTable(
-            headingRowColor: WidgetStateProperty.all(t.surface),
-            columns: [
-              for (final h in rows.first)
-                DataColumn(
-                  label: Text(
-                    h,
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      color: t.text,
+        child: SmoothScrollBuilder(
+          builder: (_, scrollCtrl) => SingleChildScrollView(
+            controller: scrollCtrl,
+            child: DataTable(
+              headingRowColor: WidgetStateProperty.all(t.surface),
+              columns: [
+                for (final h in rows.first)
+                  DataColumn(
+                    label: Text(
+                      h,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: t.text,
+                      ),
                     ),
                   ),
-                ),
-            ],
-            rows: [
-              for (final r in rows.skip(1))
-                DataRow(
-                  cells: [
-                    for (var i = 0; i < rows.first.length; i++)
-                      DataCell(
-                        Text(
-                          i < r.length ? r[i] : '',
-                          style: TextStyle(color: t.textSecondary),
+              ],
+              rows: [
+                for (final r in rows.skip(1))
+                  DataRow(
+                    cells: [
+                      for (var i = 0; i < rows.first.length; i++)
+                        DataCell(
+                          Text(
+                            i < r.length ? r[i] : '',
+                            style: TextStyle(color: t.textSecondary),
+                          ),
                         ),
-                      ),
-                  ],
-                ),
-            ],
+                    ],
+                  ),
+              ],
+            ),
           ),
         ),
       );

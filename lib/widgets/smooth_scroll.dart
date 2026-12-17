@@ -1,40 +1,78 @@
+import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 
-/// Tracks the device kind of the active [PointerScrollEvent] during pointer
-/// signal dispatch so [SmoothScrollController] smooths discrete mouse wheels
-/// without interfering with continuous trackpad or touch scrolling.
+/// App-wide [ScrollBehavior] enabling interactive, thin overlay scrollbars
+/// on desktop for both vertical and horizontal scrollables (while keeping
+/// horizontal scrollbars visible whenever content overflows).
+class EnsembleScrollBehavior extends MaterialScrollBehavior {
+  const EnsembleScrollBehavior();
+
+  @override
+  Widget buildScrollbar(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    switch (getPlatform(context)) {
+      case TargetPlatform.linux:
+      case TargetPlatform.macOS:
+      case TargetPlatform.windows:
+        final isHorizontal =
+            axisDirectionToAxis(details.direction) == Axis.horizontal;
+        return Scrollbar(
+          controller: details.controller,
+          thumbVisibility: isHorizontal ? true : null,
+          interactive: true,
+          child: child,
+        );
+      case TargetPlatform.android:
+      case TargetPlatform.fuchsia:
+      case TargetPlatform.iOS:
+        return child;
+    }
+  }
+}
+
+/// Tracks the device kind of the currently dispatching [PointerScrollEvent]
+/// and clears it automatically after the current microtask so stale trackpad
+/// events cannot misclassify later mouse-wheel events.
 class SmoothWheelScrollTracker {
   SmoothWheelScrollTracker._();
 
-  static PointerDeviceKind? _pendingScrollKind;
+  static PointerScrollEvent? _pendingEvent;
 
   static void recordPointerSignal(PointerSignalEvent event) {
     if (event is PointerScrollEvent) {
-      _pendingScrollKind = event.kind;
+      _pendingEvent = event;
+      scheduleMicrotask(() {
+        if (identical(_pendingEvent, event)) {
+          _pendingEvent = null;
+        }
+      });
     }
   }
 
-  /// Returns `true` when the active scroll signal is known to come from a
-  /// continuous input device (trackpad, touch, stylus) rather than a stepped
-  /// mouse wheel.
+  /// Returns `true` when the active scroll signal came from a continuous input
+  /// device (trackpad, touch, stylus) rather than a stepped mouse wheel.
   static bool consumeIsContinuousDevice() {
-    final kind = _pendingScrollKind;
-    _pendingScrollKind = null;
-    if (kind == null) return false;
-    return kind != PointerDeviceKind.mouse;
+    final event = _pendingEvent;
+    _pendingEvent = null;
+    if (event == null) return false;
+    return event.kind != PointerDeviceKind.mouse;
   }
 
   @visibleForTesting
   static void resetForTest() {
-    _pendingScrollKind = null;
+    _pendingEvent = null;
   }
 }
 
-/// Root [Listener] that observes [PointerScrollEvent.kind] before
+/// Root [Listener] that records [PointerScrollEvent.kind] before
 /// [PointerSignalResolver] invokes the winning [Scrollable]'s handler.
 class SmoothWheelScrollScope extends StatelessWidget {
   const SmoothWheelScrollScope({super.key, required this.child});
@@ -52,9 +90,8 @@ class SmoothWheelScrollScope extends StatelessWidget {
 }
 
 /// A [ScrollController] whose [ScrollPosition] eases stepped mouse-wheel
-/// [PointerScrollEvent]s with a short critically damped spring (~160 ms),
-/// accumulating consecutive ticks smoothly and leaving trackpad / touch
-/// scrolling untouched.
+/// [PointerScrollEvent]s with a single persistent critically damped exponential
+/// glide per spin (`τ = 55 ms`), leaving trackpad / touch scrolling untouched.
 class SmoothScrollController extends ScrollController {
   SmoothScrollController({
     super.initialScrollOffset = 0.0,
@@ -65,11 +102,22 @@ class SmoothScrollController extends ScrollController {
   /// Target offset of an in-flight mouse-wheel glide, or `null` when idle.
   double? get activeWheelTarget {
     for (final pos in positions) {
-      if (pos is _SmoothScrollPosition && pos.wheelTarget != null) {
-        return pos.wheelTarget;
+      if (pos is _SmoothScrollPosition) {
+        final target = pos.activeWheelTarget;
+        if (target != null) return target;
       }
     }
     return null;
+  }
+
+  /// `true` while a mouse-wheel glide activity is actively stepping.
+  bool get isWheelScrolling {
+    for (final pos in positions) {
+      if (pos is _SmoothScrollPosition && pos.isWheelScrolling) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Current target offset when wheel-animating, otherwise current `pixels`.
@@ -77,6 +125,19 @@ class SmoothScrollController extends ScrollController {
     final target = activeWheelTarget;
     if (target != null) return target;
     return hasClients ? position.pixels : 0.0;
+  }
+
+  /// Drives a mouse-wheel scroll directly with an explicit [PointerDeviceKind]
+  /// (used by [EnsembleHorizontalScroll] where the [PointerScrollEvent] is read
+  /// directly).
+  void wheelScrollBy(double delta, {required PointerDeviceKind kind}) {
+    for (final pos in positions) {
+      if (pos is _SmoothScrollPosition) {
+        pos.applyWheelDelta(delta, kind: kind);
+      } else {
+        pos.pointerScroll(delta);
+      }
+    }
   }
 
   @override
@@ -106,111 +167,175 @@ class _SmoothScrollPosition extends ScrollPositionWithSingleContext {
     super.debugLabel,
   });
 
-  static final SpringDescription _wheelSpring =
-      SpringDescription.withDampingRatio(
-    mass: 1.0,
-    stiffness: 460.0,
-    ratio: 1.0,
-  );
+  bool get isWheelScrolling => activity is _SmoothWheelScrollActivity;
 
-  static const Tolerance _wheelTolerance = Tolerance(
-    distance: 0.35,
-    velocity: 4.0,
-  );
-
-  double? wheelTarget;
-
-  @override
-  void beginActivity(ScrollActivity? newActivity) {
-    if (newActivity is! _SmoothWheelScrollActivity) {
-      wheelTarget = null;
-    }
-    super.beginActivity(newActivity);
+  double? get activeWheelTarget {
+    final current = activity;
+    return current is _SmoothWheelScrollActivity ? current.targetPixels : null;
   }
 
   @override
   void pointerScroll(double delta) {
+    final isContinuous = SmoothWheelScrollTracker.consumeIsContinuousDevice();
+    applyWheelDelta(
+      delta,
+      kind: isContinuous ? PointerDeviceKind.trackpad : PointerDeviceKind.mouse,
+    );
+  }
+
+  void applyWheelDelta(double delta, {required PointerDeviceKind kind}) {
     if (delta == 0.0) {
-      wheelTarget = null;
       super.pointerScroll(0.0);
       return;
     }
 
-    if (SmoothWheelScrollTracker.consumeIsContinuousDevice()) {
-      wheelTarget = null;
+    if (kind != PointerDeviceKind.mouse) {
       super.pointerScroll(delta);
       return;
     }
 
-    final isWheelActive =
-        activity is _SmoothWheelScrollActivity && wheelTarget != null;
-    final basePixels = isWheelActive ? wheelTarget! : pixels;
-    final targetPixels = math.min(
-      math.max(basePixels + delta, minScrollExtent),
-      maxScrollExtent,
-    );
-
-    if ((targetPixels - pixels).abs() < 0.25 && !isWheelActive) {
+    final current = activity;
+    if (current is _SmoothWheelScrollActivity) {
+      updateUserScrollDirection(
+        -delta > 0.0 ? ScrollDirection.forward : ScrollDirection.reverse,
+      );
+      current.addDelta(delta);
       return;
     }
 
-    wheelTarget = targetPixels;
+    // Do not pre-clamp to an estimated maxScrollExtent; lazy lists only
+    // discover real extent as items enter cacheExtent. Only guard scrolling
+    // past exact minScrollExtent.
+    if (delta < 0.0 && pixels <= minScrollExtent) {
+      return;
+    }
+
     updateUserScrollDirection(
       -delta > 0.0 ? ScrollDirection.forward : ScrollDirection.reverse,
     );
     isScrollingNotifier.value = true;
-    final currentVelocity = activity?.velocity ?? 0.0;
-    final sim = SpringSimulation(
-      _wheelSpring,
-      pixels,
-      targetPixels,
-      currentVelocity,
-      tolerance: _wheelTolerance,
+    final wheelActivity = _SmoothWheelScrollActivity(
+      delegate: this,
+      vsync: context.vsync,
+      initialDelta: delta,
     );
-    beginActivity(_SmoothWheelScrollActivity(this, sim, context.vsync));
-  }
-
-  void retargetWheelForNewDimensions() {
-    final target = wheelTarget;
-    if (target == null) {
-      goBallistic(0.0);
-      return;
-    }
-    final clamped = math.min(math.max(target, minScrollExtent), maxScrollExtent);
-    wheelTarget = clamped;
-    if ((clamped - pixels).abs() < 0.35) {
-      goIdle();
-      return;
-    }
-    final sim = SpringSimulation(
-      _wheelSpring,
-      pixels,
-      clamped,
-      activity?.velocity ?? 0.0,
-      tolerance: _wheelTolerance,
-    );
-    beginActivity(_SmoothWheelScrollActivity(this, sim, context.vsync));
+    beginActivity(wheelActivity);
   }
 }
 
-class _SmoothWheelScrollActivity extends BallisticScrollActivity {
-  _SmoothWheelScrollActivity(
-    _SmoothScrollPosition delegate,
-    Simulation simulation,
-    TickerProvider vsync,
-  ) : super(delegate, simulation, vsync, false);
+class _SmoothWheelScrollActivity extends ScrollActivity {
+  _SmoothWheelScrollActivity({
+    required _SmoothScrollPosition delegate,
+    required TickerProvider vsync,
+    required double initialDelta,
+  }) : super(delegate) {
+    _targetPixels = _clampTarget(delegate.pixels + initialDelta);
+    _ticker = vsync.createTicker(_onTick)..start();
+  }
+
+  /// Exponential smoothing time constant (`τ ≈ 55 ms`): frame-rate independent,
+  /// critically damped (zero overshoot), settles cleanly regardless of Hz.
+  static const double _tauSeconds = 0.055;
+  static const double _settleTolerancePx = 0.35;
+
+  late final Ticker _ticker;
+  late double _targetPixels;
+  double _velocity = 0.0;
+  Duration? _lastElapsed;
+  double? _stalledAtMaxExtent;
+
+  _SmoothScrollPosition get _pos => delegate as _SmoothScrollPosition;
+
+  double get targetPixels => _targetPixels;
+
+  @override
+  bool get isScrolling => true;
 
   @override
   bool get shouldIgnorePointer => false;
 
   @override
+  double get velocity => _velocity;
+
+  double _clampTarget(double raw) {
+    final vp = _pos.hasViewportDimension ? _pos.viewportDimension : 600.0;
+    final maxLookahead = math.max(vp * 4.0, 4000.0);
+    final lower = _pos.minScrollExtent;
+    final upper = _pos.pixels + maxLookahead;
+    return math.min(math.max(raw, lower), upper);
+  }
+
+  void addDelta(double delta) {
+    _stalledAtMaxExtent = null;
+    _targetPixels = _clampTarget(_targetPixels + delta);
+  }
+
+  @override
   void applyNewDimensions() {
-    final pos = delegate;
-    if (pos is _SmoothScrollPosition) {
-      pos.retargetWheelForNewDimensions();
-    } else {
-      super.applyNewDimensions();
+    // Keep the persistent activity stepping uninterrupted while lazy slivers
+    // lay out variable-height children and refine maxScrollExtent.
+    if (_targetPixels < _pos.minScrollExtent) {
+      _targetPixels = _pos.minScrollExtent;
     }
+  }
+
+  void _onTick(Duration elapsed) {
+    final prevElapsed = _lastElapsed;
+    _lastElapsed = elapsed;
+    if (prevElapsed == null) {
+      return;
+    }
+    final dt = ((elapsed - prevElapsed).inMicroseconds / 1e6).clamp(0.0, 0.05);
+    if (dt <= 0.0) return;
+
+    final current = _pos.pixels;
+    final diff = _targetPixels - current;
+    if (diff.abs() <= _settleTolerancePx) {
+      _pos.setPixels(_targetPixels);
+      _velocity = 0.0;
+      _finish();
+      return;
+    }
+
+    final alpha = 1.0 - math.exp(-dt / _tauSeconds);
+    final step = diff * alpha;
+    final nextPixels = current + step;
+    _velocity = step / dt;
+
+    final overscroll = _pos.setPixels(nextPixels);
+    if (overscroll.abs() > precisionErrorTolerance) {
+      // minScrollExtent (0.0) is always exact.
+      if (overscroll < 0.0 && _pos.pixels <= _pos.minScrollExtent) {
+        _targetPixels = _pos.pixels;
+        _velocity = 0.0;
+        _finish();
+        return;
+      }
+      // At maxScrollExtent, allow one frame in case lazy slivers expand
+      // maxScrollExtent as newly visible items are measured; if unchanged, stop.
+      final curMax = _pos.maxScrollExtent;
+      if (_stalledAtMaxExtent != null &&
+          (curMax - _stalledAtMaxExtent!).abs() < precisionErrorTolerance) {
+        _targetPixels = _pos.pixels;
+        _velocity = 0.0;
+        _finish();
+        return;
+      }
+      _stalledAtMaxExtent = curMax;
+    } else {
+      _stalledAtMaxExtent = null;
+    }
+  }
+
+  void _finish() {
+    _ticker.stop();
+    delegate.goIdle();
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
   }
 }
 
@@ -240,4 +365,106 @@ class _SmoothScrollBuilderState extends State<SmoothScrollBuilder> {
 
   @override
   Widget build(BuildContext context) => widget.builder(context, _controller);
+}
+
+/// Horizontal scrollable wrapper for desktop & touch that:
+/// - Owns a [SmoothScrollController] and gets a draggable interactive overlay
+///   horizontal [Scrollbar] via [EnsembleScrollBehavior].
+/// - Intercepts mouse-wheel [PointerScrollEvent]s (`Shift+wheel` or plain
+///   vertical wheel) directly from [PointerScrollEvent.kind], scrolling
+///   horizontally when not already at the edge and passing through to parent
+///   vertical scrollables once an edge is reached or when content doesn't overflow.
+/// - Leaves trackpad horizontal pans / continuous events untouched.
+class EnsembleHorizontalScroll extends StatefulWidget {
+  const EnsembleHorizontalScroll({
+    super.key,
+    required this.child,
+    this.padding,
+    this.clipBehavior = Clip.hardEdge,
+    this.allowMouseDrag = false,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry? padding;
+  final Clip clipBehavior;
+  final bool allowMouseDrag;
+
+  @override
+  State<EnsembleHorizontalScroll> createState() =>
+      _EnsembleHorizontalScrollState();
+}
+
+class _EnsembleHorizontalScrollState extends State<EnsembleHorizontalScroll> {
+  final SmoothScrollController _controller = SmoothScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  double _wheelDeltaForHorizontal(PointerScrollEvent event) {
+    if (event.scrollDelta.dx != 0.0) return event.scrollDelta.dx;
+    return event.scrollDelta.dy;
+  }
+
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    if (event.kind != PointerDeviceKind.mouse) return;
+    if (!_controller.hasClients) return;
+
+    final pos = _controller.position;
+    if (pos.maxScrollExtent <= pos.minScrollExtent) return;
+
+    final delta = _wheelDeltaForHorizontal(event);
+    if (delta == 0.0) return;
+
+    final target = _controller.effectivePixels;
+    if (delta < 0.0 && target <= pos.minScrollExtent) return;
+    if (delta > 0.0 && target >= pos.maxScrollExtent) return;
+
+    GestureBinding.instance.pointerSignalResolver.register(event, (e) {
+      final scrollEvent = e as PointerScrollEvent;
+      final d = _wheelDeltaForHorizontal(scrollEvent);
+      _controller.wheelScrollBy(d, kind: scrollEvent.kind);
+      scrollEvent.respond(allowPlatformDefault: false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget content = widget.child;
+    if (widget.padding != null) {
+      content = Padding(padding: widget.padding!, child: content);
+    }
+
+    Widget scroller = SingleChildScrollView(
+      controller: _controller,
+      scrollDirection: Axis.horizontal,
+      clipBehavior: widget.clipBehavior,
+      child: Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerSignal: _onPointerSignal,
+        child: content,
+      ),
+    );
+
+    if (widget.allowMouseDrag) {
+      final parentBehavior = ScrollConfiguration.of(context);
+      scroller = ScrollConfiguration(
+        behavior: parentBehavior.copyWith(
+          dragDevices: const {
+            PointerDeviceKind.touch,
+            PointerDeviceKind.mouse,
+            PointerDeviceKind.trackpad,
+            PointerDeviceKind.stylus,
+            PointerDeviceKind.invertedStylus,
+          },
+        ),
+        child: scroller,
+      );
+    }
+
+    return scroller;
+  }
 }

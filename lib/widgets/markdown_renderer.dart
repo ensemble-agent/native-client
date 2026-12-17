@@ -9,6 +9,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
+import 'smooth_scroll.dart';
 
 /// Bounded LRU cache for parsed Markdown ASTs so repeated builds and chat
 /// switches skip `normalizeLatexDelimiters` + `md.Document.parse`.
@@ -491,8 +492,7 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
         trimmed.endsWith(r'$$') &&
         trimmed.length > 4) {
       final math = trimmed.substring(2, trimmed.length - 2).trim();
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
+      return EnsembleHorizontalScroll(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Math.tex(
           math,
@@ -781,8 +781,7 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
         border: Border.all(color: t.border),
       ),
       clipBehavior: Clip.antiAlias,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
+      child: EnsembleHorizontalScroll(
         child: Table(
           defaultColumnWidth: const IntrinsicColumnWidth(),
           border: TableBorder(
@@ -912,8 +911,7 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
       themeMap: themeMap,
       textStyle: textStyle,
     );
-    final body = SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
+    final body = EnsembleHorizontalScroll(
       padding: const EdgeInsets.all(14),
       child: span != null
           ? Text.rich(span)

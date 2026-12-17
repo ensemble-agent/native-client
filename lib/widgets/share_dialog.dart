@@ -584,8 +584,7 @@ class _ShareDialogState extends State<ShareDialog> {
                                       borderRadius: BorderRadius.circular(10),
                                       border: Border.all(color: t.border),
                                     ),
-                                    child: SingleChildScrollView(
-                                      scrollDirection: Axis.horizontal,
+                                    child: EnsembleHorizontalScroll(
                                       child: SelectableText(
                                         shareUrl,
                                         style: TextStyle(

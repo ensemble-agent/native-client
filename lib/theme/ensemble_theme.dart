@@ -198,6 +198,31 @@ class _EnsembleIconOverlayColor implements WidgetStateProperty<Color?> {
   int get hashCode => tokens.hashCode;
 }
 
+class _EnsembleScrollbarColor implements WidgetStateProperty<Color?> {
+  const _EnsembleScrollbarColor(this.tokens);
+
+  final EnsembleTokens tokens;
+
+  @override
+  Color? resolve(Set<WidgetState> states) {
+    if (states.contains(WidgetState.dragged)) {
+      return tokens.textMuted.withValues(alpha: tokens.isDark ? 0.72 : 0.65);
+    }
+    if (states.contains(WidgetState.hovered)) {
+      return tokens.textMuted.withValues(alpha: tokens.isDark ? 0.56 : 0.50);
+    }
+    return tokens.textMuted.withValues(alpha: tokens.isDark ? 0.34 : 0.30);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _EnsembleScrollbarColor && other.tokens == tokens;
+
+  @override
+  int get hashCode => tokens.hashCode;
+}
+
 final ThemeData _cachedLightTheme = _createEnsembleTheme(dark: false);
 final ThemeData _cachedDarkTheme = _createEnsembleTheme(dark: true);
 
@@ -239,13 +264,19 @@ ThemeData _createEnsembleTheme({required bool dark}) {
     elevatedButtonTheme: const ElevatedButtonThemeData(
       style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
     ),
+    scrollbarTheme: ScrollbarThemeData(
+      thickness: const WidgetStatePropertyAll<double>(6.0),
+      radius: const Radius.circular(999),
+      interactive: true,
+      crossAxisMargin: 2.0,
+      mainAxisMargin: 4.0,
+      minThumbLength: 32.0,
+      thumbColor: _EnsembleScrollbarColor(t),
+      trackColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+      trackBorderColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+    ),
     outlinedButtonTheme: const OutlinedButtonThemeData(
       style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
-    ),
-    scrollbarTheme: const ScrollbarThemeData(
-      thumbColor: WidgetStatePropertyAll(Color(0x478E8E8E)),
-      radius: Radius.circular(9999),
-      thickness: WidgetStatePropertyAll(6),
     ),
     extensions: [t],
   );

@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../state/app_controller.dart';
@@ -51,6 +52,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   ChatMessage? _lastAutoScrollLastMsg;
   bool _autoScrollScheduled = false;
   bool _lastIsEmpty = true;
+  double _lastScrollPixels = 0.0;
 
   @override
   void initState() {
@@ -201,6 +203,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       if (_scrollCtrl.hasClients && _scrollCtrl.offset != 0.0) {
         _scrollCtrl.jumpTo(0.0);
       }
+      _lastScrollPixels = 0.0;
       _shouldAutoScroll = true;
       if (_showScrollToBottom) {
         setState(() => _showScrollToBottom = false);
@@ -228,6 +231,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _autoScrollScheduled = false;
         if (!mounted || !_scrollCtrl.hasClients || !_shouldAutoScroll) return;
+        if (_scrollCtrl.isWheelScrolling) return;
         final pos = _scrollCtrl.position;
         if (pos.pixels > 0.0 && _scrollCtrl.effectivePixels <= 80.0) {
           if (appendedNew) {
@@ -247,9 +251,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   void _onScroll() {
     if (!_scrollCtrl.hasClients) return;
     final pos = _scrollCtrl.position;
-    final dist = _scrollCtrl.effectivePixels;
-    final nearBottom = dist <= 80;
-    _shouldAutoScroll = nearBottom;
+    final wheelTarget = _scrollCtrl.activeWheelTarget;
+    final movingAwayFromBottom =
+        pos.userScrollDirection == ScrollDirection.reverse ||
+        (wheelTarget != null && wheelTarget > _lastScrollPixels + 0.5) ||
+        pos.pixels > _lastScrollPixels + 0.5;
+    _lastScrollPixels = pos.pixels;
+
+    if (movingAwayFromBottom) {
+      _shouldAutoScroll = false;
+    } else if (pos.pixels <= 2.0) {
+      _shouldAutoScroll = true;
+    } else if (pos.userScrollDirection == ScrollDirection.forward &&
+        _scrollCtrl.effectivePixels <= 80.0) {
+      _shouldAutoScroll = true;
+    }
+
     final show = pos.pixels > 80 && pos.maxScrollExtent > 120;
     if (show != _showScrollToBottom) {
       setState(() => _showScrollToBottom = show);
@@ -1308,20 +1325,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           );
 
     // Smooth Apple-like scale/fade reveal when opened from Android Assistant
-    return SmoothWheelScrollScope(
-      child: Scaffold(
-        backgroundColor: t.bg,
-        body: AnimatedBuilder(
-          animation: _assistantRevealCtrl,
-          builder: (context, child) {
-            final v = _assistantRevealCtrl.value;
-            final scale = 0.96 + 0.04 * v;
-            return Opacity(
-              opacity: v.clamp(0.0, 1.0),
-              child: Transform.scale(scale: scale, child: child),
-            );
-          },
-          child: wrappedWithMobileDrawer,
+    return ScrollConfiguration(
+      behavior: const EnsembleScrollBehavior(),
+      child: SmoothWheelScrollScope(
+        child: Scaffold(
+          backgroundColor: t.bg,
+          body: AnimatedBuilder(
+            animation: _assistantRevealCtrl,
+            builder: (context, child) {
+              final v = _assistantRevealCtrl.value;
+              final scale = 0.96 + 0.04 * v;
+              return Opacity(
+                opacity: v.clamp(0.0, 1.0),
+                child: Transform.scale(scale: scale, child: child),
+              );
+            },
+            child: wrappedWithMobileDrawer,
+          ),
         ),
       ),
     );
