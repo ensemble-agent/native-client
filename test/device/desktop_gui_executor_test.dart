@@ -1,0 +1,613 @@
+import 'dart:convert';
+
+import 'package:ensemble_client/models/device_protocol.dart';
+import 'package:ensemble_client/services/device/desktop/coordinate_mapper.dart';
+import 'package:ensemble_client/services/device/desktop/desktop_platform_channel.dart';
+import 'package:ensemble_client/services/device/desktop/jpeg_utils.dart';
+import 'package:ensemble_client/services/device/desktop/key_parser.dart';
+import 'package:ensemble_client/services/device/desktop/linux_wayland_backend.dart';
+import 'package:ensemble_client/services/device/desktop_gui_executor.dart';
+import 'package:ensemble_client/services/device/device_executor.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _FakeDesktopChannel implements DesktopChannelClient {
+  final List<({String method, Object? args})> calls = [];
+  Future<Object?> Function(String method, Object? args)? handler;
+
+  @override
+  Future<T?> invokeMethod<T>(String method, [Object? arguments]) async {
+    calls.add((method: method, args: arguments));
+    final fn = handler;
+    if (fn == null) return null;
+    final res = await fn(method, arguments);
+    return res as T?;
+  }
+}
+
+ExecutionContext _testContext({CancellationToken? cancel}) => ExecutionContext(
+      onOutput: (_, _) {},
+      cancel: cancel ?? CancellationToken(),
+      serverOrigin: Uri.parse('https://example.test'),
+    );
+
+/// Minimal valid JPEG SOF0 header bytes for testing `readJpegDimensions`.
+Uint8List _buildMinimalJpeg({required int width, required int height}) {
+  return Uint8List.fromList([
+    0xFF, 0xD8, // SOI
+    0xFF, 0xE0, 0x00, 0x10, // APP0 length 16
+    0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00,
+    0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    0xFF, 0xC0, 0x00, 0x0B, // SOF0 length 11
+    0x08, // 8-bit precision
+    (height >> 8) & 0xFF, height & 0xFF,
+    (width >> 8) & 0xFF, width & 0xFF,
+    0x01, 0x01, 0x11, 0x00,
+    0xFF, 0xD9, // EOI
+  ]);
+}
+
+void main() {
+  group('DesktopKeyParser', () {
+    test('parses modifiers and single character keys case-insensitively', () {
+      final chord = DesktopKeyParser.parse('Ctrl+Shift+S');
+      expect(chord.modifiers, [
+        DesktopKeyModifier.ctrl,
+        DesktopKeyModifier.shift,
+      ]);
+      expect(chord.key, 's');
+
+      final macChord = DesktopKeyParser.parse('cmd + option + c');
+      expect(macChord.modifiers, [
+        DesktopKeyModifier.meta,
+        DesktopKeyModifier.alt,
+      ]);
+      expect(macChord.key, 'c');
+
+      final superChord = DesktopKeyParser.parse('Super+Meta+Control+L');
+      expect(superChord.modifiers, [
+        DesktopKeyModifier.meta,
+        DesktopKeyModifier.ctrl,
+      ]);
+      expect(superChord.key, 'l');
+    });
+
+    test('parses all required named keys and aliases', () {
+      final cases = <String, String>{
+        'enter': 'enter',
+        'RETURN': 'enter',
+        'tab': 'tab',
+        'esc': 'esc',
+        'Escape': 'esc',
+        'backspace': 'backspace',
+        'delete': 'delete',
+        'del': 'delete',
+        'up': 'up',
+        'ArrowUp': 'up',
+        'down': 'down',
+        'ArrowDown': 'down',
+        'left': 'left',
+        'ArrowLeft': 'left',
+        'right': 'right',
+        'ArrowRight': 'right',
+        'home': 'home',
+        'end': 'end',
+        'pageup': 'pageup',
+        'pgup': 'pageup',
+        'pagedown': 'pagedown',
+        'pgdn': 'pagedown',
+        'space': 'space',
+        ' ': 'space',
+      };
+      for (final entry in cases.entries) {
+        final parsed = DesktopKeyParser.parse(entry.key);
+        expect(parsed.modifiers, isEmpty, reason: entry.key);
+        expect(parsed.key, entry.value, reason: entry.key);
+      }
+
+      for (var i = 1; i <= 12; i++) {
+        final f = DesktopKeyParser.parse('F$i');
+        expect(f.key, 'f$i');
+      }
+    });
+
+    test('handles plus key and rejects invalid chords', () {
+      expect(DesktopKeyParser.parse('+').key, '+');
+      final ctrlPlus = DesktopKeyParser.parse('ctrl++');
+      expect(ctrlPlus.modifiers, [DesktopKeyModifier.ctrl]);
+      expect(ctrlPlus.key, '+');
+
+      expect(() => DesktopKeyParser.parse(''), throwsFormatException);
+      expect(() => DesktopKeyParser.parse('ctrl'), throwsFormatException);
+      expect(() => DesktopKeyParser.parse('ctrl+'), throwsFormatException);
+      expect(
+        () => DesktopKeyParser.parse('unknownmod+a'),
+        throwsFormatException,
+      );
+      expect(() => DesktopKeyParser.parse('notakey'), throwsFormatException);
+    });
+  });
+
+  group('CoordinateMapper & JPEG header utils', () {
+    test('stores scale per display and maps coordinates back to native space', () {
+      final mapper = CoordinateMapper();
+      // Fallback before any capture is 1:1.
+      expect(mapper.mapPoint(100, 200), (x: 100.0, y: 200.0));
+
+      // Display 0: 3200x1800 native at (0,0) captured as 1600x900 (scale = 2.0).
+      mapper.recordCapture(const DisplayCaptureTransform(
+        display: 0,
+        capturedWidth: 1600,
+        capturedHeight: 900,
+        nativeWidth: 3200,
+        nativeHeight: 1800,
+        originX: 0,
+        originY: 0,
+      ));
+      expect(mapper.transformFor(0)?.scale, 2.0);
+      expect(mapper.mapPoint(400, 225), (x: 800.0, y: 450.0));
+
+      // Display 1: 1920x1080 at offset (3200, 100) captured as 960x540.
+      mapper.recordCapture(const DisplayCaptureTransform(
+        display: 1,
+        capturedWidth: 960,
+        capturedHeight: 540,
+        nativeWidth: 1920,
+        nativeHeight: 1080,
+        originX: 3200,
+        originY: 100,
+      ));
+      expect(mapper.latestDisplay, 1);
+      expect(mapper.mapPoint(100, 50), (x: 3400.0, y: 200.0));
+      // Display 0 transform remains preserved.
+      expect(
+        mapper.mapPoint(400, 225, display: 0),
+        (x: 800.0, y: 450.0),
+      );
+    });
+
+    test('readJpegDimensions parses SOF0 header', () {
+      final bytes = _buildMinimalJpeg(width: 1280, height: 720);
+      expect(readJpegDimensions(bytes), (width: 1280, height: 720));
+      expect(readJpegDimensions(Uint8List.fromList([1, 2, 3])), isNull);
+    });
+  });
+
+  group('Capability detection', () {
+    test('detects Linux X11, Wayland, and headless sessions cleanly', () async {
+      expect(
+        detectLinuxSession({'XDG_SESSION_TYPE': 'wayland'}),
+        LinuxSessionType.wayland,
+      );
+      expect(
+        detectLinuxSession({'XDG_SESSION_TYPE': 'x11'}),
+        LinuxSessionType.x11,
+      );
+      expect(
+        detectLinuxSession({'WAYLAND_DISPLAY': 'wayland-0'}),
+        LinuxSessionType.wayland,
+      );
+      expect(
+        detectLinuxSession({'DISPLAY': ':0'}),
+        LinuxSessionType.x11,
+      );
+      expect(detectLinuxSession({}), LinuxSessionType.unknown);
+
+      // Headless session reports missing with hint.
+      final headless = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {},
+      );
+      final headlessScreen =
+          await headless.capabilityStatus(DeviceCapability.screen);
+      expect(headlessScreen.state, CapabilityState.missing);
+      expect(headlessScreen.hint, contains('No graphical session'));
+      expect(
+        (await headless.capabilityStatus(DeviceCapability.shell)).state,
+        CapabilityState.unsupported,
+      );
+
+      // Wayland missing grim/ydotool/wtype reports missing with install hints.
+      final waylandMissing = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {
+          'XDG_SESSION_TYPE': 'wayland',
+          'WAYLAND_DISPLAY': 'wayland-0',
+        },
+        executableLookup: (_) async => null,
+      );
+      final wScreen =
+          await waylandMissing.capabilityStatus(DeviceCapability.screen);
+      final wInput =
+          await waylandMissing.capabilityStatus(DeviceCapability.input);
+      expect(wScreen.state, CapabilityState.missing);
+      expect(wScreen.hint, contains('grim'));
+      expect(wInput.state, CapabilityState.missing);
+      expect(wInput.hint, contains('ydotool'));
+
+      // Wayland with grim + ydotool reports granted.
+      final waylandGranted = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-1'},
+        executableLookup: (exe) async =>
+            (exe == 'grim' || exe == 'ydotool') ? '/usr/bin/$exe' : null,
+      );
+      expect(
+        (await waylandGranted.capabilityStatus(DeviceCapability.screen)).state,
+        CapabilityState.granted,
+      );
+      expect(
+        (await waylandGranted.capabilityStatus(DeviceCapability.input)).state,
+        CapabilityState.granted,
+      );
+    });
+
+    test('Linux X11 uses native channel and falls back to xdotool when XTest absent', () async {
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, _) async {
+          if (method == 'checkCapabilities') {
+            return <Object?, Object?>{
+              'sessionType': 'x11',
+              'hasDisplay': true,
+              'hasX11': true,
+              'hasXTest': false,
+            };
+          }
+          return null;
+        };
+
+      final withoutXdotool = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'DISPLAY': ':0'},
+        channelClient: channel,
+        executableLookup: (_) async => null,
+      );
+      expect(
+        (await withoutXdotool.capabilityStatus(DeviceCapability.screen)).state,
+        CapabilityState.granted,
+      );
+      final missingInput =
+          await withoutXdotool.capabilityStatus(DeviceCapability.input);
+      expect(missingInput.state, CapabilityState.missing);
+      expect(missingInput.hint, contains('xdotool'));
+
+      final withXdotool = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'DISPLAY': ':0'},
+        channelClient: channel,
+        executableLookup: (exe) async =>
+            exe == 'xdotool' ? '/usr/bin/xdotool' : null,
+      );
+      expect(
+        (await withXdotool.capabilityStatus(DeviceCapability.input)).state,
+        CapabilityState.granted,
+      );
+    });
+
+    test('macOS reports Screen Recording and Accessibility permissions and requests them', () async {
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, _) async {
+          if (method == 'checkCapabilities') {
+            return <Object?, Object?>{'screen': false, 'input': true};
+          }
+          return null;
+        };
+      final mac = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.macos,
+        channelClient: channel,
+      );
+      final screen = await mac.capabilityStatus(DeviceCapability.screen);
+      final input = await mac.capabilityStatus(DeviceCapability.input);
+      expect(screen.state, CapabilityState.missing);
+      expect(screen.hint, contains('Screen Recording'));
+      expect(input.state, CapabilityState.granted);
+
+      await mac.requestCapability(DeviceCapability.screen);
+      expect(channel.calls.last.method, 'requestCapability');
+      expect(channel.calls.last.args, {'capability': 'screen'});
+    });
+
+    test('Windows reports granted capabilities from native channel', () async {
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, _) async =>
+            <Object?, Object?>{'screen': true, 'input': true};
+      final win = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.windows,
+        channelClient: channel,
+      );
+      expect(
+        (await win.capabilityStatus(DeviceCapability.screen)).state,
+        CapabilityState.granted,
+      );
+      expect(
+        (await win.capabilityStatus(DeviceCapability.input)).state,
+        CapabilityState.granted,
+      );
+    });
+  });
+
+  group('Tool execution & coordinate mapping', () {
+    test('ui_tree and ui_action return not_supported; unsupported platform has empty tools', () async {
+      final android = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.unsupported,
+      );
+      expect(android.supportedTools, isEmpty);
+      expect(
+        (await android.capabilityStatus(DeviceCapability.screen)).state,
+        CapabilityState.unsupported,
+      );
+
+      final desktop = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+      );
+      expect(desktop.supportedTools, {
+        'screen_capture',
+        'input_click',
+        'input_type',
+        'input_key',
+        'input_scroll',
+        'input_drag',
+      });
+
+      final uiTreeRes = await desktop.execute(
+        const DeviceToolCall(
+          requestId: 'r1',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'ui_tree',
+        ),
+        _testContext(),
+      );
+      expect(uiTreeRes.ok, isFalse);
+      expect(uiTreeRes.error?.code, DeviceErrorCode.notSupported);
+
+      final uiActRes = await desktop.execute(
+        const DeviceToolCall(
+          requestId: 'r2',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'ui_action',
+          args: {'nodeId': '1', 'action': 'click'},
+        ),
+        _testContext(),
+      );
+      expect(uiActRes.ok, isFalse);
+      expect(uiActRes.error?.code, DeviceErrorCode.notSupported);
+    });
+
+    test('screen_capture stores scale and maps click/scroll/drag back to native coordinates', () async {
+      final fakeJpeg = _buildMinimalJpeg(width: 1600, height: 900);
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, args) async {
+          if (method == 'captureScreen') {
+            return <Object?, Object?>{
+              'bytes': fakeJpeg,
+              'width': 1600,
+              'height': 900,
+              'nativeWidth': 3200.0,
+              'nativeHeight': 1800.0,
+              'originX': 1920.0,
+              'originY': 0.0,
+              'display': 1,
+            };
+          }
+          return null;
+        };
+
+      final executor = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.windows,
+        channelClient: channel,
+      );
+
+      final capRes = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r1',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+          args: {'display': 1},
+        ),
+        _testContext(),
+      );
+      expect(capRes.ok, isTrue);
+      expect(capRes.content.single.isImage, isTrue);
+      expect(capRes.content.single.mimeType, 'image/jpeg');
+      expect(capRes.content.single.data, base64Encode(fakeJpeg));
+      expect(capRes.meta, {
+        'width': 1600,
+        'height': 900,
+        'scale': 2.0,
+        'display': 1,
+      });
+
+      final clickRes = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r2',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_click',
+          args: {'x': 100, 'y': 200, 'button': 'right', 'count': 2},
+        ),
+        _testContext(),
+      );
+      expect(clickRes.ok, isTrue);
+      expect(channel.calls.last.method, 'inputClick');
+      expect(channel.calls.last.args, {
+        'x': 2120.0, // 1920 + 100 * 2.0
+        'y': 400.0, // 0 + 200 * 2.0
+        'button': 'right',
+        'count': 2,
+      });
+
+      final dragRes = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r3',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 10, 'y1': 20, 'x2': 50, 'y2': 60, 'durationMs': 400},
+        ),
+        _testContext(),
+      );
+      expect(dragRes.ok, isTrue);
+      expect(channel.calls.last.method, 'inputDrag');
+      expect(channel.calls.last.args, {
+        'x1': 1940.0,
+        'y1': 40.0,
+        'x2': 2020.0,
+        'y2': 120.0,
+        'durationMs': 400,
+      });
+
+      final scrollRes = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r4',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_scroll',
+          args: {'x': 50, 'y': 50, 'dx': 0, 'dy': 120},
+        ),
+        _testContext(),
+      );
+      expect(scrollRes.ok, isTrue);
+      expect(channel.calls.last.method, 'inputScroll');
+      expect(channel.calls.last.args, {
+        'x': 2020.0,
+        'y': 100.0,
+        'dx': 0.0,
+        'dy': 120.0,
+      });
+    });
+
+    test('Wayland backend invokes grim, wtype, and ydotool correctly', () async {
+      final invocations = <({String exe, List<String> args, List<int>? stdin})>[];
+      final fakeJpeg = _buildMinimalJpeg(width: 1280, height: 720);
+
+      final executor = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {
+          'XDG_SESSION_TYPE': 'wayland',
+          'WAYLAND_DISPLAY': 'wayland-0',
+        },
+        executableLookup: (exe) async {
+          if (exe == 'grim' || exe == 'ydotool' || exe == 'wtype') {
+            return '/usr/bin/$exe';
+          }
+          return null;
+        },
+        processRunner: (exe, args, {stdinBytes, timeout}) async {
+          invocations.add((exe: exe, args: args, stdin: stdinBytes));
+          if (exe.endsWith('grim')) {
+            return ProcessRunResult(
+              exitCode: 0,
+              stdoutBytes: fakeJpeg,
+              stderr: '',
+            );
+          }
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final capRes = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r1',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+        ),
+        _testContext(),
+      );
+      expect(capRes.ok, isTrue);
+      expect(capRes.meta?['width'], 1280);
+      expect(capRes.meta?['height'], 720);
+      expect(
+        invocations.any((c) => c.exe == '/usr/bin/grim'),
+        isTrue,
+      );
+
+      final keyRes = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r2',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_key',
+          args: {'keys': 'ctrl+s'},
+        ),
+        _testContext(),
+      );
+      expect(keyRes.ok, isTrue);
+      expect(invocations.last.exe, '/usr/bin/wtype');
+      expect(invocations.last.args, ['-M', 'ctrl', '-k', 's', '-m', 'ctrl']);
+
+      final clickRes = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r3',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_click',
+          args: {'x': 120, 'y': 240},
+        ),
+        _testContext(),
+      );
+      expect(clickRes.ok, isTrue);
+      expect(invocations.any((c) => c.exe == '/usr/bin/ydotool'), isTrue);
+    });
+
+    test('maps invalid args, permission denied, and cancelled calls properly', () async {
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, _) async {
+          throw PlatformException(
+            code: 'permission_denied',
+            message: 'Screen Recording not granted',
+          );
+        };
+      final executor = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.macos,
+        channelClient: channel,
+      );
+
+      final denied = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r1',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+        ),
+        _testContext(),
+      );
+      expect(denied.ok, isFalse);
+      expect(denied.error?.code, DeviceErrorCode.capabilityDisabled);
+
+      final badKey = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r2',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_key',
+          args: {'keys': 'ctrl+'},
+        ),
+        _testContext(),
+      );
+      expect(badKey.ok, isFalse);
+      expect(badKey.error?.code, DeviceErrorCode.invalidArgs);
+
+      final cancelToken = CancellationToken()..cancel();
+      final cancelled = await executor.execute(
+        const DeviceToolCall(
+          requestId: 'r3',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_type',
+          args: {'text': 'hello'},
+        ),
+        _testContext(cancel: cancelToken),
+      );
+      expect(cancelled.ok, isFalse);
+      expect(cancelled.error?.code, DeviceErrorCode.cancelled);
+    });
+  });
+}
