@@ -19,6 +19,7 @@ class EnsembleSidebar extends StatefulWidget {
     required this.sidebarWidth,
     required this.isMobileDrawer,
     required this.onResizeWidth,
+    this.onResizeEnd,
     required this.onSelectConversation,
     required this.onNewChat,
     required this.onOpenWorkspace,
@@ -43,6 +44,7 @@ class EnsembleSidebar extends StatefulWidget {
   final double sidebarWidth;
   final bool isMobileDrawer;
   final ValueChanged<double> onResizeWidth;
+  final VoidCallback? onResizeEnd;
   final ValueChanged<String> onSelectConversation;
   final VoidCallback onNewChat;
   final VoidCallback onOpenWorkspace;
@@ -604,9 +606,14 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                         setState(() => _draggingWidth = true),
                     onHorizontalDragUpdate: (d) =>
                         widget.onResizeWidth(widget.sidebarWidth + d.delta.dx),
-                    onHorizontalDragEnd: (_) =>
-                        setState(() => _draggingWidth = false),
-                    onDoubleTap: () => widget.onResizeWidth(260.0),
+                    onHorizontalDragEnd: (_) {
+                      setState(() => _draggingWidth = false);
+                      widget.onResizeEnd?.call();
+                    },
+                    onDoubleTap: () {
+                      widget.onResizeWidth(260.0);
+                      widget.onResizeEnd?.call();
+                    },
                     child: Center(
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 140),

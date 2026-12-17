@@ -15,6 +15,7 @@ class ComposerBox extends StatefulWidget {
   const ComposerBox({
     super.key,
     required this.input,
+    this.inputRevision = 0,
     required this.isStreaming,
     required this.fileUploadsEnabled,
     required this.voiceInputEnabled,
@@ -42,6 +43,7 @@ class ComposerBox extends StatefulWidget {
   });
 
   final String input;
+  final int inputRevision;
   final bool isStreaming;
   final bool fileUploadsEnabled;
   final bool voiceInputEnabled;
@@ -82,6 +84,7 @@ enum _AttachChoice { photoGallery, takePhoto, pickFile }
 class _ComposerBoxState extends State<ComposerBox> {
   late final TextEditingController _textCtrl;
   final FocusNode _focusNode = FocusNode();
+  final FocusNode _keyboardListenerFocusNode = FocusNode(skipTraversal: true);
   final ImagePicker _imagePicker = ImagePicker();
   bool _dragOver = false;
   bool _ctrlHeld = false;
@@ -95,7 +98,8 @@ class _ComposerBoxState extends State<ComposerBox> {
   @override
   void didUpdateWidget(covariant ComposerBox oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.input != _textCtrl.text) {
+    if (widget.inputRevision != oldWidget.inputRevision &&
+        widget.input != _textCtrl.text) {
       _textCtrl.value = TextEditingValue(
         text: widget.input,
         selection: TextSelection.collapsed(offset: widget.input.length),
@@ -107,6 +111,7 @@ class _ComposerBoxState extends State<ComposerBox> {
   void dispose() {
     _textCtrl.dispose();
     _focusNode.dispose();
+    _keyboardListenerFocusNode.dispose();
     super.dispose();
   }
 
@@ -161,11 +166,14 @@ class _ComposerBoxState extends State<ComposerBox> {
     );
     final hasUploading =
         widget.pendingAttachments.any((p) => p.status == 'uploading');
-    final hasContent = _textCtrl.text.trim().isNotEmpty || hasAnyPendingReady;
-    final canSend = !hasUploading && hasContent;
 
     final modes = widget.runtimeState?.modes?.availableModes;
     final usesAgentPermModes = isAgentPermissionModeList(modes);
+
+    bool computeCanSend(String text) {
+      final hasContent = text.trim().isNotEmpty || hasAnyPendingReady;
+      return !hasUploading && hasContent;
+    }
 
     final box = Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
@@ -210,13 +218,13 @@ class _ComposerBoxState extends State<ComposerBox> {
           CallbackShortcuts(
             bindings: {
               const SingleActivator(LogicalKeyboardKey.enter): () {
-                if (!Platform.isAndroid && canSend) {
+                if (!Platform.isAndroid && computeCanSend(_textCtrl.text)) {
                   widget.onSend(_textCtrl.text, deliveryMode: 'steer');
                 }
               },
               const SingleActivator(LogicalKeyboardKey.enter, control: true):
                   () {
-                if (canSend) {
+                if (computeCanSend(_textCtrl.text)) {
                   widget.onSend(
                     _textCtrl.text,
                     deliveryMode: widget.isStreaming ? 'queue' : 'steer',
@@ -225,7 +233,7 @@ class _ComposerBoxState extends State<ComposerBox> {
               },
             },
             child: KeyboardListener(
-              focusNode: FocusNode(skipTraversal: true),
+              focusNode: _keyboardListenerFocusNode,
               onKeyEvent: (evt) {
                 final held = HardwareKeyboard.instance.isControlPressed;
                 if (held != _ctrlHeld) {
@@ -342,123 +350,137 @@ class _ComposerBoxState extends State<ComposerBox> {
                 ),
               ],
               const Spacer(),
-              if (widget.contextUsage != null)
-                _ContextRingButton(
-                  usage: widget.contextUsage!,
-                  draftText: _textCtrl.text,
-                  autoCompactEnabled: widget.autoCompactEnabled,
-                  isStreaming: widget.isStreaming,
-                  hasConversation: widget.hasConversation,
-                  onCompact: widget.onCompactContext,
-                ),
-              if (widget.voiceInputEnabled && !widget.isStreaming) ...[
-                const SizedBox(width: 4),
-                _MicButton(
-                  isRecording: widget.isRecordingVoice,
-                  isTranscribing: widget.transcribingVoice,
-                  onTap: widget.onToggleVoiceInput,
-                ),
-              ],
-              if (widget.liveVoiceEnabled &&
-                  !widget.isStreaming &&
-                  (!hasContent || widget.isLiveCallActive)) ...[
-                const SizedBox(width: 6),
-                SpringTapScale(
-                  onTap: widget.onToggleLiveCall,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: widget.isLiveCallActive
-                          ? const Color(0xFFE11D48)
-                          : t.text,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      widget.isLiveCallActive
-                          ? LucideIcons.phoneOff
-                          : LucideIcons.phone,
-                      size: 16,
-                      color: widget.isLiveCallActive ? Colors.white : t.bg,
-                    ),
-                  ),
-                ),
-              ],
-              if (widget.isStreaming && hasContent) ...[
-                const SizedBox(width: 6),
-                SpringTapScale(
-                  onTap: () => widget.onSend(
-                    _textCtrl.text,
-                    deliveryMode: _ctrlHeld ? 'queue' : 'steer',
-                  ),
-                  child: Container(
-                    height: 32,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: _ctrlHeld ? const Color(0xFF059669) : t.bg,
-                      borderRadius: BorderRadius.circular(999),
-                      border: _ctrlHeld ? null : Border.all(color: t.border),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _ctrlHeld
-                              ? LucideIcons.listPlus
-                              : LucideIcons.cornerDownRight,
-                          size: 14,
-                          color: _ctrlHeld ? Colors.white : t.text,
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _textCtrl,
+                builder: (context, textVal, _) {
+                  final text = textVal.text;
+                  final hasContent = text.trim().isNotEmpty || hasAnyPendingReady;
+                  final canSend = !hasUploading && hasContent;
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      if (widget.contextUsage != null)
+                        _ContextRingButton(
+                          usage: widget.contextUsage!,
+                          draftText: text,
+                          autoCompactEnabled: widget.autoCompactEnabled,
+                          isStreaming: widget.isStreaming,
+                          hasConversation: widget.hasConversation,
+                          onCompact: widget.onCompactContext,
                         ),
-                        const SizedBox(width: 5),
-                        Text(
-                          _ctrlHeld ? 'Queue' : 'Steer',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: _ctrlHeld ? Colors.white : t.text,
+                      if (widget.voiceInputEnabled && !widget.isStreaming) ...[
+                        const SizedBox(width: 4),
+                        _MicButton(
+                          isRecording: widget.isRecordingVoice,
+                          isTranscribing: widget.transcribingVoice,
+                          onTap: widget.onToggleVoiceInput,
+                        ),
+                      ],
+                      if (widget.liveVoiceEnabled &&
+                          !widget.isStreaming &&
+                          (!hasContent || widget.isLiveCallActive)) ...[
+                        const SizedBox(width: 6),
+                        SpringTapScale(
+                          onTap: widget.onToggleLiveCall,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 200),
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: widget.isLiveCallActive
+                                  ? const Color(0xFFE11D48)
+                                  : t.text,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              widget.isLiveCallActive
+                                  ? LucideIcons.phoneOff
+                                  : LucideIcons.phone,
+                              size: 16,
+                              color: widget.isLiveCallActive ? Colors.white : t.bg,
+                            ),
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                ),
-              ],
-              if (widget.isStreaming) ...[
-                const SizedBox(width: 6),
-                SpringTapScale(
-                  onTap: widget.onCancelTurn,
-                  child: Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: t.text,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(LucideIcons.square, size: 14, color: t.bg),
-                  ),
-                ),
-              ] else if (!widget.liveVoiceEnabled || hasContent) ...[
-                const SizedBox(width: 6),
-                SpringTapScale(
-                  onTap: canSend
-                      ? () => widget.onSend(_textCtrl.text, deliveryMode: 'steer')
-                      : null,
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 140),
-                    opacity: canSend ? 1.0 : 0.3,
-                    child: Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: t.text,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(LucideIcons.arrowUp, size: 18, color: t.bg),
-                    ),
-                  ),
-                ),
-              ],
+                      if (widget.isStreaming && hasContent) ...[
+                        const SizedBox(width: 6),
+                        SpringTapScale(
+                          onTap: () => widget.onSend(
+                            text,
+                            deliveryMode: _ctrlHeld ? 'queue' : 'steer',
+                          ),
+                          child: Container(
+                            height: 32,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            decoration: BoxDecoration(
+                              color: _ctrlHeld ? const Color(0xFF059669) : t.bg,
+                              borderRadius: BorderRadius.circular(999),
+                              border: _ctrlHeld ? null : Border.all(color: t.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _ctrlHeld
+                                      ? LucideIcons.listPlus
+                                      : LucideIcons.cornerDownRight,
+                                  size: 14,
+                                  color: _ctrlHeld ? Colors.white : t.text,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  _ctrlHeld ? 'Queue' : 'Steer',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: _ctrlHeld ? Colors.white : t.text,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (widget.isStreaming) ...[
+                        const SizedBox(width: 6),
+                        SpringTapScale(
+                          onTap: widget.onCancelTurn,
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: t.text,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(LucideIcons.square, size: 14, color: t.bg),
+                          ),
+                        ),
+                      ] else if (!widget.liveVoiceEnabled || hasContent) ...[
+                        const SizedBox(width: 6),
+                        SpringTapScale(
+                          onTap: canSend
+                              ? () => widget.onSend(text, deliveryMode: 'steer')
+                              : null,
+                          child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 140),
+                            opacity: canSend ? 1.0 : 0.3,
+                            child: Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: t.text,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(LucideIcons.arrowUp, size: 18, color: t.bg),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  );
+                },
+              ),
             ],
           ),
         ],

@@ -10,6 +10,7 @@ import 'package:ensemble_client/models/ensemble_types.dart';
 import 'package:ensemble_client/services/ensemble_api_client.dart';
 import 'package:ensemble_client/services/storage_service.dart';
 import 'package:ensemble_client/state/app_controller.dart';
+import 'package:ensemble_client/state/streaming_update_batcher.dart';
 import 'package:ensemble_client/theme/ensemble_theme.dart';
 import 'package:ensemble_client/widgets/markdown_renderer.dart';
 import 'package:ensemble_client/widgets/message_item.dart';
@@ -476,5 +477,149 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     expect(identical(lightA, lightB), isTrue);
     expect(darkA, equals(darkB));
     expect(lightA, equals(lightB));
+  });
+
+  test('StreamingUpdateBatcher coalesces deltas per frame and updates only target message', () {
+    void Function()? pendingFrame;
+    final batcher = StreamingUpdateBatcher(
+      scheduleFrame: (cb) {
+        pendingFrame = cb;
+      },
+    );
+
+    const untouched = ChatMessage(
+      id: 'm_prev',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'user',
+      content: 'Hello',
+      createdAt: 1000,
+    );
+    const streaming = ChatMessage(
+      id: 'm_cur',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: '',
+      isStreaming: true,
+      createdAt: 1001,
+    );
+
+    var messages = <ChatMessage>[untouched, streaming];
+    var flushes = 0;
+    void onFlush() {
+      flushes++;
+      final next = batcher.applyTo(messages);
+      if (next != null) messages = next;
+    }
+
+    batcher.enqueueTextDelta(
+      messageId: 'm_cur',
+      deltaType: 'thought',
+      delta: 'Plan ',
+      onFlush: onFlush,
+    );
+    batcher.enqueueTextDelta(
+      messageId: 'm_cur',
+      deltaType: 'thought',
+      delta: 'step.',
+      onFlush: onFlush,
+    );
+    batcher.enqueueToolCallUpdate(
+      messageId: 'm_cur',
+      toolCall: const ToolCallItem(
+        toolCallId: 'tc1',
+        title: 'Reading',
+        status: 'in_progress',
+      ),
+      onFlush: onFlush,
+    );
+    batcher.enqueueToolCallUpdate(
+      messageId: 'm_cur',
+      toolCall: const ToolCallItem(
+        toolCallId: 'tc1',
+        title: 'Read done',
+        status: 'completed',
+      ),
+      onFlush: onFlush,
+    );
+    batcher.enqueueTextDelta(
+      messageId: 'm_cur',
+      deltaType: 'text',
+      delta: 'Hi ',
+      onFlush: onFlush,
+    );
+    batcher.enqueueTextDelta(
+      messageId: 'm_cur',
+      deltaType: 'text',
+      delta: 'there!',
+      onFlush: onFlush,
+    );
+    batcher.enqueueTraceEntry(
+      messageId: 'm_cur',
+      entry: const AcpTraceEntry(
+        timestamp: 1,
+        direction: 'in',
+        method: 'delta',
+        summary: 'ok',
+      ),
+      onFlush: onFlush,
+    );
+
+    expect(pendingFrame, isNotNull);
+    expect(flushes, 0);
+
+    pendingFrame!.call();
+    expect(flushes, 1);
+    expect(identical(messages[0], untouched), isTrue);
+    expect(messages[1].thought, 'Plan step.');
+    expect(messages[1].content, 'Hi there!');
+    expect(messages[1].toolCalls.length, 1);
+    expect(messages[1].toolCalls.first.status, 'completed');
+    expect(messages[1].trace.length, 1);
+    expect(messages[1].blocks.map((b) => b.type).toList(), [
+      'thought',
+      'tool_call',
+      'text',
+    ]);
+  });
+
+  test('AppController scopes typing and sidebar resize without global notify', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final ctrl = AppController(storage: storage);
+    addTearDown(ctrl.dispose);
+
+    var msgNotifies = 0;
+    var convNotifies = 0;
+    var composerNotifies = 0;
+    var runtimeNotifies = 0;
+    var widthNotifies = 0;
+
+    ctrl.messagesListenable.addListener(() => msgNotifies++);
+    ctrl.conversationsListenable.addListener(() => convNotifies++);
+    ctrl.composerListenable.addListener(() => composerNotifies++);
+    ctrl.runtimeListenable.addListener(() => runtimeNotifies++);
+    ctrl.sidebarWidthNotifier.addListener(() => widthNotifies++);
+
+    ctrl.setComposerInput('a');
+    ctrl.setComposerInput('ab');
+    ctrl.setComposerInput('abc');
+    expect(ctrl.composerInput, 'abc');
+    expect(msgNotifies, 0);
+    expect(convNotifies, 0);
+    expect(composerNotifies, 0);
+    expect(runtimeNotifies, 0);
+
+    ctrl.setSidebarWidth(310);
+    expect(ctrl.sidebarWidth, 310);
+    expect(widthNotifies, 1);
+    expect(msgNotifies, 0);
+    expect(convNotifies, 0);
+    expect(storage.getSidebarWidth(), 260.0);
+
+    ctrl.persistSidebarWidth();
+    expect(storage.getSidebarWidth(), 310.0);
   });
 }

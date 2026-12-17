@@ -67,8 +67,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       duration: const Duration(milliseconds: 280),
       value: 0.0,
     );
-    widget.controller.addListener(_onControllerChanged);
+    ctrl.assistantListenable.addListener(_onAssistantChanged);
+    ctrl.conversationsListenable.addListener(_onConversationsChanged);
+    ctrl.artifactsListenable.addListener(_onArtifactsChanged);
+    ctrl.messagesListenable.addListener(_onMessagesChanged);
   }
+
+  AppController get ctrl => widget.controller;
 
   @override
   void didChangeDependencies() {
@@ -116,16 +121,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     );
   }
 
-  void _onControllerChanged() {
-    final ctrl = widget.controller;
+  void _onAssistantChanged() {
     if (ctrl.assistantLaunchNonce != _lastLaunchNonce) {
       _lastLaunchNonce = ctrl.assistantLaunchNonce;
       _setWorkspaceOpen(false);
       _assistantRevealCtrl.forward(from: 0.0);
     }
+  }
+
+  void _onConversationsChanged() {
     if (ctrl.activeConversationId.isEmpty && _workspaceOpen) {
       _setWorkspaceOpen(false);
     }
+  }
+
+  void _onArtifactsChanged() {
     final activeArt = ctrl.activeArtifact;
     if (activeArt != null) {
       _lastArtifact = activeArt;
@@ -151,6 +161,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         }
       });
     }
+  }
+
+  void _onMessagesChanged() {
     if (_shouldAutoScroll && _scrollCtrl.hasClients) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_scrollCtrl.hasClients && _shouldAutoScroll) {
@@ -212,7 +225,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    widget.controller.removeListener(_onControllerChanged);
+    ctrl.assistantListenable.removeListener(_onAssistantChanged);
+    ctrl.conversationsListenable.removeListener(_onConversationsChanged);
+    ctrl.artifactsListenable.removeListener(_onArtifactsChanged);
+    ctrl.messagesListenable.removeListener(_onMessagesChanged);
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
     _assistantRevealCtrl.dispose();
@@ -312,55 +328,55 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final t = context.tokens;
-    final screenWidth = MediaQuery.of(context).size.width;
+    final screenWidth = MediaQuery.sizeOf(context).width;
     final isDesktop = screenWidth >= 768;
-    final isEmpty = ctrl.messages.isEmpty;
-    final activeConv = ctrl.activeConversation;
-    final containerStatus =
-        ctrl.runtimeState?.containerStatus ?? activeConv?.containerStatus ?? 'none';
-    final containerActive = containerStatus == 'ready' ||
-        containerStatus == 'provisioning' ||
-        containerStatus == 'starting' ||
-        containerStatus == 'initializing';
-    final activeArtifact = ctrl.activeArtifact;
-    final modelIcons = {for (final m in ctrl.models) m.id: m.iconKey};
-    final maxAllowedPerm =
-        ctrl.selectedModel?.maxPermissionPolicy ?? PermissionPolicy.autoAll;
-    final workspaceExplorerEnabled =
-        ctrl.authStatus?.workspaceExplorerEnabled ?? true;
 
-    final drawerW = min(ctrl.sidebarWidth, screenWidth * 0.84);
-
-    final sidebarWidget = EnsembleSidebar(
-      user: ctrl.user!,
-      models: ctrl.models,
-      conversations: ctrl.conversations,
-      activeConversationId: ctrl.activeConversationId,
-      darkMode: ctrl.darkMode,
-      draftsByConversation: ctrl.draftsByConversation,
-      newChatDraft: ctrl.newChatDraft,
-      workspaceExplorerEnabled: workspaceExplorerEnabled,
-      sidebarWidth: isDesktop ? ctrl.sidebarWidth : drawerW,
-      isMobileDrawer: !isDesktop,
-      onResizeWidth: ctrl.setSidebarWidth,
-      onSelectConversation: (id) {
-        _setWorkspaceOpen(false);
-        ctrl.openConversation(id);
+    final sidebarWidget = ListenableBuilder(
+      listenable: Listenable.merge([
+        ctrl.conversationsListenable,
+        ctrl.sidebarWidthNotifier,
+        ctrl.darkModeNotifier,
+        ctrl.authListenable,
+      ]),
+      builder: (context, _) {
+        final user = ctrl.user;
+        if (user == null) return const SizedBox.shrink();
+        final drawerW = min(ctrl.sidebarWidth, screenWidth * 0.84);
+        final workspaceExplorerEnabled =
+            ctrl.authStatus?.workspaceExplorerEnabled ?? true;
+        return EnsembleSidebar(
+          user: user,
+          models: ctrl.models,
+          conversations: ctrl.conversations,
+          activeConversationId: ctrl.activeConversationId,
+          darkMode: ctrl.darkMode,
+          draftsByConversation: ctrl.draftsByConversation,
+          newChatDraft: ctrl.newChatDraft,
+          workspaceExplorerEnabled: workspaceExplorerEnabled,
+          sidebarWidth: isDesktop ? ctrl.sidebarWidth : drawerW,
+          isMobileDrawer: !isDesktop,
+          onResizeWidth: ctrl.setSidebarWidth,
+          onResizeEnd: ctrl.persistSidebarWidth,
+          onSelectConversation: (id) {
+            _setWorkspaceOpen(false);
+            ctrl.openConversation(id);
+          },
+          onNewChat: () {
+            _setWorkspaceOpen(false);
+            ctrl.startNewChat();
+          },
+          onOpenWorkspace: () => _setWorkspaceOpen(true),
+          onDeleteConversation: _confirmDeleteConversation,
+          onTogglePin: ctrl.togglePinConversation,
+          sharingEnabled: ctrl.chatSharingEnabled,
+          onShareConversation: (conv) =>
+              showShareDialog(context, controller: ctrl, conversation: conv),
+          onToggleTheme: ctrl.toggleTheme,
+          onOpenSettings: _openSettings,
+          onLogout: ctrl.logout,
+          onClose: () => _setSidebarOpen(false),
+        );
       },
-      onNewChat: () {
-        _setWorkspaceOpen(false);
-        ctrl.startNewChat();
-      },
-      onOpenWorkspace: () => _setWorkspaceOpen(true),
-      onDeleteConversation: _confirmDeleteConversation,
-      onTogglePin: ctrl.togglePinConversation,
-      sharingEnabled: ctrl.chatSharingEnabled,
-      onShareConversation: (conv) =>
-          showShareDialog(context, controller: ctrl, conversation: conv),
-      onToggleTheme: ctrl.toggleTheme,
-      onOpenSettings: _openSettings,
-      onLogout: ctrl.logout,
-      onClose: () => _setSidebarOpen(false),
     );
 
     final composerArea = Center(
@@ -369,40 +385,59 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (ctrl.liveVoiceState != null)
-              LiveCallBanner(
-                state: ctrl.liveVoiceState!,
-                onToggleMute: ctrl.toggleLiveCallMute,
-                onInterrupt: ctrl.interruptLiveCall,
-                onEndCall: ctrl.stopLiveVoiceCall,
-              ),
-            ComposerBox(
-              input: ctrl.composerInput,
-              isStreaming: ctrl.isStreaming,
-              fileUploadsEnabled: ctrl.authStatus?.fileUploadsEnabled ?? true,
-              voiceInputEnabled: ctrl.authStatus?.voiceInputEnabled ?? true,
-              liveVoiceEnabled: ctrl.authStatus?.liveVoiceEnabled ?? true,
-              isRecordingVoice: ctrl.isRecordingVoice,
-              transcribingVoice: ctrl.transcribingVoice,
-              isLiveCallActive: ctrl.isLiveCallActive,
-              pendingAttachments: ctrl.pendingAttachments,
-              permissionPolicy: ctrl.permissionPolicy,
-              maxPermissionPolicy: maxAllowedPerm,
-              runtimeState: ctrl.runtimeState,
-              contextUsage: ctrl.contextUsage,
-              autoCompactEnabled: ctrl.authStatus?.autoCompactEnabled ?? true,
-              hasConversation: ctrl.activeConversationId.isNotEmpty,
-              onInputChanged: ctrl.setComposerInput,
-              onSend: (text, {deliveryMode = 'steer'}) =>
-                  ctrl.sendPrompt(text, deliveryMode: deliveryMode),
-              onCancelTurn: ctrl.cancelTurn,
-              onChangePermissionPolicy: ctrl.setPermissionPolicy,
-              onChangeMode: ctrl.setSessionMode,
-              onAttachBytes: ctrl.stageAttachmentBytes,
-              onRemoveAttachment: ctrl.removePendingAttachment,
-              onCompactContext: ctrl.compactActiveConversation,
-              onToggleVoiceInput: ctrl.toggleVoiceDictation,
-              onToggleLiveCall: ctrl.toggleLiveVoiceCall,
+            ValueListenableBuilder<LiveVoiceState?>(
+              valueListenable: ctrl.liveVoiceNotifier,
+              builder: (_, liveState, _) {
+                if (liveState == null) return const SizedBox.shrink();
+                return LiveCallBanner(
+                  state: liveState,
+                  onToggleMute: ctrl.toggleLiveCallMute,
+                  onInterrupt: ctrl.interruptLiveCall,
+                  onEndCall: ctrl.stopLiveVoiceCall,
+                );
+              },
+            ),
+            ListenableBuilder(
+              listenable: Listenable.merge([
+                ctrl.composerListenable,
+                ctrl.runtimeListenable,
+                ctrl.conversationsListenable,
+                ctrl.authListenable,
+              ]),
+              builder: (_, _) {
+                final maxAllowedPerm =
+                    ctrl.selectedModel?.maxPermissionPolicy ??
+                        PermissionPolicy.autoAll;
+                return ComposerBox(
+                  input: ctrl.composerInput,
+                  inputRevision: ctrl.composerTextRevision,
+                  isStreaming: ctrl.isStreaming,
+                  fileUploadsEnabled: ctrl.authStatus?.fileUploadsEnabled ?? true,
+                  voiceInputEnabled: ctrl.authStatus?.voiceInputEnabled ?? true,
+                  liveVoiceEnabled: ctrl.authStatus?.liveVoiceEnabled ?? true,
+                  isRecordingVoice: ctrl.isRecordingVoice,
+                  transcribingVoice: ctrl.transcribingVoice,
+                  isLiveCallActive: ctrl.isLiveCallActive,
+                  pendingAttachments: ctrl.pendingAttachments,
+                  permissionPolicy: ctrl.permissionPolicy,
+                  maxPermissionPolicy: maxAllowedPerm,
+                  runtimeState: ctrl.runtimeState,
+                  contextUsage: ctrl.contextUsage,
+                  autoCompactEnabled: ctrl.authStatus?.autoCompactEnabled ?? true,
+                  hasConversation: ctrl.activeConversationId.isNotEmpty,
+                  onInputChanged: ctrl.setComposerInput,
+                  onSend: (text, {deliveryMode = 'steer'}) =>
+                      ctrl.sendPrompt(text, deliveryMode: deliveryMode),
+                  onCancelTurn: ctrl.cancelTurn,
+                  onChangePermissionPolicy: ctrl.setPermissionPolicy,
+                  onChangeMode: ctrl.setSessionMode,
+                  onAttachBytes: ctrl.stageAttachmentBytes,
+                  onRemoveAttachment: ctrl.removePendingAttachment,
+                  onCompactContext: ctrl.compactActiveConversation,
+                  onToggleVoiceInput: ctrl.toggleVoiceDictation,
+                  onToggleLiveCall: ctrl.toggleLiveVoiceCall,
+                );
+              },
             ),
           ],
         ),
@@ -418,349 +453,409 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           bottom: false,
           child: Material(
             type: MaterialType.transparency,
-            child: Container(
-              height: 56,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              decoration: BoxDecoration(
-                border: isDesktop
-                    ? null
-                    : Border(bottom: BorderSide(color: t.border)),
-              ),
-              child: Row(
-                children: [
-                  if (showLeftMenuButton) ...[
-                    IconButton(
-                      tooltip: 'Open sidebar',
-                      onPressed: () => _setSidebarOpen(true),
-                      icon: Icon(
-                        LucideIcons.panelLeft,
-                        size: 20,
-                        color: t.textSecondary,
-                      ),
-                    ),
-                    if (isDesktop)
-                      IconButton(
-                        tooltip: 'New chat',
-                        onPressed: () {
-                          _setWorkspaceOpen(false);
-                          ctrl.startNewChat();
-                        },
-                        icon: Icon(
-                          LucideIcons.squarePen,
-                          size: 18,
-                          color: t.textSecondary,
-                        ),
-                      ),
-                  ],
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: ModelPickerTrigger(
-                        models: ctrl.models,
-                        selectedModelId: ctrl.selectedModelId,
-                        thinkingLevel: ctrl.thinkingLevel,
-                        splitByProvider:
-                            ctrl.authStatus?.modelPickerSplitByProvider ?? true,
-                        onSelectModel: ctrl.selectModel,
-                        onSelectThinkingLevel: ctrl.selectThinkingLevel,
-                        onManageVisibility: _openSettings,
-                      ),
-                    ),
+            child: ListenableBuilder(
+              listenable: Listenable.merge([
+                ctrl.runtimeListenable,
+                ctrl.conversationsListenable,
+                ctrl.artifactsListenable,
+                ctrl.authListenable,
+              ]),
+              builder: (context, _) {
+                final activeConv = ctrl.activeConversation;
+                final containerStatus = ctrl.runtimeState?.containerStatus ??
+                    activeConv?.containerStatus ??
+                    'none';
+                final containerActive = containerStatus == 'ready' ||
+                    containerStatus == 'provisioning' ||
+                    containerStatus == 'starting' ||
+                    containerStatus == 'initializing';
+                final activeArtifact = ctrl.activeArtifact;
+                final workspaceExplorerEnabled =
+                    ctrl.authStatus?.workspaceExplorerEnabled ?? true;
+
+                return Container(
+                  height: 56,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  decoration: BoxDecoration(
+                    border: isDesktop
+                        ? null
+                        : Border(bottom: BorderSide(color: t.border)),
                   ),
-                  if (!isDesktop)
-                    IconButton(
-                      tooltip: 'New chat',
-                      onPressed: () {
-                        _setWorkspaceOpen(false);
-                        ctrl.startNewChat();
-                      },
-                      icon: Icon(
-                        LucideIcons.squarePen,
-                        size: 18,
-                        color: t.textSecondary,
-                      ),
-                    ),
-                  if (ctrl.chatSharingEnabled && activeConv != null)
-                    IconButton(
-                      tooltip: 'Share chat',
-                      onPressed: () => showShareDialog(
-                        context,
-                        controller: ctrl,
-                        conversation: activeConv,
-                      ),
-                      icon: Icon(
-                        LucideIcons.share2,
-                        size: 17.5,
-                        color: (activeConv.shareToken?.isNotEmpty ?? false)
-                            ? EnsembleTokens.cyan
-                            : t.textSecondary,
-                      ),
-                    ),
-                  if (workspaceExplorerEnabled &&
-                      ctrl.activeConversationId.isNotEmpty)
-                    IconButton(
-                      tooltip: 'Files & Terminal',
-                      onPressed: () => _setWorkspaceOpen(!_workspaceOpen),
-                      icon: Icon(
-                        LucideIcons.folderCode,
-                        size: 18,
-                        color: _workspaceOpen
-                            ? EnsembleTokens.mint
-                            : t.textSecondary,
-                      ),
-                    ),
-                  if ((ctrl.authStatus?.artifactsEnabled ?? true) &&
-                      ctrl.artifacts.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 2),
-                      child: TextButton.icon(
-                        onPressed: () {
-                          if (activeArtifact != null) {
-                            ctrl.closeArtifact();
-                          } else {
-                            ctrl.openArtifact(ctrl.artifacts.first);
-                          }
-                        },
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          backgroundColor: activeArtifact != null
-                              ? t.surface
-                              : Colors.transparent,
-                          foregroundColor: activeArtifact != null
-                              ? t.text
-                              : t.textSecondary,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                  child: Row(
+                    children: [
+                      if (showLeftMenuButton) ...[
+                        IconButton(
+                          tooltip: 'Open sidebar',
+                          onPressed: () => _setSidebarOpen(true),
+                          icon: Icon(
+                            LucideIcons.panelLeft,
+                            size: 20,
+                            color: t.textSecondary,
                           ),
                         ),
-                        icon: const Icon(LucideIcons.sparkles, size: 15),
-                        label: Text(
-                          isDesktop
-                              ? 'Artifacts (${ctrl.artifacts.length})'
-                              : '${ctrl.artifacts.length}',
-                          style: const TextStyle(fontSize: 12.5),
+                        if (isDesktop)
+                          IconButton(
+                            tooltip: 'New chat',
+                            onPressed: () {
+                              _setWorkspaceOpen(false);
+                              ctrl.startNewChat();
+                            },
+                            icon: Icon(
+                              LucideIcons.squarePen,
+                              size: 18,
+                              color: t.textSecondary,
+                            ),
+                          ),
+                      ],
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: ModelPickerTrigger(
+                            models: ctrl.models,
+                            selectedModelId: ctrl.selectedModelId,
+                            thinkingLevel: ctrl.thinkingLevel,
+                            splitByProvider:
+                                ctrl.authStatus?.modelPickerSplitByProvider ??
+                                    true,
+                            onSelectModel: ctrl.selectModel,
+                            onSelectThinkingLevel: ctrl.selectThinkingLevel,
+                            onManageVisibility: _openSettings,
+                          ),
                         ),
                       ),
-                    ),
-                  if (containerActive)
-                    IconButton(
-                      tooltip: 'End chat container',
-                      onPressed: _confirmEndChat,
-                      icon: Icon(
-                        LucideIcons.power,
-                        size: 17,
-                        color: t.textSecondary,
-                      ),
-                    ),
-                ],
-              ),
+                      if (!isDesktop)
+                        IconButton(
+                          tooltip: 'New chat',
+                          onPressed: () {
+                            _setWorkspaceOpen(false);
+                            ctrl.startNewChat();
+                          },
+                          icon: Icon(
+                            LucideIcons.squarePen,
+                            size: 18,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      if (ctrl.chatSharingEnabled && activeConv != null)
+                        IconButton(
+                          tooltip: 'Share chat',
+                          onPressed: () => showShareDialog(
+                            context,
+                            controller: ctrl,
+                            conversation: activeConv,
+                          ),
+                          icon: Icon(
+                            LucideIcons.share2,
+                            size: 17.5,
+                            color: (activeConv.shareToken?.isNotEmpty ?? false)
+                                ? EnsembleTokens.cyan
+                                : t.textSecondary,
+                          ),
+                        ),
+                      if (workspaceExplorerEnabled &&
+                          ctrl.activeConversationId.isNotEmpty)
+                        IconButton(
+                          tooltip: 'Files & Terminal',
+                          onPressed: () => _setWorkspaceOpen(!_workspaceOpen),
+                          icon: Icon(
+                            LucideIcons.folderCode,
+                            size: 18,
+                            color: _workspaceOpen
+                                ? EnsembleTokens.mint
+                                : t.textSecondary,
+                          ),
+                        ),
+                      if ((ctrl.authStatus?.artifactsEnabled ?? true) &&
+                          ctrl.artifacts.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 2),
+                          child: TextButton.icon(
+                            onPressed: () {
+                              if (activeArtifact != null) {
+                                ctrl.closeArtifact();
+                              } else {
+                                ctrl.openArtifact(ctrl.artifacts.first);
+                              }
+                            },
+                            style: TextButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              backgroundColor: activeArtifact != null
+                                  ? t.surface
+                                  : Colors.transparent,
+                              foregroundColor: activeArtifact != null
+                                  ? t.text
+                                  : t.textSecondary,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            icon: const Icon(LucideIcons.sparkles, size: 15),
+                            label: Text(
+                              isDesktop
+                                  ? 'Artifacts (${ctrl.artifacts.length})'
+                                  : '${ctrl.artifacts.length}',
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                        ),
+                      if (containerActive)
+                        IconButton(
+                          tooltip: 'End chat container',
+                          onPressed: _confirmEndChat,
+                          icon: Icon(
+                            LucideIcons.power,
+                            size: 17,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
             ),
           ),
         ),
 
-        // Container Progress Banner
-        ContainerProgressBanner(
-          progress: ctrl.containerProgress,
-          notice: ctrl.runtimeState?.notice,
-        ),
-
-        // Stopped container hint
-        SpringCollapse(
-          visible: activeConv?.containerStatus == 'stopped' &&
-              ctrl.containerProgress == null,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(
-              'Chat container stopped — workspace files persist across sessions. Send a message to resume.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 11.5, color: t.textMuted),
-            ),
-          ),
+        // Container Progress Banner & Stopped container hint
+        ListenableBuilder(
+          listenable: Listenable.merge([
+            ctrl.runtimeListenable,
+            ctrl.conversationsListenable,
+          ]),
+          builder: (context, _) {
+            final activeConv = ctrl.activeConversation;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ContainerProgressBanner(
+                  progress: ctrl.containerProgress,
+                  notice: ctrl.runtimeState?.notice,
+                ),
+                SpringCollapse(
+                  visible: activeConv?.containerStatus == 'stopped' &&
+                      ctrl.containerProgress == null,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      'Chat container stopped — workspace files persist across sessions. Send a message to resume.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
 
         // Chat Body + Animated Composer
         Expanded(
           child: Stack(
             children: [
-              if (isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      SpringEntrance(
-                        offsetY: 10,
-                        child: Text(
-                          'What can I help with?',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: isDesktop ? 32 : 24,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.5,
-                            color: t.text,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 22),
-                      composerArea,
-                      const SizedBox(height: 16),
-                      _StarterChipsRow(
-                        compact: !isDesktop,
-                        onSelectPrompt: ctrl.sendPrompt,
-                      ),
-                      const SizedBox(height: 36),
-                    ],
-                  ),
-                )
-              else
-                Column(
-                  children: [
-                    // Scrollable messages list + non-overlapping scroll-to-bottom button
-                    Expanded(
-                      child: Stack(
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  ctrl.messagesListenable,
+                  ctrl.artifactsListenable,
+                  ctrl.authListenable,
+                ]),
+                builder: (context, _) {
+                  final isEmpty = ctrl.messages.isEmpty;
+                  if (isEmpty) {
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          ListView.separated(
-                            controller: _scrollCtrl,
-                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-                            itemCount: ctrl.messages.length,
-                            separatorBuilder: (_, _) => const SizedBox(height: 22),
-                            itemBuilder: (_, idx) {
-                              final msg = ctrl.messages[idx];
-                              return Center(
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 768),
-                                  child: MessageItemView(
-                                    key: ValueKey(msg.id),
-                                    message: msg,
-                                    modelIcon: modelIcons[msg.modelEntryId ??
-                                            ctrl.selectedModelId] ??
-                                        ModelIconKey.spark,
-                                    artifacts: ctrl.artifacts,
-                                    activeArtifactId: ctrl.activeArtifactId,
-                                    tasksEnabled:
-                                        ctrl.authStatus?.tasksEnabled ?? true,
-                                    resolveDownloadUrl: ctrl.workspaceDownloadUrl,
-                                    fetchBytes: ctrl.downloadAuthenticatedBytes,
-                                    onOpenArtifact: ctrl.openArtifact,
-                                    onOpenWorkspaceFile: _openWorkspaceFile,
-                                    onResolvePermission: (reqId,
-                                            {optionId, cancelled = false}) =>
-                                        ctrl.resolvePermission(
-                                      reqId,
-                                      optionId: optionId,
-                                      cancelled: cancelled,
-                                    ),
-                                    onRegenerate: msg.role == 'assistant'
-                                        ? () => ctrl.regenerateMessage(msg)
-                                        : null,
-                                    onEditUserMessage: msg.role == 'user'
-                                        ? (newText) =>
-                                            ctrl.editUserMessage(msg, newText)
-                                        : null,
-                                  ),
-                                ),
-                              );
-                            },
+                          SpringEntrance(
+                            offsetY: 10,
+                            child: Text(
+                              'What can I help with?',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: isDesktop ? 32 : 24,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.5,
+                                color: t.text,
+                              ),
+                            ),
                           ),
-                          if (_showScrollToBottom)
-                            Positioned(
-                              bottom: 12,
-                              left: 0,
-                              right: 0,
-                              child: Center(
-                                child: SpringEntrance(
-                                  offsetY: 6,
-                                  duration: const Duration(milliseconds: 180),
-                                  child: Material(
-                                    color: t.popover,
-                                    shape: CircleBorder(
-                                      side: BorderSide(color: t.border),
+                          const SizedBox(height: 22),
+                          composerArea,
+                          const SizedBox(height: 16),
+                          _StarterChipsRow(
+                            compact: !isDesktop,
+                            onSelectPrompt: ctrl.sendPrompt,
+                          ),
+                          const SizedBox(height: 36),
+                        ],
+                      ),
+                    );
+                  }
+                  final modelIcons = {
+                    for (final m in ctrl.models) m.id: m.iconKey,
+                  };
+                  return Column(
+                    children: [
+                      // Scrollable messages list + non-overlapping scroll-to-bottom button
+                      Expanded(
+                        child: Stack(
+                          children: [
+                            ListView.separated(
+                              controller: _scrollCtrl,
+                              padding:
+                                  const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                              itemCount: ctrl.messages.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 22),
+                              itemBuilder: (_, idx) {
+                                final msg = ctrl.messages[idx];
+                                return Center(
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 768),
+                                    child: MessageItemView(
+                                      key: ValueKey(msg.id),
+                                      message: msg,
+                                      modelIcon: modelIcons[msg.modelEntryId ??
+                                              ctrl.selectedModelId] ??
+                                          ModelIconKey.spark,
+                                      artifacts: ctrl.artifacts,
+                                      activeArtifactId: ctrl.activeArtifactId,
+                                      tasksEnabled:
+                                          ctrl.authStatus?.tasksEnabled ?? true,
+                                      resolveDownloadUrl:
+                                          ctrl.workspaceDownloadUrl,
+                                      fetchBytes:
+                                          ctrl.downloadAuthenticatedBytes,
+                                      onOpenArtifact: ctrl.openArtifact,
+                                      onOpenWorkspaceFile: _openWorkspaceFile,
+                                      onResolvePermission: (reqId,
+                                              {optionId,
+                                              cancelled = false}) =>
+                                          ctrl.resolvePermission(
+                                        reqId,
+                                        optionId: optionId,
+                                        cancelled: cancelled,
+                                      ),
+                                      onRegenerate: msg.role == 'assistant'
+                                          ? () => ctrl.regenerateMessage(msg)
+                                          : null,
+                                      onEditUserMessage: msg.role == 'user'
+                                          ? (newText) => ctrl.editUserMessage(
+                                              msg, newText)
+                                          : null,
                                     ),
-                                    elevation: 6,
-                                    child: InkWell(
-                                      mouseCursor: SystemMouseCursors.click,
-                                      onTap: _scrollToBottom,
-                                      customBorder: const CircleBorder(),
-                                      child: SizedBox(
-                                        width: 36,
-                                        height: 36,
-                                        child: Icon(
-                                          LucideIcons.arrowDown,
-                                          size: 16,
-                                          color: t.text,
+                                  ),
+                                );
+                              },
+                            ),
+                            if (_showScrollToBottom)
+                              Positioned(
+                                bottom: 12,
+                                left: 0,
+                                right: 0,
+                                child: Center(
+                                  child: SpringEntrance(
+                                    offsetY: 6,
+                                    duration: const Duration(milliseconds: 180),
+                                    child: Material(
+                                      color: t.popover,
+                                      shape: CircleBorder(
+                                        side: BorderSide(color: t.border),
+                                      ),
+                                      elevation: 6,
+                                      child: InkWell(
+                                        mouseCursor: SystemMouseCursors.click,
+                                        onTap: _scrollToBottom,
+                                        customBorder: const CircleBorder(),
+                                        child: SizedBox(
+                                          width: 36,
+                                          height: 36,
+                                          child: Icon(
+                                            LucideIcons.arrowDown,
+                                            size: 16,
+                                            color: t.text,
+                                          ),
                                         ),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
-                      child: composerArea,
-                    ),
-                    SafeArea(
-                      top: false,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: isDesktop
-                            ? Text(
-                                'Each chat runs in an isolated container with persistent workspace storage.',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: t.textMuted,
-                                ),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ),
-                  ],
-                ),
-
-              // Top Toast Notification
-              if (ctrl.toastMessage != null)
-                Positioned(
-                  top: 12,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: SpringEntrance(
-                      offsetY: -10,
-                      duration: const Duration(milliseconds: 220),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: t.popover,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: t.border),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x33000000),
-                              blurRadius: 16,
-                              offset: Offset(0, 6),
-                            ),
                           ],
                         ),
-                        child: Text(
-                          ctrl.toastMessage!,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w500,
-                            color: t.text,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+                        child: composerArea,
+                      ),
+                      SafeArea(
+                        top: false,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: isDesktop
+                              ? Text(
+                                  'Each chat runs in an isolated container with persistent workspace storage.',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: t.textMuted,
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+
+              // Top Toast Notification
+              ValueListenableBuilder<String?>(
+                valueListenable: ctrl.toastNotifier,
+                builder: (_, toast, _) {
+                  if (toast == null) return const SizedBox.shrink();
+                  return Positioned(
+                    top: 12,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: SpringEntrance(
+                        offsetY: -10,
+                        duration: const Duration(milliseconds: 220),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: t.popover,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: t.border),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x33000000),
+                                blurRadius: 16,
+                                offset: Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            toast,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: t.text,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
+                  );
+                },
+              ),
             ],
           ),
         ),
@@ -778,75 +873,92 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           ),
         Expanded(child: mainColumn),
         if (isDesktop)
-          AnimatedBuilder(
-            animation: _workspaceCtrl,
-            builder: (_, child) {
-              final v = _workspaceCtrl.value;
-              if (v <= 0.001 && !_workspaceOpen) return const SizedBox.shrink();
-              final panelW = max(360.0, screenWidth * 0.44);
-              return ClipRect(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  widthFactor: v,
-                  child: Transform.translate(
-                    offset: Offset(24.0 * (1.0 - v), 0),
-                    child: Opacity(
-                      opacity: v.clamp(0.0, 1.0),
-                      child: SizedBox(width: panelW, child: child),
-                    ),
-                  ),
-                ),
-              );
-            },
-            child: (ctrl.activeConversationId.isNotEmpty &&
-                    (_workspaceOpen || _workspaceCtrl.value > 0.001))
-                ? Container(
-                    decoration: BoxDecoration(
-                      border: Border(left: BorderSide(color: t.border)),
-                    ),
-                    child: WorkspacePanel(
-                      conversationId: ctrl.activeConversationId,
-                      apiClient: ctrl.apiClient,
-                      requestedFile: _workspaceFileRequest,
-                      onClose: () => _setWorkspaceOpen(false),
-                      onArtifactPresented: () =>
-                          ctrl.syncFromBackground(quiet: true),
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        if (isDesktop && !_workspaceOpen)
-          AnimatedBuilder(
-            animation: _artifactCtrl,
+          ListenableBuilder(
+            listenable: ctrl.conversationsListenable,
             builder: (_, _) {
-              final art = activeArtifact ?? _lastArtifact;
-              final v = _artifactCtrl.value;
-              if (art == null || (v <= 0.001 && activeArtifact == null)) {
-                return const SizedBox.shrink();
-              }
-              final panelW =
-                  max(320.0, screenWidth * (ctrl.artifactWidthPct / 100.0));
-              return ClipRect(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  widthFactor: v,
-                  child: Transform.translate(
-                    offset: Offset(24.0 * (1.0 - v), 0),
-                    child: Opacity(
-                      opacity: v.clamp(0.0, 1.0),
-                      child: SizedBox(
-                        width: panelW,
-                        child: ArtifactViewerPanel(
-                          artifact: art,
-                          artifacts: ctrl.artifacts,
-                          onSelectArtifact: ctrl.openArtifact,
-                          onRefresh: ctrl.refreshArtifact,
-                          onClose: ctrl.closeArtifact,
+              final convId = ctrl.activeConversationId;
+              return AnimatedBuilder(
+                animation: _workspaceCtrl,
+                builder: (_, child) {
+                  final v = _workspaceCtrl.value;
+                  if (v <= 0.001 && !_workspaceOpen) {
+                    return const SizedBox.shrink();
+                  }
+                  final panelW = max(360.0, screenWidth * 0.44);
+                  return ClipRect(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: v,
+                      child: Transform.translate(
+                        offset: Offset(24.0 * (1.0 - v), 0),
+                        child: Opacity(
+                          opacity: v.clamp(0.0, 1.0),
+                          child: SizedBox(width: panelW, child: child),
                         ),
                       ),
                     ),
-                  ),
-                ),
+                  );
+                },
+                child: (convId.isNotEmpty &&
+                        (_workspaceOpen || _workspaceCtrl.value > 0.001))
+                    ? Container(
+                        decoration: BoxDecoration(
+                          border: Border(left: BorderSide(color: t.border)),
+                        ),
+                        child: WorkspacePanel(
+                          conversationId: convId,
+                          apiClient: ctrl.apiClient,
+                          requestedFile: _workspaceFileRequest,
+                          onClose: () => _setWorkspaceOpen(false),
+                          onArtifactPresented: () =>
+                              ctrl.syncFromBackground(quiet: true),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              );
+            },
+          ),
+        if (isDesktop && !_workspaceOpen)
+          ListenableBuilder(
+            listenable: Listenable.merge([
+              ctrl.artifactsListenable,
+              ctrl.artifactWidthPctNotifier,
+            ]),
+            builder: (_, _) {
+              final activeArtifact = ctrl.activeArtifact;
+              return AnimatedBuilder(
+                animation: _artifactCtrl,
+                builder: (_, _) {
+                  final art = activeArtifact ?? _lastArtifact;
+                  final v = _artifactCtrl.value;
+                  if (art == null || (v <= 0.001 && activeArtifact == null)) {
+                    return const SizedBox.shrink();
+                  }
+                  final panelW =
+                      max(320.0, screenWidth * (ctrl.artifactWidthPct / 100.0));
+                  return ClipRect(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: v,
+                      child: Transform.translate(
+                        offset: Offset(24.0 * (1.0 - v), 0),
+                        child: Opacity(
+                          opacity: v.clamp(0.0, 1.0),
+                          child: SizedBox(
+                            width: panelW,
+                            child: ArtifactViewerPanel(
+                              artifact: art,
+                              artifacts: ctrl.artifacts,
+                              onSelectArtifact: ctrl.openArtifact,
+                              onRefresh: ctrl.refreshArtifact,
+                              onClose: ctrl.closeArtifact,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
               );
             },
           ),
@@ -855,143 +967,163 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
     final wrappedWithMobileDrawer = isDesktop
         ? bodyContent
-        : Stack(
-            children: [
-              // Anywhere horizontal swipe opens sidebar cleanly
-              GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onHorizontalDragUpdate: (details) {
-                  if (_sidebarOpen || activeArtifact != null || _workspaceOpen) {
-                    return;
-                  }
-                  final next = (_drawerCtrl.value + details.delta.dx / drawerW)
-                      .clamp(0.0, 1.0);
-                  _drawerCtrl.value = next;
-                },
-                onHorizontalDragEnd: (details) {
-                  if (_sidebarOpen || activeArtifact != null || _workspaceOpen) {
-                    return;
-                  }
-                  final vx = details.primaryVelocity ?? 0;
-                  final open = vx > 220 || (vx > -220 && _drawerCtrl.value > 0.28);
-                  _setSidebarOpen(open);
-                },
-                child: bodyContent,
-              ),
-              // Animated mobile drawer + backdrop
-              AnimatedBuilder(
-                animation: _drawerCtrl,
-                builder: (_, _) {
-                  final v = _drawerCtrl.value;
-                  if (v <= 0.001) return const SizedBox.shrink();
-                  return Stack(
-                    children: [
-                      GestureDetector(
-                        onTap: () => _setSidebarOpen(false),
-                        onHorizontalDragUpdate: (details) {
-                          final next =
-                              (_drawerCtrl.value + details.delta.dx / drawerW)
-                                  .clamp(0.0, 1.0);
-                          _drawerCtrl.value = next;
-                        },
-                        onHorizontalDragEnd: (details) {
-                          final vx = details.primaryVelocity ?? 0;
-                          final open = vx > 220 || (vx > -220 && _drawerCtrl.value > 0.5);
-                          _setSidebarOpen(open);
-                        },
-                        child: Container(
-                          color: Colors.black.withValues(alpha: 0.52 * v),
-                        ),
-                      ),
-                      Transform.translate(
-                        offset: Offset(-drawerW * (1.0 - v), 0),
-                        child: GestureDetector(
-                          onHorizontalDragUpdate: (details) {
-                            final next =
-                                (_drawerCtrl.value + details.delta.dx / drawerW)
-                                    .clamp(0.0, 1.0);
-                            _drawerCtrl.value = next;
-                          },
-                          onHorizontalDragEnd: (details) {
-                            final vx = details.primaryVelocity ?? 0;
-                            final open =
-                                vx > 220 || (vx > -220 && _drawerCtrl.value > 0.5);
-                            _setSidebarOpen(open);
-                          },
-                          child: SizedBox(
-                            width: drawerW,
-                            child: sidebarWidget,
-                          ),
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              ),
-              AnimatedBuilder(
-                animation: _workspaceCtrl,
-                builder: (_, _) {
-                  final v = _workspaceCtrl.value;
-                  if (ctrl.activeConversationId.isEmpty ||
-                      (v <= 0.001 && !_workspaceOpen)) {
-                    return const SizedBox.shrink();
-                  }
-                  return Positioned.fill(
-                    child: IgnorePointer(
-                      ignoring: !_workspaceOpen,
-                      child: Stack(
+        : ListenableBuilder(
+            listenable: Listenable.merge([
+              ctrl.sidebarWidthNotifier,
+              ctrl.conversationsListenable,
+              ctrl.artifactsListenable,
+            ]),
+            builder: (context, _) {
+              final drawerW = min(ctrl.sidebarWidth, screenWidth * 0.84);
+              final activeArtifact = ctrl.activeArtifact;
+              return Stack(
+                children: [
+                  // Anywhere horizontal swipe opens sidebar cleanly
+                  GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onHorizontalDragUpdate: (details) {
+                      if (_sidebarOpen ||
+                          activeArtifact != null ||
+                          _workspaceOpen) {
+                        return;
+                      }
+                      final next =
+                          (_drawerCtrl.value + details.delta.dx / drawerW)
+                              .clamp(0.0, 1.0);
+                      _drawerCtrl.value = next;
+                    },
+                    onHorizontalDragEnd: (details) {
+                      if (_sidebarOpen ||
+                          activeArtifact != null ||
+                          _workspaceOpen) {
+                        return;
+                      }
+                      final vx = details.primaryVelocity ?? 0;
+                      final open =
+                          vx > 220 || (vx > -220 && _drawerCtrl.value > 0.28);
+                      _setSidebarOpen(open);
+                    },
+                    child: bodyContent,
+                  ),
+                  // Animated mobile drawer + backdrop
+                  AnimatedBuilder(
+                    animation: _drawerCtrl,
+                    builder: (_, _) {
+                      final v = _drawerCtrl.value;
+                      if (v <= 0.001) return const SizedBox.shrink();
+                      return Stack(
                         children: [
                           GestureDetector(
-                            onTap: () => _setWorkspaceOpen(false),
+                            onTap: () => _setSidebarOpen(false),
+                            onHorizontalDragUpdate: (details) {
+                              final next = (_drawerCtrl.value +
+                                      details.delta.dx / drawerW)
+                                  .clamp(0.0, 1.0);
+                              _drawerCtrl.value = next;
+                            },
+                            onHorizontalDragEnd: (details) {
+                              final vx = details.primaryVelocity ?? 0;
+                              final open = vx > 220 ||
+                                  (vx > -220 && _drawerCtrl.value > 0.5);
+                              _setSidebarOpen(open);
+                            },
                             child: Container(
-                              color: Colors.black.withValues(alpha: 0.45 * v),
+                              color: Colors.black.withValues(alpha: 0.52 * v),
                             ),
                           ),
                           Transform.translate(
-                            offset: Offset(screenWidth * (1.0 - v), 0),
-                            child: SafeArea(
-                              child: WorkspacePanel(
-                                conversationId: ctrl.activeConversationId,
-                                apiClient: ctrl.apiClient,
-                                requestedFile: _workspaceFileRequest,
-                                onClose: () => _setWorkspaceOpen(false),
-                                onArtifactPresented: () =>
-                                    ctrl.syncFromBackground(quiet: true),
+                            offset: Offset(-drawerW * (1.0 - v), 0),
+                            child: GestureDetector(
+                              onHorizontalDragUpdate: (details) {
+                                final next = (_drawerCtrl.value +
+                                        details.delta.dx / drawerW)
+                                    .clamp(0.0, 1.0);
+                                _drawerCtrl.value = next;
+                              },
+                              onHorizontalDragEnd: (details) {
+                                final vx = details.primaryVelocity ?? 0;
+                                final open = vx > 220 ||
+                                    (vx > -220 && _drawerCtrl.value > 0.5);
+                                _setSidebarOpen(open);
+                              },
+                              child: SizedBox(
+                                width: drawerW,
+                                child: sidebarWidget,
                               ),
                             ),
                           ),
                         ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-              AnimatedBuilder(
-                animation: _artifactCtrl,
-                builder: (_, _) {
-                  final art = activeArtifact ?? _lastArtifact;
-                  final v = _artifactCtrl.value;
-                  if (art == null || (v <= 0.001 && activeArtifact == null)) {
-                    return const SizedBox.shrink();
-                  }
-                  return Positioned.fill(
-                    child: IgnorePointer(
-                      ignoring: activeArtifact == null,
-                      child: Transform.translate(
-                        offset: Offset(screenWidth * (1.0 - v), 0),
-                        child: ArtifactViewerPanel(
-                          artifact: art,
-                          artifacts: ctrl.artifacts,
-                          onSelectArtifact: ctrl.openArtifact,
-                          onRefresh: ctrl.refreshArtifact,
-                          onClose: ctrl.closeArtifact,
+                      );
+                    },
+                  ),
+                  AnimatedBuilder(
+                    animation: _workspaceCtrl,
+                    builder: (_, _) {
+                      final v = _workspaceCtrl.value;
+                      if (ctrl.activeConversationId.isEmpty ||
+                          (v <= 0.001 && !_workspaceOpen)) {
+                        return const SizedBox.shrink();
+                      }
+                      return Positioned.fill(
+                        child: IgnorePointer(
+                          ignoring: !_workspaceOpen,
+                          child: Stack(
+                            children: [
+                              GestureDetector(
+                                onTap: () => _setWorkspaceOpen(false),
+                                child: Container(
+                                  color:
+                                      Colors.black.withValues(alpha: 0.45 * v),
+                                ),
+                              ),
+                              Transform.translate(
+                                offset: Offset(screenWidth * (1.0 - v), 0),
+                                child: SafeArea(
+                                  child: WorkspacePanel(
+                                    conversationId: ctrl.activeConversationId,
+                                    apiClient: ctrl.apiClient,
+                                    requestedFile: _workspaceFileRequest,
+                                    onClose: () => _setWorkspaceOpen(false),
+                                    onArtifactPresented: () =>
+                                        ctrl.syncFromBackground(quiet: true),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ],
+                      );
+                    },
+                  ),
+                  AnimatedBuilder(
+                    animation: _artifactCtrl,
+                    builder: (_, _) {
+                      final art = activeArtifact ?? _lastArtifact;
+                      final v = _artifactCtrl.value;
+                      if (art == null ||
+                          (v <= 0.001 && activeArtifact == null)) {
+                        return const SizedBox.shrink();
+                      }
+                      return Positioned.fill(
+                        child: IgnorePointer(
+                          ignoring: activeArtifact == null,
+                          child: Transform.translate(
+                            offset: Offset(screenWidth * (1.0 - v), 0),
+                            child: ArtifactViewerPanel(
+                              artifact: art,
+                              artifacts: ctrl.artifacts,
+                              onSelectArtifact: ctrl.openArtifact,
+                              onRefresh: ctrl.refreshArtifact,
+                              onClose: ctrl.closeArtifact,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              );
+            },
           );
 
     // Smooth Apple-like scale/fade reveal when opened from Android Assistant

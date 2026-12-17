@@ -43,7 +43,7 @@ class _RootRouter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: controller.authListenable,
       builder: (context, _) {
         final t = context.tokens;
 
