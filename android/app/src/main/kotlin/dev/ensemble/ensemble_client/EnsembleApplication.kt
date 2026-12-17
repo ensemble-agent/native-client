@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import dev.ensemble.ensemble_client.device.DeviceChannelHandler
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -35,6 +36,25 @@ class EnsembleApplication : Application() {
         @Volatile
         private var channel: MethodChannel? = null
 
+        @Volatile
+        private var deviceHandler: DeviceChannelHandler? = null
+
+        fun deviceChannelHandler(context: Context): DeviceChannelHandler {
+            val existing = deviceHandler
+            if (existing != null) return existing
+            synchronized(lock) {
+                val again = deviceHandler
+                if (again != null) return again
+                val created = DeviceChannelHandler(context.applicationContext)
+                deviceHandler = created
+                return created
+            }
+        }
+
+        fun bindDeviceChannel(context: Context, engine: FlutterEngine): MethodChannel {
+            return deviceChannelHandler(context).bind(engine)
+        }
+
         fun ensureWarmEngine(context: Context): FlutterEngine {
             val cache = FlutterEngineCache.getInstance()
             val existing = cache.get(WARM_ENGINE_ID)
@@ -47,6 +67,7 @@ class EnsembleApplication : Application() {
             )
             cache.put(WARM_ENGINE_ID, engine)
             bindChannel(engine)
+            bindDeviceChannel(appContext, engine)
             return engine
         }
 

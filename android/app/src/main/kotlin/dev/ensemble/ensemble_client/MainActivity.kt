@@ -21,6 +21,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import dev.ensemble.ensemble_client.device.DeviceForegroundService
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -133,13 +134,18 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        EnsembleApplication.bindDeviceChannel(applicationContext, flutterEngine)
+        EnsembleApplication.deviceChannelHandler(applicationContext).setActivity(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        EnsembleApplication.deviceChannelHandler(applicationContext).setActivity(this)
         registerDisplayListener()
         enableHighRefreshRate()
         handleAssistantIntent(intent)
+        handleDeviceNotificationIntent(intent)
     }
 
     override fun onAttachedToWindow() {
@@ -150,6 +156,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        EnsembleApplication.deviceChannelHandler(applicationContext).setActivity(this)
         enableHighRefreshRate()
         hookFlutterSurfaceView()
     }
@@ -274,6 +281,37 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleAssistantIntent(intent)
+        handleDeviceNotificationIntent(intent)
+    }
+
+    private fun handleDeviceNotificationIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(DeviceForegroundService.EXTRA_NOTIFICATION_ACTION)
+        if (!action.isNullOrEmpty()) {
+            EnsembleApplication.deviceChannelHandler(applicationContext).notifyNotificationAction(action)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (EnsembleApplication.deviceChannelHandler(applicationContext)
+                .onActivityResult(requestCode, resultCode, data)
+        ) {
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (EnsembleApplication.deviceChannelHandler(applicationContext)
+                .onRequestPermissionsResult(requestCode, permissions, grantResults)
+        ) {
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     private fun handleAssistantIntent(intent: Intent?) {
@@ -401,6 +439,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        EnsembleApplication.deviceChannelHandler(applicationContext).clearActivity(this)
         val dm = getSystemService(DisplayManager::class.java)
         val listener = displayListener
         displayListener = null

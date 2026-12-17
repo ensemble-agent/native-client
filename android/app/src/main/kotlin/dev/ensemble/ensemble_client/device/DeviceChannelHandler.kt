@@ -1,0 +1,476 @@
+package dev.ensemble.ensemble_client.device
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Display
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.lang.ref.WeakReference
+
+class DeviceChannelHandler(private val appContext: Context) : MethodChannel.MethodCallHandler {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val screenCaptureManager = ScreenCaptureManager(appContext)
+    private var activityRef: WeakReference<Activity>? = null
+    private var boundMessenger: io.flutter.plugin.common.BinaryMessenger? = null
+    private var channel: MethodChannel? = null
+    private var pendingNotificationPermissionResult: ((Boolean) -> Unit)? = null
+    private var promptedNotificationsOnce = false
+
+    fun bind(engine: FlutterEngine): MethodChannel {
+        val messenger = engine.dartExecutor.binaryMessenger
+        val existing = channel
+        if (existing != null && boundMessenger === messenger) return existing
+        existing?.setMethodCallHandler(null)
+        val created = MethodChannel(messenger, CHANNEL_NAME)
+        created.setMethodCallHandler(this)
+        boundMessenger = messenger
+        channel = created
+        return created
+    }
+
+    fun setActivity(activity: Activity) {
+        activityRef = WeakReference(activity)
+    }
+
+    fun clearActivity(activity: Activity) {
+        if (activityRef?.get() === activity) {
+            activityRef = null
+        }
+    }
+
+    fun hasMediaProjectionConsent(): Boolean = screenCaptureManager.hasMediaProjectionConsent()
+
+    fun releaseScreenCapture() {
+        screenCaptureManager.releaseProjection()
+    }
+
+    fun notifyNotificationAction(action: String) {
+        mainHandler.post {
+            channel?.invokeMethod(
+                "onNotificationAction",
+                mapOf("action" to action),
+            )
+        }
+    }
+
+    fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        return screenCaptureManager.handleActivityResult(requestCode, resultCode, data)
+    }
+
+    fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ): Boolean {
+        if (requestCode != REQUEST_CODE_POST_NOTIFICATIONS) return false
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        val cb = pendingNotificationPermissionResult
+        pendingNotificationPermissionResult = null
+        cb?.invoke(granted)
+        return true
+    }
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "startForeground" -> {
+                val status = call.argument<String>("status") ?: ""
+                maybePromptNotificationsOnStart()
+                DeviceForegroundService.start(appContext, status)
+                result.success(true)
+            }
+
+            "updateForeground" -> {
+                val status = call.argument<String>("status") ?: ""
+                val pending = (call.argument<Number>("pendingApprovals")?.toInt() ?: 0).coerceAtLeast(0)
+                DeviceForegroundService.update(appContext, status, pending)
+                result.success(true)
+            }
+
+            "stopForeground" -> {
+                screenCaptureManager.releaseProjection()
+                DeviceForegroundService.stop(appContext)
+                result.success(true)
+            }
+
+            "capabilityStatus" -> {
+                val capability = call.argument<String>("capability") ?: ""
+                result.success(getCapabilityStatus(capability))
+            }
+
+            "requestCapability" -> {
+                val capability = call.argument<String>("capability") ?: ""
+                handleRequestCapability(capability, result)
+            }
+
+            "screen_capture" -> {
+                val displayId = (call.argument<Number>("display")?.toInt() ?: Display.DEFAULT_DISPLAY)
+                val maxWidth = (call.argument<Number>("maxWidth")?.toInt() ?: 1600)
+                screenCaptureManager.capture(displayId, maxWidth) { res ->
+                    replyResult(result, res) { frame ->
+                        mapOf(
+                            "bytes" to frame.bytes,
+                            "width" to frame.width,
+                            "height" to frame.height,
+                            "screenWidth" to frame.screenWidth,
+                            "screenHeight" to frame.screenHeight,
+                            "scale" to frame.scale,
+                            "display" to frame.display,
+                            "mimeType" to frame.mimeType,
+                        )
+                    }
+                }
+            }
+
+            "input_click" -> {
+                val service = requireAccessibility(result) ?: return
+                val x = call.argument<Number>("x")?.toFloat()
+                val y = call.argument<Number>("y")?.toFloat()
+                if (x == null || y == null) {
+                    result.error(DeviceErrorCodes.INVALID_ARGS, "input_click requires numeric x and y.", null)
+                    return
+                }
+                val button = call.argument<String>("button") ?: "left"
+                val count = (call.argument<Number>("count")?.toInt() ?: 1).coerceAtLeast(1)
+                service.performClick(x, y, button, count) { res ->
+                    replyResult(result, res) { true }
+                }
+            }
+
+            "input_type" -> {
+                val service = requireAccessibility(result) ?: return
+                val text = call.argument<String>("text")
+                if (text == null) {
+                    result.error(DeviceErrorCodes.INVALID_ARGS, "input_type requires 'text'.", null)
+                    return
+                }
+                service.performInputType(text) { res ->
+                    replyResult(result, res) { true }
+                }
+            }
+
+            "input_key" -> {
+                val service = requireAccessibility(result) ?: return
+                val keys = call.argument<String>("keys")
+                if (keys.isNullOrBlank()) {
+                    result.error(DeviceErrorCodes.INVALID_ARGS, "input_key requires non-empty 'keys'.", null)
+                    return
+                }
+                service.performInputKey(keys) { res ->
+                    replyResult(result, res) { true }
+                }
+            }
+
+            "input_scroll" -> {
+                val service = requireAccessibility(result) ?: return
+                val x = call.argument<Number>("x")?.toFloat()
+                val y = call.argument<Number>("y")?.toFloat()
+                val dx = call.argument<Number>("dx")?.toFloat()
+                val dy = call.argument<Number>("dy")?.toFloat()
+                if (x == null || y == null || dx == null || dy == null) {
+                    result.error(
+                        DeviceErrorCodes.INVALID_ARGS,
+                        "input_scroll requires numeric x, y, dx, and dy.",
+                        null,
+                    )
+                    return
+                }
+                val metrics = screenCaptureManager.getScreenMetrics(Display.DEFAULT_DISPLAY)
+                val w = metrics?.width ?: 1080
+                val h = metrics?.height ?: 1920
+                service.performScroll(x, y, dx, dy, w, h) { res ->
+                    replyResult(result, res) { true }
+                }
+            }
+
+            "input_drag" -> {
+                val service = requireAccessibility(result) ?: return
+                val x1 = call.argument<Number>("x1")?.toFloat()
+                val y1 = call.argument<Number>("y1")?.toFloat()
+                val x2 = call.argument<Number>("x2")?.toFloat()
+                val y2 = call.argument<Number>("y2")?.toFloat()
+                if (x1 == null || y1 == null || x2 == null || y2 == null) {
+                    result.error(
+                        DeviceErrorCodes.INVALID_ARGS,
+                        "input_drag requires numeric x1, y1, x2, and y2.",
+                        null,
+                    )
+                    return
+                }
+                val durationMs = call.argument<Number>("durationMs")?.toInt() ?: 300
+                service.performDrag(x1, y1, x2, y2, durationMs) { res ->
+                    replyResult(result, res) { true }
+                }
+            }
+
+            "ui_tree" -> {
+                val service = requireAccessibility(result) ?: return
+                val maxDepth = call.argument<Number>("maxDepth")?.toInt() ?: 25
+                val packageName = call.argument<String>("packageName")?.takeIf { it.isNotBlank() }
+                val metrics = screenCaptureManager.getScreenMetrics(Display.DEFAULT_DISPLAY)
+                val w = metrics?.width ?: 1080
+                val h = metrics?.height ?: 1920
+                service.dumpUiTree(maxDepth, packageName, w, h) { res ->
+                    replyResult(result, res) { jsonStr ->
+                        mapOf("json" to jsonStr)
+                    }
+                }
+            }
+
+            "ui_action" -> {
+                val service = requireAccessibility(result) ?: return
+                val nodeId = call.argument<String>("nodeId")
+                val action = call.argument<String>("action")
+                val text = call.argument<String>("text")
+                if (nodeId.isNullOrBlank() || action.isNullOrBlank()) {
+                    result.error(
+                        DeviceErrorCodes.INVALID_ARGS,
+                        "ui_action requires 'nodeId' and 'action'.",
+                        null,
+                    )
+                    return
+                }
+                service.performUiAction(nodeId, action, text) { res ->
+                    replyResult(result, res) { true }
+                }
+            }
+
+            "app_launch" -> {
+                val target = call.argument<String>("target") ?: ""
+                val res = AppManager.launch(appContext, target)
+                replyResult(result, res) { it }
+            }
+
+            "app_install" -> {
+                val path = call.argument<String>("path") ?: ""
+                val timeoutMs = call.argument<Number>("timeoutMs")?.toInt() ?: 120_000
+                AppManager.install(
+                    appContext = appContext,
+                    activityProvider = { activityRef?.get() },
+                    apkPath = path,
+                    timeoutMs = timeoutMs,
+                ) { res ->
+                    replyResult(result, res) { it }
+                }
+            }
+
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun requireAccessibility(result: MethodChannel.Result): EnsembleAccessibilityService? {
+        val service = EnsembleAccessibilityService.instance
+        if (service == null) {
+            result.error(
+                DeviceErrorCodes.CAPABILITY_DISABLED,
+                accessibilityMissingHint(),
+                null,
+            )
+            return null
+        }
+        return service
+    }
+
+    private fun getCapabilityStatus(capability: String): Map<String, Any?> {
+        return when (capability) {
+            "screen" -> {
+                if (screenCaptureManager.hasMediaProjectionConsent()) {
+                    mapOf("state" to "granted", "hint" to null)
+                } else {
+                    val fallbackNote = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        EnsembleAccessibilityService.isEnabled(appContext)
+                    ) {
+                        " (Accessibility screenshot fallback is available on Android 11+)"
+                    } else {
+                        ""
+                    }
+                    mapOf(
+                        "state" to "missing",
+                        "hint" to "Grant screen capture permission so Ensemble can capture frames.$fallbackNote",
+                    )
+                }
+            }
+
+            "input", "uiTree" -> {
+                if (EnsembleAccessibilityService.isEnabled(appContext)) {
+                    mapOf("state" to "granted", "hint" to null)
+                } else {
+                    mapOf("state" to "missing", "hint" to accessibilityMissingHint())
+                }
+            }
+
+            "apps" -> {
+                if (appContext.packageManager.canRequestPackageInstalls()) {
+                    mapOf("state" to "granted", "hint" to null)
+                } else {
+                    mapOf(
+                        "state" to "missing",
+                        "hint" to "Allow \"Install unknown apps\" for Ensemble so APK installation (app_install) can run.",
+                    )
+                }
+            }
+
+            "notifications" -> {
+                if (hasPostNotificationsPermission()) {
+                    mapOf("state" to "granted", "hint" to null)
+                } else {
+                    mapOf(
+                        "state" to "missing",
+                        "hint" to "Grant notification permission so Remote Control status and approval prompts remain visible.",
+                    )
+                }
+            }
+
+            else -> mapOf("state" to "unsupported", "hint" to null)
+        }
+    }
+
+    private fun handleRequestCapability(capability: String, result: MethodChannel.Result) {
+        when (capability) {
+            "screen" -> {
+                val act = activityRef?.get()
+                if (act == null || act.isFinishing || act.isDestroyed) {
+                    result.error(
+                        DeviceErrorCodes.EXECUTION_FAILED,
+                        "MainActivity is not active to show screen capture consent.",
+                        null,
+                    )
+                    return
+                }
+                screenCaptureManager.requestConsent(act) { granted ->
+                    mainHandler.post {
+                        result.success(granted)
+                    }
+                }
+            }
+
+            "input", "uiTree" -> {
+                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivitySafe(intent)
+                result.success(true)
+            }
+
+            "apps" -> {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${appContext.packageName}"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivitySafe(intent)
+                result.success(true)
+            }
+
+            "notifications" -> {
+                requestPostNotifications { granted ->
+                    mainHandler.post {
+                        result.success(granted)
+                    }
+                }
+            }
+
+            else -> result.success(false)
+        }
+    }
+
+    private fun accessibilityMissingHint(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            "Enable Ensemble Remote Control in Accessibility settings. On Android 13+, if restricted, open App info → ⋮ → Allow restricted settings first."
+        } else {
+            "Enable Ensemble Remote Control in Accessibility settings."
+        }
+    }
+
+    private fun hasPostNotificationsPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun maybePromptNotificationsOnStart() {
+        if (promptedNotificationsOnce || hasPostNotificationsPermission()) return
+        val act = activityRef?.get() ?: return
+        if (act.isFinishing || act.isDestroyed) return
+        promptedNotificationsOnce = true
+        requestPostNotifications { _ -> }
+    }
+
+    private fun requestPostNotifications(callback: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPostNotificationsPermission()) {
+            callback(true)
+            return
+        }
+        val act = activityRef?.get()
+        if (act == null || act.isFinishing || act.isDestroyed) {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, appContext.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivitySafe(intent)
+            callback(false)
+            return
+        }
+        pendingNotificationPermissionResult?.invoke(false)
+        pendingNotificationPermissionResult = callback
+        act.requestPermissions(
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_CODE_POST_NOTIFICATIONS,
+        )
+    }
+
+    private fun startActivitySafe(intent: Intent) {
+        val act = activityRef?.get()
+        try {
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                act.startActivity(intent)
+            } else {
+                appContext.startActivity(intent)
+            }
+        } catch (_: Throwable) {
+            try {
+                appContext.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:${appContext.packageName}")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                )
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun <T, R> replyResult(
+        result: MethodChannel.Result,
+        res: Result<T>,
+        transform: (T) -> R,
+    ) {
+        mainHandler.post {
+            res.fold(
+                onSuccess = { value -> result.success(transform(value)) },
+                onFailure = { err ->
+                    val ex = err as? DeviceToolException
+                    result.error(
+                        ex?.code ?: DeviceErrorCodes.EXECUTION_FAILED,
+                        err.message ?: "Android device execution failed.",
+                        null,
+                    )
+                },
+            )
+        }
+    }
+
+    companion object {
+        const val CHANNEL_NAME = "dev.ensemble.ensemble_client/device"
+        const val REQUEST_CODE_POST_NOTIFICATIONS = 9202
+    }
+}
