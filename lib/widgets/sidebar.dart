@@ -285,9 +285,12 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                                 color: t.textSecondary,
                               ),
                               const SizedBox(width: 10),
-                              Text(
-                                'New chat',
-                                style: TextStyle(fontSize: 14, color: t.text),
+                              Flexible(
+                                child: Text(
+                                  'New chat',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 14, color: t.text),
+                                ),
                               ),
                             ],
                           ),
@@ -316,9 +319,12 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                                   color: t.textSecondary,
                                 ),
                                 const SizedBox(width: 10),
-                                Text(
-                                  'Files & Terminal',
-                                  style: TextStyle(fontSize: 14, color: t.text),
+                                Flexible(
+                                  child: Text(
+                                    'Files & Terminal',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 14, color: t.text),
+                                  ),
                                 ),
                               ],
                             ),

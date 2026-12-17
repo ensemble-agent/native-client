@@ -7,11 +7,13 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ensemble_client/main.dart';
 import 'package:ensemble_client/models/ensemble_types.dart';
+import 'package:ensemble_client/screens/workspace_screen.dart';
 import 'package:ensemble_client/services/ensemble_api_client.dart';
 import 'package:ensemble_client/services/storage_service.dart';
 import 'package:ensemble_client/state/app_controller.dart';
 import 'package:ensemble_client/state/streaming_update_batcher.dart';
 import 'package:ensemble_client/theme/ensemble_theme.dart';
+import 'package:ensemble_client/widgets/composer.dart';
 import 'package:ensemble_client/widgets/markdown_renderer.dart';
 import 'package:ensemble_client/widgets/message_item.dart';
 import 'package:ensemble_client/widgets/model_picker.dart';
@@ -725,5 +727,71 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     );
     expect(merged.length, 1);
     expect(identical(merged.first, existing), isTrue);
+  });
+
+  testWidgets('ComposerBox preserves state and focus across empty-to-docked transition', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final ctrl = AppController(storage: storage);
+    addTearDown(ctrl.dispose);
+
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 't@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c1',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: WorkspaceScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final composerFinder = find.byType(ComposerBox);
+    expect(composerFinder, findsOneWidget);
+    final stateBefore = tester.state(composerFinder);
+
+    final textFieldFinder = find.descendant(
+      of: composerFinder,
+      matching: find.byType(TextField),
+    );
+    await tester.tap(textFieldFinder);
+    await tester.pump();
+    await tester.enterText(textFieldFinder, 'First prompt');
+    await tester.pump();
+
+    final editableBefore = tester.widget<EditableText>(
+      find.descendant(of: textFieldFinder, matching: find.byType(EditableText)),
+    );
+    expect(editableBefore.focusNode.hasFocus, isTrue);
+
+    ctrl.handleWsMessageForTest({
+      'type': 'message_created',
+      'conversationId': 'c1',
+      'message': {
+        'id': 'm1',
+        'conversationId': 'c1',
+        'userId': 'u1',
+        'role': 'user',
+        'content': 'First prompt',
+        'createdAt': 1700000000001,
+      },
+    });
+    await tester.pumpAndSettle();
+
+    expect(find.text('First prompt'), findsWidgets);
+    expect(identical(tester.state(composerFinder), stateBefore), isTrue);
+    final editableAfter = tester.widget<EditableText>(
+      find.descendant(of: textFieldFinder, matching: find.byType(EditableText)),
+    );
+    expect(editableAfter.focusNode.hasFocus, isTrue);
   });
 }

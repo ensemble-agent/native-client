@@ -1713,6 +1713,22 @@ class AppController extends ChangeNotifier {
   }
 
   @visibleForTesting
+  void setSessionForTest({
+    required UserPublic user,
+    String activeConversationId = '',
+    List<ChatMessage> messages = const [],
+  }) {
+    _user = user;
+    _initialized = true;
+    _activeConversationId = activeConversationId;
+    _messages = messages;
+    _initialLoadCompleted = true;
+    _authNotifier.notify();
+    _conversationsNotifier.notify();
+    _notifyMessagesChanged();
+  }
+
+  @visibleForTesting
   void handleWsMessageForTest(Map<String, dynamic> msg) => _handleWsMessage(msg);
 
   void _handleWsMessage(Map<String, dynamic> msg) {
