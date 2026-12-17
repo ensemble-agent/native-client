@@ -697,4 +697,33 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     await tester.pump();
     expect(MarkdownParseCache.shared.parseCount, parsesAfterFirst);
   });
+
+  test('mergeMessagesWithLive preserves existing ChatMessage identity when equal', () {
+    final existing = ChatMessage(
+      id: 'm1',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: 'Same text',
+      blocks: const [MessageBlock(id: 'b1', type: 'text', text: 'Same text')],
+      createdAt: 1700000000000,
+    );
+    final incomingCopy = ChatMessage(
+      id: 'm1',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: 'Same text',
+      blocks: const [MessageBlock(id: 'b1', type: 'text', text: 'Same text')],
+      createdAt: 1700000000000,
+    );
+
+    final merged = AppController.mergeMessagesWithLive(
+      [existing],
+      [incomingCopy],
+      'c1',
+    );
+    expect(merged.length, 1);
+    expect(identical(merged.first, existing), isTrue);
+  });
 }

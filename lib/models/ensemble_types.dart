@@ -1459,6 +1459,17 @@ class ContainerProgress {
       label: json['label']?.toString() ?? 'Preparing workspace...',
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ContainerProgress &&
+          other.step == step &&
+          other.progress == progress &&
+          other.label == label;
+
+  @override
+  int get hashCode => Object.hash(step, progress, label);
 }
 
 class AcpModeOption {
@@ -1479,6 +1490,17 @@ class AcpModeOption {
       description: json['description']?.toString(),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AcpModeOption &&
+          other.id == id &&
+          other.name == name &&
+          other.description == description;
+
+  @override
+  int get hashCode => Object.hash(id, name, description);
 }
 
 class AcpModeState {
@@ -1500,6 +1522,16 @@ class AcpModeState {
           const [],
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AcpModeState &&
+          other.currentModeId == currentModeId &&
+          _listEquals(other.availableModes, availableModes);
+
+  @override
+  int get hashCode => Object.hash(currentModeId, availableModes.length);
 }
 
 class ContextBreakdownSegment {
@@ -1523,6 +1555,18 @@ class ContextBreakdownSegment {
       percent: (json['percent'] as num?)?.toDouble() ?? 0,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ContextBreakdownSegment &&
+          other.key == key &&
+          other.label == label &&
+          other.tokens == tokens &&
+          other.percent == percent;
+
+  @override
+  int get hashCode => Object.hash(key, label, tokens, percent);
 }
 
 class ConversationContextUsage {
@@ -1565,6 +1609,33 @@ class ConversationContextUsage {
           const [],
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConversationContextUsage &&
+          other.usedTokens == usedTokens &&
+          other.contextWindowTokens == contextWindowTokens &&
+          other.usedPercent == usedPercent &&
+          other.thresholdPercent == thresholdPercent &&
+          other.source == source &&
+          other.compactedCount == compactedCount &&
+          other.canCompact == canCompact &&
+          other.isCompacting == isCompacting &&
+          _listEquals(other.segments, segments);
+
+  @override
+  int get hashCode => Object.hash(
+        usedTokens,
+        contextWindowTokens,
+        usedPercent,
+        thresholdPercent,
+        source,
+        compactedCount,
+        canCompact,
+        isCompacting,
+        segments.length,
+      );
 }
 
 class SessionRuntimeState {
@@ -1612,6 +1683,35 @@ class SessionRuntimeState {
       error: json['error']?.toString(),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionRuntimeState &&
+          other.conversationId == conversationId &&
+          other.status == status &&
+          other.containerStatus == containerStatus &&
+          other.progress == progress &&
+          other.modes == modes &&
+          other.permissionPolicy == permissionPolicy &&
+          other.thinkingLevel == thinkingLevel &&
+          other.contextUsage == contextUsage &&
+          other.notice == notice &&
+          other.error == error;
+
+  @override
+  int get hashCode => Object.hash(
+        conversationId,
+        status,
+        containerStatus,
+        progress,
+        modes,
+        permissionPolicy,
+        thinkingLevel,
+        contextUsage,
+        notice,
+        error,
+      );
 }
 
 class QueuedPromptItem {

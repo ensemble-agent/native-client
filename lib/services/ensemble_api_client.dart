@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import '../models/ensemble_types.dart';
 
@@ -77,7 +78,34 @@ class EnsembleApiClient {
     return Uri.parse('$_baseUrl$path');
   }
 
-  Future<Map<String, dynamic>> _requestJson(
+  static const int _isolateDecodeThresholdBytes = 16 * 1024;
+
+  static Future<Uint8List> _readResponseBytes(HttpClientResponse res) async {
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in res) {
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  static Map<String, dynamic> _decodeJsonObjectSync(Uint8List bytes) {
+    final text = utf8.decode(bytes, allowMalformed: true);
+    if (text.trim().isEmpty) return const {};
+    try {
+      final raw = jsonDecode(text);
+      if (raw is Map<String, dynamic>) return raw;
+    } catch (_) {}
+    return const {};
+  }
+
+  static Future<Map<String, dynamic>> _decodeJsonObject(Uint8List bytes) async {
+    if (bytes.length >= _isolateDecodeThresholdBytes) {
+      return Isolate.run(() => _decodeJsonObjectSync(bytes));
+    }
+    return _decodeJsonObjectSync(bytes);
+  }
+
+  Future<Uint8List> _requestRawBytes(
     String method,
     String path, {
     Object? body,
@@ -95,23 +123,25 @@ class EnsembleApiClient {
     }
     final res = await req.close().timeout(const Duration(seconds: 30));
     await _captureCookies(res);
-    final bytes = await res.fold<List<int>>(<int>[], (acc, b) => acc..addAll(b));
-    final text = utf8.decode(bytes, allowMalformed: true);
-    Map<String, dynamic> decoded = const {};
-    if (text.trim().isNotEmpty) {
-      try {
-        final raw = jsonDecode(text);
-        if (raw is Map<String, dynamic>) decoded = raw;
-      } catch (_) {}
-    }
+    final bytes = await _readResponseBytes(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
+      final decoded = await _decodeJsonObject(bytes);
       final err = decoded['error']?.toString();
       throw EnsembleApiException(
         err?.isNotEmpty == true ? err! : 'Request failed (${res.statusCode})',
         res.statusCode,
       );
     }
-    return decoded;
+    return bytes;
+  }
+
+  Future<Map<String, dynamic>> _requestJson(
+    String method,
+    String path, {
+    Object? body,
+  }) async {
+    final bytes = await _requestRawBytes(method, path, body: body);
+    return _decodeJsonObject(bytes);
   }
 
   Future<void> _captureCookies(HttpClientResponse res) async {
@@ -200,14 +230,22 @@ class EnsembleApiClient {
     return raw.whereType<Map<String, dynamic>>().map(Project.fromJson).toList();
   }
 
-  Future<List<Conversation>> fetchConversations() async {
-    final data = await _requestJson('GET', '/api/conversations');
+  static List<Conversation> _parseConversationsSync(Uint8List bytes) {
+    final data = _decodeJsonObjectSync(bytes);
     final raw = data['conversations'];
     if (raw is! List) return const [];
     return raw
         .whereType<Map<String, dynamic>>()
         .map(Conversation.fromJson)
         .toList();
+  }
+
+  Future<List<Conversation>> fetchConversations() async {
+    final bytes = await _requestRawBytes('GET', '/api/conversations');
+    if (bytes.length >= _isolateDecodeThresholdBytes) {
+      return Isolate.run(() => _parseConversationsSync(bytes));
+    }
+    return _parseConversationsSync(bytes);
   }
 
   Future<Conversation> createConversation({
@@ -231,11 +269,10 @@ class EnsembleApiClient {
     return Conversation.fromJson(data['conversation'] as Map<String, dynamic>);
   }
 
-  Future<ConversationDetailResponse> fetchConversationDetail(String id) async {
-    final data = await _requestJson(
-      'GET',
-      '/api/conversations/${Uri.encodeComponent(id)}',
-    );
+  static ConversationDetailResponse _parseConversationDetailSync(
+    Uint8List bytes,
+  ) {
+    final data = _decodeJsonObjectSync(bytes);
     return ConversationDetailResponse(
       conversation:
           Conversation.fromJson(data['conversation'] as Map<String, dynamic>),
@@ -258,6 +295,17 @@ class EnsembleApiClient {
               data['contextUsage'] as Map<String, dynamic>)
           : null,
     );
+  }
+
+  Future<ConversationDetailResponse> fetchConversationDetail(String id) async {
+    final bytes = await _requestRawBytes(
+      'GET',
+      '/api/conversations/${Uri.encodeComponent(id)}',
+    );
+    if (bytes.length >= _isolateDecodeThresholdBytes) {
+      return Isolate.run(() => _parseConversationDetailSync(bytes));
+    }
+    return _parseConversationDetailSync(bytes);
   }
 
   Future<Conversation> patchConversation(
@@ -343,18 +391,17 @@ class EnsembleApiClient {
       req.headers.set(HttpHeaders.cookieHeader, _sessionCookie!);
     }
     final res = await req.close().timeout(const Duration(seconds: 25));
-    final bodyText = await utf8.decodeStream(res);
-    Map<String, dynamic> parsed = const {};
-    try {
-      final d = jsonDecode(bodyText);
-      if (d is Map<String, dynamic>) parsed = d;
-    } catch (_) {}
+    final bytes = await _readResponseBytes(res);
+    final parsed = await _decodeJsonObject(bytes);
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw SharedChatApiException(
         parsed['error']?.toString() ?? 'Request failed (${res.statusCode})',
         res.statusCode,
         requiresAuth: parsed['requiresAuth'] == true,
       );
+    }
+    if (bytes.length >= _isolateDecodeThresholdBytes) {
+      return Isolate.run(() => SharedChatPayload.fromJson(_decodeJsonObjectSync(bytes)));
     }
     return SharedChatPayload.fromJson(parsed);
   }
@@ -426,10 +473,8 @@ class EnsembleApiClient {
     req.contentLength = bytes.length;
     req.add(bytes);
     final res = await req.close().timeout(const Duration(seconds: 60));
-    final bodyBytes =
-        await res.fold<List<int>>(<int>[], (acc, b) => acc..addAll(b));
-    final text = utf8.decode(bodyBytes, allowMalformed: true);
-    final decoded = jsonDecode(text) as Map<String, dynamic>;
+    final bodyBytes = await _readResponseBytes(res);
+    final decoded = await _decodeJsonObject(bodyBytes);
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw EnsembleApiException(
         decoded['error']?.toString() ?? 'Attachment upload failed (${res.statusCode})',
@@ -466,10 +511,8 @@ class EnsembleApiClient {
     req.contentLength = bytes.length;
     req.add(bytes);
     final res = await req.close().timeout(const Duration(seconds: 45));
-    final bodyBytes =
-        await res.fold<List<int>>(<int>[], (acc, b) => acc..addAll(b));
-    final text = utf8.decode(bodyBytes, allowMalformed: true);
-    final decoded = jsonDecode(text) as Map<String, dynamic>;
+    final bodyBytes = await _readResponseBytes(res);
+    final decoded = await _decodeJsonObject(bodyBytes);
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw EnsembleApiException(
         decoded['error']?.toString() ?? 'Transcription failed (${res.statusCode})',
@@ -551,10 +594,8 @@ class EnsembleApiClient {
     req.contentLength = bytes.length;
     req.add(bytes);
     final res = await req.close().timeout(const Duration(seconds: 60));
-    final bodyBytes =
-        await res.fold<List<int>>(<int>[], (acc, b) => acc..addAll(b));
-    final text = utf8.decode(bodyBytes, allowMalformed: true);
-    final decoded = jsonDecode(text) as Map<String, dynamic>;
+    final bodyBytes = await _readResponseBytes(res);
+    final decoded = await _decodeJsonObject(bodyBytes);
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw EnsembleApiException(
         decoded['error']?.toString() ?? 'Upload failed (${res.statusCode})',
@@ -614,8 +655,7 @@ class EnsembleApiClient {
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw EnsembleApiException('Download failed (${res.statusCode})', res.statusCode);
     }
-    final bytes = await res.fold<List<int>>(<int>[], (acc, b) => acc..addAll(b));
-    return Uint8List.fromList(bytes);
+    return _readResponseBytes(res);
   }
 
   void close() {

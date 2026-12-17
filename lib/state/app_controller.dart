@@ -650,9 +650,20 @@ class AppController extends ChangeNotifier {
   void _startSyncTimer() {
     _syncTimer?.cancel();
     if (_user == null) return;
-    _syncTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+    // Rely on WebSocket for live updates; only run a slow fallback resync.
+    _syncTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (_ws.isConnected && isStreaming) return;
       syncFromBackground(quiet: true);
     });
+  }
+
+  static bool _listsIdenticalOrEqual<T>(List<T> a, List<T> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i]) && a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   Future<void> syncFromBackground({bool quiet = false}) async {
@@ -663,15 +674,19 @@ class AppController extends ChangeNotifier {
       final byId = {for (final c in _conversations) c.id: c};
       final merged = list.map((c) {
         final prev = byId[c.id];
-        return prev != null && prev.isRunning ? c.copyWith(isRunning: true) : c;
+        final resolved =
+            prev != null && prev.isRunning ? c.copyWith(isRunning: true) : c;
+        return (prev != null && prev == resolved) ? prev : resolved;
       }).toList();
       merged.sort((a, b) {
         final pinCmp = (b.pinned ? 1 : 0).compareTo(a.pinned ? 1 : 0);
         if (pinCmp != 0) return pinCmp;
         return b.updatedAt.compareTo(a.updatedAt);
       });
-      _conversations = merged;
-      _conversationsNotifier.notify();
+      if (!_listsIdenticalOrEqual(_conversations, merged)) {
+        _conversations = merged;
+        _conversationsNotifier.notify();
+      }
       if (_activeConversationId.isNotEmpty) {
         await _syncConversationQuietly(_activeConversationId);
       }
@@ -1281,7 +1296,7 @@ class AppController extends ChangeNotifier {
       final detail = await _api.fetchConversationDetail(convId);
       if (seq != _openSeq || _activeConversationId != convId) return;
       _upsertConversation(detail.conversation);
-      _messages = _mergeMessagesWithLive(_messages, detail.messages, convId);
+      _messages = mergeMessagesWithLive(_messages, detail.messages, convId);
       _initialLoadCompleted = true;
       _artifacts = detail.artifacts;
       _runtimeState = detail.runtimeState;
@@ -1612,9 +1627,11 @@ class AppController extends ChangeNotifier {
         'conversationId': _activeConversationId,
       });
     }
-    // Sync conversation list and active thread on connect/reconnect
-    // so chats started or updated on web appear immediately.
-    unawaited(syncFromBackground(quiet: true));
+    // Sync on reconnect (or if workspace hasn't loaded yet) so missed events
+    // while disconnected are reconciled without redundant initial fetches.
+    if (isReconnect || _conversations.isEmpty) {
+      unawaited(syncFromBackground(quiet: true));
+    }
   }
 
   Future<void> _syncConversationQuietly(String convId) async {
@@ -1623,15 +1640,46 @@ class AppController extends ChangeNotifier {
       final detail = await _api.fetchConversationDetail(convId);
       if (_activeConversationId != convId) return;
       _flushPendingStreamUpdates(notify: false);
-      _messages = _mergeMessagesWithLive(_messages, detail.messages, convId);
-      _artifacts = detail.artifacts;
-      _runtimeState = detail.runtimeState;
-      if (detail.contextUsage != null) _contextUsage = detail.contextUsage;
-      _upsertConversation(detail.conversation);
-      _conversationsNotifier.notify();
-      _notifyMessagesChanged();
-      _artifactsNotifier.notify();
-      _runtimeNotifier.notify();
+
+      final mergedMessages =
+          mergeMessagesWithLive(_messages, detail.messages, convId);
+      final messagesChanged = !_listsIdenticalOrEqual(_messages, mergedMessages);
+      if (messagesChanged) {
+        _messages = mergedMessages;
+        _notifyMessagesChanged();
+      }
+
+      final prevArtById = {for (final a in _artifacts) a.id: a};
+      final mergedArtifacts = detail.artifacts
+          .map((a) {
+            final prev = prevArtById[a.id];
+            return (prev != null && prev == a) ? prev : a;
+          })
+          .toList();
+      if (!_listsIdenticalOrEqual(_artifacts, mergedArtifacts)) {
+        _artifacts = mergedArtifacts;
+        _artifactsNotifier.notify();
+      }
+
+      var runtimeChanged = false;
+      if (_runtimeState != detail.runtimeState) {
+        _runtimeState = detail.runtimeState;
+        runtimeChanged = true;
+      }
+      if (detail.contextUsage != null && _contextUsage != detail.contextUsage) {
+        _contextUsage = detail.contextUsage;
+        runtimeChanged = true;
+      }
+      if (runtimeChanged) {
+        _lastIsStreaming = isStreaming;
+        _runtimeNotifier.notify();
+      }
+
+      final prevConv = activeConversation;
+      if (prevConv != detail.conversation) {
+        _upsertConversation(detail.conversation);
+        _conversationsNotifier.notify();
+      }
     } catch (_) {}
   }
 
@@ -1954,7 +2002,8 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  List<ChatMessage> _mergeMessagesWithLive(
+  @visibleForTesting
+  static List<ChatMessage> mergeMessagesWithLive(
     List<ChatMessage> prev,
     List<ChatMessage> incoming,
     String conversationId,
@@ -1965,11 +2014,15 @@ class AppController extends ChangeNotifier {
     }
     final merged = incoming.map((m) {
       final existing = prevMap[m.id];
-      if (existing != null &&
-          existing.isStreaming &&
-          m.isStreaming &&
-          existing.completenessScore > m.completenessScore) {
-        return existing;
+      if (existing != null) {
+        if (existing == m) {
+          return existing;
+        }
+        if (existing.isStreaming &&
+            m.isStreaming &&
+            existing.completenessScore > m.completenessScore) {
+          return existing;
+        }
       }
       return m;
     }).toList();
