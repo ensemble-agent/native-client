@@ -23,6 +23,12 @@ struct _MyApplication {
   guint portal_sub_id;
   GDBusConnection* session_bus;
   bool current_dark_mode;
+  GdkMonitor* current_monitor;
+  gulong monitor_notify_id;
+  gulong monitor_added_id;
+  gulong monitor_removed_id;
+  gulong window_configure_id;
+  int current_refresh_mhz;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -260,6 +266,109 @@ static void on_portal_setting_changed(GDBusConnection* connection,
   }
 }
 
+static FlValue* build_display_info_value(MyApplication* self) {
+  FlValue* map = fl_value_new_map();
+  GdkMonitor* monitor = self->current_monitor;
+  if (!monitor && self->main_window) {
+    GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(self->main_window));
+    GdkDisplay* display = gdk_window ? gdk_window_get_display(gdk_window)
+                                     : gdk_display_get_default();
+    if (display && gdk_window) {
+      monitor = gdk_display_get_monitor_at_window(display, gdk_window);
+    } else if (display && gdk_display_get_n_monitors(display) > 0) {
+      monitor = gdk_display_get_monitor(display, 0);
+    }
+  }
+  int mhz = monitor ? gdk_monitor_get_refresh_rate(monitor) : 0;
+  double hz = mhz > 0 ? mhz / 1000.0 : 0.0;
+  GdkDisplay* display = gdk_display_get_default();
+  int n_monitors = display ? gdk_display_get_n_monitors(display) : 0;
+  const gchar* model = monitor ? gdk_monitor_get_model(monitor) : nullptr;
+  fl_value_set_string_take(map, "platform", fl_value_new_string("linux"));
+  fl_value_set_string_take(map, "refreshRateMhz", fl_value_new_int(mhz));
+  fl_value_set_string_take(map, "refreshRateHz", fl_value_new_float(hz));
+  fl_value_set_string_take(map, "monitorCount", fl_value_new_int(n_monitors));
+  if (model) {
+    fl_value_set_string_take(map, "monitorModel", fl_value_new_string(model));
+  }
+  // Note: Flutter 3.50.3's FlDisplayMonitor already passes gdk_monitor_get_refresh_rate
+  // via FlutterEngineNotifyDisplayUpdate, but fl_engine.cc leaves
+  // FlutterProjectArgs.vsync_callback == nullptr, so the engine falls back to
+  // VsyncWaiterFallback (60 Hz). Tracked in flutter/flutter#183703, #191245, #196776.
+  fl_value_set_string_take(
+      map, "note",
+      fl_value_new_string(
+          "GTK embedder passes monitor Hz to FlutterEngineNotifyDisplayUpdate, "
+          "but stable Flutter 3.50.3 fl_engine.cc leaves vsync_callback unset "
+          "(60 Hz fallback; see flutter/flutter#196776)."));
+  return map;
+}
+
+static void on_monitor_notify(GObject* object,
+                              GParamSpec* pspec,
+                              gpointer user_data);
+
+static void refresh_window_monitor(MyApplication* self, bool notify_dart) {
+  if (!self->main_window) return;
+  GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(self->main_window));
+  GdkDisplay* display = gdk_window ? gdk_window_get_display(gdk_window)
+                                   : gdk_display_get_default();
+  if (!display) return;
+  GdkMonitor* monitor = gdk_window
+                            ? gdk_display_get_monitor_at_window(display, gdk_window)
+                            : (gdk_display_get_n_monitors(display) > 0
+                                   ? gdk_display_get_monitor(display, 0)
+                                   : nullptr);
+
+  if (self->current_monitor != monitor) {
+    if (self->current_monitor && self->monitor_notify_id) {
+      g_signal_handler_disconnect(self->current_monitor, self->monitor_notify_id);
+      self->monitor_notify_id = 0;
+    }
+    g_clear_object(&self->current_monitor);
+    if (monitor) {
+      self->current_monitor = GDK_MONITOR(g_object_ref(monitor));
+      self->monitor_notify_id = g_signal_connect(
+          monitor, "notify::refresh-rate", G_CALLBACK(on_monitor_notify), self);
+    }
+  }
+
+  int mhz = monitor ? gdk_monitor_get_refresh_rate(monitor) : 0;
+  if (mhz != self->current_refresh_mhz) {
+    self->current_refresh_mhz = mhz;
+    if (notify_dart && self->window_channel) {
+      g_autoptr(FlValue) info = build_display_info_value(self);
+      fl_method_channel_invoke_method(self->window_channel, "displayInfoChanged",
+                                      info, nullptr, nullptr, nullptr);
+    }
+  }
+}
+
+static void on_monitor_notify(GObject* object,
+                              GParamSpec* pspec,
+                              gpointer user_data) {
+  (void)object;
+  (void)pspec;
+  refresh_window_monitor(MY_APPLICATION(user_data), true);
+}
+
+static gboolean on_window_configure_event(GtkWidget* widget,
+                                          GdkEvent* event,
+                                          gpointer user_data) {
+  (void)widget;
+  (void)event;
+  refresh_window_monitor(MY_APPLICATION(user_data), true);
+  return FALSE;
+}
+
+static void on_display_monitors_changed(GdkDisplay* display,
+                                        GdkMonitor* monitor,
+                                        gpointer user_data) {
+  (void)display;
+  (void)monitor;
+  refresh_window_monitor(MY_APPLICATION(user_data), true);
+}
+
 static void window_channel_call_cb(FlMethodChannel* channel,
                                    FlMethodCall* method_call,
                                    gpointer user_data) {
@@ -283,6 +392,10 @@ static void window_channel_call_cb(FlMethodChannel* channel,
     bool dark = query_system_dark_mode(self);
     g_autoptr(FlValue) result = fl_value_new_bool(dark);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  } else if (std::strcmp(method, "getDisplayInfo") == 0) {
+    refresh_window_monitor(self, false);
+    g_autoptr(FlValue) info = build_display_info_value(self);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(info));
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }
@@ -294,6 +407,7 @@ static void on_window_realize(GtkWidget* widget, gpointer user_data) {
   (void)widget;
   MyApplication* self = MY_APPLICATION(user_data);
   apply_x11_theme_variant(self->main_window, self->current_dark_mode);
+  refresh_window_monitor(self, true);
 }
 
 // Called when first Flutter frame received.
@@ -350,6 +464,17 @@ static void my_application_activate(GApplication* application) {
   gtk_window_set_default_size(window, 1280, 720);
   gtk_window_set_title(window, "Ensemble");
   g_signal_connect(window, "realize", G_CALLBACK(on_window_realize), self);
+  self->window_configure_id = g_signal_connect(
+      window, "configure-event", G_CALLBACK(on_window_configure_event), self);
+  GdkDisplay* default_display = gdk_display_get_default();
+  if (default_display) {
+    self->monitor_added_id = g_signal_connect(
+        default_display, "monitor-added",
+        G_CALLBACK(on_display_monitors_changed), self);
+    self->monitor_removed_id = g_signal_connect(
+        default_display, "monitor-removed",
+        G_CALLBACK(on_display_monitors_changed), self);
+  }
 
   // Native GTK HeaderBar so GNOME dark mode & window controls integrate directly.
   GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
@@ -432,6 +557,26 @@ static void my_application_shutdown(GApplication* application) {
   }
   g_clear_object(&self->gnome_interface_settings);
   g_clear_object(&self->session_bus);
+  if (self->current_monitor && self->monitor_notify_id) {
+    g_signal_handler_disconnect(self->current_monitor, self->monitor_notify_id);
+    self->monitor_notify_id = 0;
+  }
+  g_clear_object(&self->current_monitor);
+  GdkDisplay* default_display = gdk_display_get_default();
+  if (default_display) {
+    if (self->monitor_added_id) {
+      g_signal_handler_disconnect(default_display, self->monitor_added_id);
+      self->monitor_added_id = 0;
+    }
+    if (self->monitor_removed_id) {
+      g_signal_handler_disconnect(default_display, self->monitor_removed_id);
+      self->monitor_removed_id = 0;
+    }
+  }
+  if (self->main_window && self->window_configure_id) {
+    g_signal_handler_disconnect(self->main_window, self->window_configure_id);
+    self->window_configure_id = 0;
+  }
   g_clear_object(&self->window_channel);
   g_clear_object(&self->css_provider);
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);

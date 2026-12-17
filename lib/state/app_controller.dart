@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import '../models/ensemble_types.dart';
+import '../services/display_refresh_logger.dart';
 import '../services/ensemble_api_client.dart';
 import '../services/ensemble_ws_client.dart';
 import '../services/storage_service.dart';
@@ -321,6 +322,8 @@ class AppController extends ChangeNotifier {
           _setDarkModeValue(next);
           await _syncWindowThemeToNative();
         }
+      } else if (call.method == 'displayInfoChanged') {
+        DisplayRefreshLogger.instance.handleNativeDisplayChanged(call.arguments);
       }
       return null;
     });

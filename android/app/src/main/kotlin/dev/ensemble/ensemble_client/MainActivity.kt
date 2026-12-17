@@ -4,12 +4,23 @@ import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.util.Log
+import android.view.Display
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -24,6 +35,21 @@ class MainActivity : FlutterActivity() {
     private val audioRunning = AtomicBoolean(false)
     private val needsPrebuffer = AtomicBoolean(true)
     private val prebufferTargetBytes = 5760 // ~120ms @ 24kHz mono PCM16
+    private var displayListener: DisplayManager.DisplayListener? = null
+    private var hookedSurfaceView: SurfaceView? = null
+    private var requestedRefreshRate: Float = 0f
+
+    private val surfaceCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            applySurfaceFrameRate(holder.surface)
+        }
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            applySurfaceFrameRate(holder.surface)
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {}
+    }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine {
         return EnsembleApplication.ensureWarmEngine(context)
@@ -99,22 +125,47 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WINDOW_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getDisplayInfo" -> result.success(buildDisplayInfoMap())
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        registerDisplayListener()
         enableHighRefreshRate()
         handleAssistantIntent(intent)
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        enableHighRefreshRate()
+        hookFlutterSurfaceView()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enableHighRefreshRate()
+        hookFlutterSurfaceView()
+    }
+
+    private fun resolveActiveDisplay(): Display? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display ?: @Suppress("DEPRECATION") windowManager.defaultDisplay
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        }
+    }
+
     private fun enableHighRefreshRate() {
         try {
-            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display ?: @Suppress("DEPRECATION") windowManager.defaultDisplay
-            } else {
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay
-            } ?: return
+            val activeDisplay = resolveActiveDisplay() ?: return
             val currentMode = activeDisplay.mode
             val highestMode = activeDisplay.supportedModes
                 .filter {
@@ -123,12 +174,100 @@ class MainActivity : FlutterActivity() {
                 }
                 .maxByOrNull { it.refreshRate }
                 ?: activeDisplay.supportedModes.maxByOrNull { it.refreshRate }
-            if (highestMode != null && highestMode.modeId != currentMode.modeId) {
+            if (highestMode != null) {
+                requestedRefreshRate = highestMode.refreshRate
                 val params = window.attributes
-                params.preferredDisplayModeId = highestMode.modeId
-                window.attributes = params
+                var changed = false
+                if (params.preferredDisplayModeId != highestMode.modeId) {
+                    params.preferredDisplayModeId = highestMode.modeId
+                    changed = true
+                }
+                if (params.preferredRefreshRate != highestMode.refreshRate) {
+                    params.preferredRefreshRate = highestMode.refreshRate
+                    changed = true
+                }
+                if (changed) {
+                    window.attributes = params
+                }
+                if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                    Log.d(
+                        "EnsembleDisplay",
+                        "activeMode=${currentMode.refreshRate}Hz (id=${currentMode.modeId}), " +
+                            "highestMode=${highestMode.refreshRate}Hz (id=${highestMode.modeId}), " +
+                            "warmEngineCached=true",
+                    )
+                }
+            }
+            applySurfaceFrameRate(hookedSurfaceView?.holder?.surface)
+        } catch (_: Throwable) {}
+    }
+
+    private fun hookFlutterSurfaceView() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val decor = window?.decorView ?: return
+        val surfaceView = findSurfaceView(decor) ?: return
+        if (hookedSurfaceView !== surfaceView) {
+            hookedSurfaceView?.holder?.removeCallback(surfaceCallback)
+            hookedSurfaceView = surfaceView
+            surfaceView.holder.addCallback(surfaceCallback)
+        }
+        applySurfaceFrameRate(surfaceView.holder.surface)
+    }
+
+    private fun findSurfaceView(view: View): SurfaceView? {
+        if (view is SurfaceView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                val found = findSurfaceView(view.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun applySurfaceFrameRate(surface: Surface?) {
+        if (surface == null || !surface.isValid || requestedRefreshRate <= 0f) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                surface.setFrameRate(
+                    requestedRefreshRate,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    Surface.CHANGE_FRAME_RATE_ALWAYS,
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                surface.setFrameRate(
+                    requestedRefreshRate,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                )
             }
         } catch (_: Throwable) {}
+    }
+
+    private fun registerDisplayListener() {
+        if (displayListener != null) return
+        val dm = getSystemService(DisplayManager::class.java) ?: return
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {}
+            override fun onDisplayRemoved(displayId: Int) {}
+            override fun onDisplayChanged(displayId: Int) {
+                enableHighRefreshRate()
+            }
+        }
+        displayListener = listener
+        dm.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+    }
+
+    private fun buildDisplayInfoMap(): Map<String, Any> {
+        val activeDisplay = resolveActiveDisplay()
+        val currentMode = activeDisplay?.mode
+        val maxSupported = activeDisplay?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 0f
+        return mapOf(
+            "platform" to "android",
+            "refreshRateHz" to (currentMode?.refreshRate?.toDouble() ?: 0.0),
+            "maxSupportedHz" to maxSupported.toDouble(),
+            "activeModeId" to (currentMode?.modeId ?: -1),
+            "preferredDisplayModeId" to (window.attributes?.preferredDisplayModeId ?: 0),
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -262,6 +401,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        val dm = getSystemService(DisplayManager::class.java)
+        val listener = displayListener
+        displayListener = null
+        if (dm != null && listener != null) {
+            dm.unregisterDisplayListener(listener)
+        }
+        hookedSurfaceView?.holder?.removeCallback(surfaceCallback)
+        hookedSurfaceView = null
         stopLiveAudioTrack()
         super.onDestroy()
     }
@@ -303,6 +450,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         const val AUDIO_CHANNEL = "dev.ensemble.ensemble_client/audio"
+        const val WINDOW_CHANNEL = "dev.ensemble.ensemble_client/window"
         const val EXTRA_FROM_ASSISTANT = "ensemble.from_assistant"
         const val EXTRA_PROMPT = "ensemble.prompt"
         const val EXTRA_MODEL_ID = "ensemble.model_id"
