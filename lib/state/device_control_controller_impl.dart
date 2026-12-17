@@ -2,8 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:path_provider/path_provider.dart';
-
 import '../models/device_protocol.dart';
 import '../services/device/android_device_executor.dart';
 import '../services/device/approval_policy.dart';
@@ -30,7 +28,6 @@ class DeviceControlControllerImpl extends DeviceControlController {
     DevicePlatform? platformOverride,
     bool? supportedOverride,
     String? fallbackDeviceName,
-    Future<String> Function()? defaultWorkingDirectoryResolver,
     Duration approvalTimeout = kDefaultApprovalTimeout,
     Duration outputCoalesceInterval = kDefaultOutputCoalesceInterval,
   })  : _storage = storage,
@@ -43,7 +40,6 @@ class DeviceControlControllerImpl extends DeviceControlController {
         _platform = platformOverride ?? _detectPlatform(),
         _supported = supportedOverride ?? _detectSupported(),
         _fallbackDeviceName = _resolveFallbackName(fallbackDeviceName),
-        _defaultWorkingDirResolver = defaultWorkingDirectoryResolver,
         _approvalTimeout = approvalTimeout,
         _outputCoalesceInterval = outputCoalesceInterval,
         _deviceId = storage.getDeviceId() ?? '',
@@ -67,7 +63,6 @@ class DeviceControlControllerImpl extends DeviceControlController {
   final DevicePlatform _platform;
   final bool _supported;
   final String _fallbackDeviceName;
-  final Future<String> Function()? _defaultWorkingDirResolver;
   final Duration _approvalTimeout;
   final Duration _outputCoalesceInterval;
   late final DeviceExecutor _executor;
@@ -75,7 +70,6 @@ class DeviceControlControllerImpl extends DeviceControlController {
   bool _disposed = false;
   String? _userId;
   String _deviceId;
-  String? _defaultWorkingDirectory;
   DeviceControlSettings _settings;
   bool _registered = false;
   String? _registrationError;
@@ -159,7 +153,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
   String? get effectiveWorkingDirectory {
     final configured = _settings.workingDirectory?.trim();
     if (configured != null && configured.isNotEmpty) return configured;
-    return _defaultWorkingDirectory;
+    return null;
   }
 
   void _safeNotifyListeners() {
@@ -174,11 +168,6 @@ class DeviceControlControllerImpl extends DeviceControlController {
       final id = await _storage.getOrCreateDeviceId();
       if (_disposed) return;
       _deviceId = id;
-    }
-    if (_defaultWorkingDirectory == null) {
-      final dir = await _resolveDefaultWorkingDirectory();
-      if (_disposed) return;
-      _defaultWorkingDirectory ??= dir;
     }
     if (_capabilityStatus.isEmpty) {
       await _refreshCapabilitiesInternal();
@@ -197,11 +186,6 @@ class DeviceControlControllerImpl extends DeviceControlController {
     final deviceId = await _storage.getOrCreateDeviceId();
     if (_disposed) return;
     _deviceId = deviceId;
-    if (_defaultWorkingDirectory == null) {
-      final dir = await _resolveDefaultWorkingDirectory();
-      if (_disposed) return;
-      _defaultWorkingDirectory ??= dir;
-    }
     _settings = _storage.getDeviceControlSettings(
       userId,
       fallbackDeviceName: _fallbackDeviceName,
@@ -520,22 +504,6 @@ class DeviceControlControllerImpl extends DeviceControlController {
         approvalMode: _settings.approvalMode,
       ),
     );
-  }
-
-  Future<String> _resolveDefaultWorkingDirectory() async {
-    if (_defaultWorkingDirResolver != null) {
-      return _defaultWorkingDirResolver();
-    }
-    if (Platform.isAndroid) {
-      try {
-        final dir = await getApplicationDocumentsDirectory();
-        return dir.path;
-      } catch (_) {}
-    }
-    final home =
-        Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
-    if (home != null && home.isNotEmpty) return home;
-    return Directory.current.path;
   }
 
   Future<void> _handleToolCall(DeviceToolCall call) async {

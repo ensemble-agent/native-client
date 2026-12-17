@@ -402,39 +402,41 @@ void main() {
       );
     });
 
-    test('approve_all session grant does not allow ungranted chained commands or substitution', () {
+    test('approve_all always asks for every tool except device_info even with session grants (#27)', () {
       final policy = ApprovalPolicy();
       final settings = DeviceControlSettings.defaults('Host').copyWith(
         enabled: true,
         approvalMode: ApprovalMode.approveAll,
+        workingDirectory: Directory.systemTemp.path,
       );
       final workDir = Directory.systemTemp.path;
 
       policy.grantForConversation('c_1', 'shell_exec', 'ls');
+      policy.grantForConversation('c_1', 'shell_exec', 'echo');
+      policy.grantForConversation('c_1', 'fs_delete', null);
+      policy.grantForConversation('c_1', 'fs_write', null);
+      policy.grantForConversation('c_1', 'fs_read', null);
+
       expect(
-        policy.evaluate(
-          _call('shell_exec', args: {'command': 'ls -la'}),
-          settings,
-          effectiveWorkingDirectory: workDir,
-        ).kind,
+        policy.evaluate(_call('device_info'), settings, effectiveWorkingDirectory: workDir).kind,
         PolicyOutcomeKind.allow,
       );
-      expect(
-        policy.evaluate(
-          _call('shell_exec', args: {'command': 'ls && python3 -c "print(1)"'}),
-          settings,
-          effectiveWorkingDirectory: workDir,
-        ).kind,
-        PolicyOutcomeKind.needsApproval,
-      );
-      expect(
-        policy.evaluate(
-          _call('shell_exec', args: {'command': r'ls $(whoami)'}),
-          settings,
-          effectiveWorkingDirectory: workDir,
-        ).kind,
-        PolicyOutcomeKind.needsApproval,
-      );
+
+      for (final call in [
+        _call('shell_exec', args: {'command': 'ls -la'}),
+        _call('shell_exec', args: {'command': 'echo hi'}),
+        _call('shell_exec', args: {'command': 'ls && python3 -c "print(1)"'}),
+        _call('shell_exec', args: {'command': r'ls $(whoami)'}),
+        _call('fs_delete', args: {'path': '$workDir/x'}),
+        _call('fs_write', args: {'path': '/tmp/x', 'content': 'a'}),
+        _call('fs_read', args: {'path': '$workDir/x'}),
+      ]) {
+        expect(
+          policy.evaluate(call, settings, effectiveWorkingDirectory: workDir).kind,
+          PolicyOutcomeKind.needsApproval,
+          reason: '${call.tool} ${call.args}',
+        );
+      }
     });
 
     test('null or empty shell_exec grant never creates a wildcard (#13)', () {
@@ -504,7 +506,7 @@ void main() {
       }
     });
 
-    test('dangerous pattern normalisation catches quoted flags, split/long flags, continuations, and paths (#16)', () {
+    test('dangerous pattern normalisation catches quoted flags, GNU abbreviations, wrappers, and paths (#16 #25 #26)', () async {
       const dangerousProbes = <String>[
         'rm -r --force /',
         'rm --recursive -f /',
@@ -513,17 +515,45 @@ void main() {
         "rm '-r' '-f' /",
         '/bin/rm -rf /',
         'rm -r \\\n--force /',
+        'rm --recurs --forc /',
+        'rm -r --forc /',
+        'rm --f /',
+        'rmdir --ignore /tmp/x',
         '/usr/bin/su root -c id',
         '../../bin/su -',
         'chmod --recursive 777 /',
+        'chmod --recurs 777 /',
         'chmod 777 --recursive /',
         '/bin/chmod -Rv 777 /',
         'chown --recursive root:root /tmp/x',
+        'chown --recurs root:root /tmp/x',
+        'chgrp --recurs staff /tmp/x',
+        'dd --anything',
+        'shred -f /tmp/x',
+        'shred --remove /tmp/x',
+        'truncate --size=0 /tmp/x',
+        'mv -f a b',
+        'mv --forc a b',
+        'kill -r 1',
+        'pkill -f foo',
+        'killall --exact foo',
+        'git push --force',
+        'git push -f',
+        'git push --forc',
+        'git reset --hard',
+        'git clean -fd',
+        'git clean --forc',
+        'git -C sub push --force',
         'cat script.txt | ../../bin/sh',
         'cat script.txt | /usr/bin/bash',
         'env /usr/bin/su root -c id',
+        'env --argv0 fake /bin/rm -r --force /',
+        'env -a fake /bin/rm -r --force /',
         'env /bin/rm -r --force /',
         'timeout 5 /bin/rm -r --force /',
+        "builtin eval 'rm -r --force /'",
+        'xargs /bin/rm -r --force /',
+        'find . -exec /bin/rm -rf / ;',
         '2>&1 rm -r --force /',
         '2>&1 /usr/bin/su root -c id',
       ];
@@ -537,7 +567,10 @@ void main() {
       }
     });
 
-    test('table-driven shell_exec decisions across simple commands, redirections, inline interpreters, chains, grants, and cwd', () {
+    test('table-driven shell_exec decisions across allowlist-shape, wrappers, interpreters, globs, expansions, grants, and cwd (#13-#17 #23-#27)', () async {
+      final escapeLink = Link('$workDir/escape_link');
+      await escapeLink.create(outsideDir);
+
       final policy = ApprovalPolicy();
       final settings = DeviceControlSettings.defaults('Host').copyWith(
         enabled: true,
@@ -545,26 +578,79 @@ void main() {
         workingDirectory: workDir,
       );
 
-      // Grant tokens that might otherwise be tempted to bypass checks.
-      policy.grantForConversation('c_granted', 'shell_exec', 'echo');
-      policy.grantForConversation('c_granted', 'shell_exec', 'ls');
-      policy.grantForConversation('c_granted', 'shell_exec', 'rm');
-      policy.grantForConversation('c_granted', 'shell_exec', 'su');
-      policy.grantForConversation('c_granted', 'shell_exec', '/usr/bin/su');
-      policy.grantForConversation('c_granted', 'shell_exec', 'chmod');
-      policy.grantForConversation('c_granted', 'shell_exec', 'bash');
-      policy.grantForConversation('c_granted', 'shell_exec', 'sh');
-      policy.grantForConversation('c_granted', 'shell_exec', 'powershell');
-      policy.grantForConversation('c_granted', 'shell_exec', 'iex');
-      policy.grantForConversation('c_granted', 'shell_exec', 'eval');
-      policy.grantForConversation('c_granted', 'shell_exec', 'exec');
-      policy.grantForConversation('c_granted', 'shell_exec', 'source');
-      policy.grantForConversation('c_granted', 'shell_exec', '.');
-      policy.grantForConversation('c_granted', 'shell_exec', 'env');
-      policy.grantForConversation('c_granted', 'shell_exec', 'timeout');
-      policy.grantForConversation('c_granted', 'shell_exec', 'cmd');
-      policy.grantForConversation('c_granted', 'shell_exec', '2>&1');
-      policy.grantForConversation('c_granted', 'shell_exec', 'custom_ok');
+      // Grant tokens across plain tools, wrappers, interpreters, and dangerous commands.
+      for (final tok in [
+        'echo',
+        'ls',
+        'rm',
+        'rmdir',
+        'su',
+        '/usr/bin/su',
+        'chmod',
+        'chown',
+        'chgrp',
+        'mv',
+        'shred',
+        'truncate',
+        'kill',
+        'pkill',
+        'killall',
+        'bash',
+        'sh',
+        'zsh',
+        'fish',
+        'python3',
+        'node',
+        'deno',
+        'bun',
+        'ruby',
+        'perl',
+        'php',
+        'lua',
+        'Rscript',
+        'osascript',
+        'powershell',
+        'pwsh',
+        'iex',
+        'Start-Process',
+        'Invoke-Expression',
+        'Invoke-WebRequest',
+        'eval',
+        'exec',
+        'source',
+        '.',
+        'env',
+        'command',
+        'builtin',
+        'nice',
+        'nohup',
+        'timeout',
+        'time',
+        'xargs',
+        'find',
+        'stdbuf',
+        'setsid',
+        'chroot',
+        'watch',
+        'parallel',
+        'script',
+        'busybox',
+        'cmd',
+        'start',
+        '2>&1',
+        'custom_ok',
+      ]) {
+        policy.grantForConversation('c_granted', 'shell_exec', tok);
+      }
+
+      // Wrappers and interpreters must not be granted via chat grants (#26).
+      expect(policy.hasSessionGrant('c_granted', 'shell_exec', 'env'), isFalse);
+      expect(policy.hasSessionGrant('c_granted', 'shell_exec', 'builtin'), isFalse);
+      expect(policy.hasSessionGrant('c_granted', 'shell_exec', 'xargs'), isFalse);
+      expect(policy.hasSessionGrant('c_granted', 'shell_exec', 'find'), isFalse);
+      expect(policy.hasSessionGrant('c_granted', 'shell_exec', 'bash'), isFalse);
+      expect(policy.hasSessionGrant('c_granted', 'shell_exec', 'python3'), isFalse);
+      expect(policy.hasSessionGrant('c_granted', 'shell_exec', 'custom_ok'), isTrue);
 
       final cases = <({
         String label,
@@ -574,10 +660,74 @@ void main() {
         String conversationId,
         PolicyOutcomeKind expected,
       })>[
-        // Simple commands -> allow
+        // Usability set (#6) -> allow
         (
-          label: 'simple allowlisted ls',
+          label: 'usability: git status',
+          command: 'git status',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: git log',
+          command: 'git log --oneline -n 10',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: git diff',
+          command: 'git diff --stat',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: ls -la',
           command: 'ls -la',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: flutter test',
+          command: 'flutter test',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: ./gradlew assembleDebug',
+          command: './gradlew assembleDebug',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: npm run build 2>&1',
+          command: 'npm run build 2>&1',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: git log | head',
+          command: 'git log | head',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: cat | tail | wc | grep | rg',
+          command: 'cat README.md | grep flutter | tail -n 5 | wc -l && rg TODO lib',
           cwd: null,
           effectiveWorkDir: workDir,
           conversationId: 'c_1',
@@ -616,36 +766,500 @@ void main() {
           expected: PolicyOutcomeKind.allow,
         ),
         (
-          label: 'non-inline python3 script allowed',
-          command: 'python3 script.py',
+          label: 'interpreter relative script inside cwd allowed (python3)',
+          command: 'python3 script.py --verbose',
           cwd: null,
           effectiveWorkDir: workDir,
           conversationId: 'c_1',
           expected: PolicyOutcomeKind.allow,
         ),
         (
-          label: 'python3 -m module with -c flag for module allowed',
-          command: 'python3 -m pytest -c pytest.ini',
+          label: 'interpreter relative nested script inside cwd allowed (node)',
+          command: 'node scripts/app.js --port 3000',
           cwd: null,
           effectiveWorkDir: workDir,
           conversationId: 'c_1',
           expected: PolicyOutcomeKind.allow,
         ),
         (
-          label: 'non-inline node script allowed',
-          command: 'node app.js',
-          cwd: null,
-          effectiveWorkDir: workDir,
-          conversationId: 'c_1',
-          expected: PolicyOutcomeKind.allow,
-        ),
-        (
-          label: 'granted simple command inside workDir allowed',
+          label: 'granted plain command inside workDir allowed',
           command: 'custom_ok --flag',
           cwd: workDir,
           effectiveWorkDir: workDir,
           conversationId: 'c_granted',
           expected: PolicyOutcomeKind.allow,
+        ),
+
+        // #23: Expansions, globs, brackets, tilde, backticks, backslash escapes -> ASK
+        (
+          label: '#23 python3 unbraced \$IFS -c',
+          command: r'python3 $IFS -c "print(42)"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#23 python3 glued \$IFS-c',
+          command: r'python3 $IFS-c "print(42)"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#23 python3 \$UNSET -c',
+          command: r'python3 $UNSET -c "print(42)"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#23 node \$IFS -e',
+          command: r'node $IFS -e "console.log(42)"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#23 node glued \$IFS-e',
+          command: r'node $IFS-e "console.log(42)"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#23 braced \${IFS} expansion',
+          command: r'echo ${IFS}',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#23 double-quoted \$HOME expansion',
+          command: r'echo "$HOME"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#23 single-quoted dollar token fails closed',
+          command: r"echo '$HOME'",
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'glob * in token asks',
+          command: 'ls *.dart',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'glob ? in token asks',
+          command: 'ls ?.txt',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'glob [ in token asks',
+          command: 'ls [a-z].txt',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'tilde ~ in token asks',
+          command: 'ls ~/secret',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'backslash escape in token asks (b\\ash)',
+          command: r'b\ash script.sh',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'backslash escape in flag asks (python3 \\-c)',
+          command: r'python3 \-c "print(1)"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+
+        // #26 & 1(b): Wrappers/launchers always ASK (never unwrapped, never granted)
+        (
+          label: '#26 env --argv0 fake bash -c id',
+          command: 'env --argv0 fake bash -c id',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#26 env -a fake bash -c id',
+          command: 'env -a fake bash -c id',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#26 env \$UNSET bash -c id',
+          command: r'env $UNSET bash -c id',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#26 env plain ls still asks',
+          command: 'env ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#26 builtin eval rm -r --force /',
+          command: "builtin eval 'rm -r --force /'",
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#26 builtin eval id',
+          command: "builtin eval 'id'",
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#26 xargs /bin/rm -r --force /',
+          command: 'xargs /bin/rm -r --force /',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#26 xargs bash -c id',
+          command: 'xargs bash -c id',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#26 find -exec bash -c id',
+          command: r'find . -exec bash -c id \;',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#26 find -exec /bin/sh -c id',
+          command: r'find . -exec /bin/sh -c id \;',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: command ls',
+          command: 'command ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: nice ls',
+          command: 'nice ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: nohup ls',
+          command: 'nohup ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: timeout 5 ls',
+          command: 'timeout 5 ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: time ls',
+          command: 'time ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: stdbuf -o0 ls',
+          command: 'stdbuf -o0 ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: setsid ls',
+          command: 'setsid ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: chroot / ls',
+          command: 'chroot / ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: watch ls',
+          command: 'watch ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: parallel echo',
+          command: 'parallel echo',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: script out.log',
+          command: 'script out.log',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'wrapper: busybox ls',
+          command: 'busybox ls',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'launcher: Start-Process',
+          command: 'Start-Process calc',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'launcher: Invoke-WebRequest',
+          command: 'Invoke-WebRequest https://example.com',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'launcher: start cmd',
+          command: 'start notepad',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+
+        // 1(c) & #26: Interpreters without relative-in-cwd script or with leading - -> ASK
+        (
+          label: 'interpreter python3 -m pytest asks (leading -)',
+          command: 'python3 -m pytest -c pytest.ini',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter bare python3 asks (no script)',
+          command: 'python3',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter python3 - asks',
+          command: 'python3 -',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter python3 absolute script path asks',
+          command: 'python3 /tmp/script.py',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter python3 ../ escape asks',
+          command: 'python3 ../outside/script.py',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter python3 symlink escape asks',
+          command: 'python3 escape_link/script.py',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter granted bash script.sh still asks (grant never applies to interpreters)',
+          command: 'bash script.sh',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter granted ruby script.rb still asks',
+          command: 'ruby script.rb',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter deno eval asks',
+          command: 'deno eval "console.log(1)"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter osascript -e asks',
+          command: 'osascript -e "beep"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter Rscript -e asks',
+          command: 'Rscript -e "1+1"',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+
+        // #25: Dangerous option abbreviations & commands ask even with chat grants
+        (
+          label: '#25 rm --recurs --forc /',
+          command: 'rm --recurs --forc /',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#25 rm -r --forc /',
+          command: 'rm -r --forc /',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#25 chmod --recurs 777 /',
+          command: 'chmod --recurs 777 /',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#25 chown --recurs root:root /tmp/x',
+          command: 'chown --recurs root:root /tmp/x',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#25 git push --force asks even though git is allowlisted',
+          command: 'git push --force',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#25 git push -f asks',
+          command: 'git push -f',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#25 git reset --hard asks',
+          command: 'git reset --hard',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#25 git clean -fd asks',
+          command: 'git clean -fd',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
         ),
 
         // #14: Redirections force ASK (even with session grant)

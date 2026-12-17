@@ -171,7 +171,6 @@ void main() {
         platformOverride: DevicePlatform.linux,
         supportedOverride: true,
         fallbackDeviceName: 'TestBox',
-        defaultWorkingDirectoryResolver: () async => Directory.systemTemp.path,
       );
       addTearDown(controller.dispose);
 
@@ -274,13 +273,15 @@ void main() {
         executor: executor,
         platformOverride: DevicePlatform.linux,
         supportedOverride: true,
-        defaultWorkingDirectoryResolver: () async => Directory.systemTemp.path,
         approvalTimeout: approvalTimeout,
         outputCoalesceInterval: outputCoalesceInterval,
       );
       await controller.setUser('u_1');
       await controller.updateSettings(
-        controller.settings.copyWith(enabled: true),
+        controller.settings.copyWith(
+          enabled: true,
+          workingDirectory: Directory.systemTemp.path,
+        ),
       );
       await controller.onWsConnected(false);
       controller.handleWsMessage({
@@ -598,7 +599,6 @@ void main() {
         executor: ShellFsExecutor(),
         platformOverride: DevicePlatform.linux,
         supportedOverride: true,
-        defaultWorkingDirectoryResolver: () async => tempDir.path,
       );
       addTearDown(ctrl.dispose);
       await ctrl.setUser('u_1');
@@ -658,6 +658,122 @@ void main() {
       await _pumpUntil(
         () => sent.any((m) => m['requestId'] == 'req_curl_after'),
       );
+    });
+
+    test('no workingDirectory configured forces confirm_risky approval for shell_exec and fs_write (#24)', () async {
+      final tempDir = await Directory.systemTemp.createTemp('ctrl_no_wd_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final executed = <String>[];
+      final ctrl = DeviceControlControllerImpl(
+        storage: storage,
+        sendWs: sent.add,
+        isWsConnected: () => true,
+        serverOriginProvider: () => Uri.parse('https://ensemble.example.com'),
+        sessionCookieProvider: () => 'sid=abc',
+        executor: _FakeExecutor(
+          supportedTools: const {'device_info', 'shell_exec', 'fs_write'},
+          onExecute: (call, ctx) async {
+            executed.add('${call.tool}:${ctx.workingDirectory}');
+            return DeviceToolResult.text('ok');
+          },
+        ),
+        platformOverride: DevicePlatform.linux,
+        supportedOverride: true,
+      );
+      addTearDown(ctrl.dispose);
+
+      await ctrl.setUser('u_1');
+      await ctrl.updateSettings(
+        ctrl.settings.copyWith(enabled: true, clearWorkingDirectory: true),
+      );
+      await ctrl.onWsConnected(false);
+      await ctrl.setAttached('c_1', true);
+      sent.clear();
+
+      expect(ctrl.effectiveWorkingDirectory, isNull);
+
+      // Even allowlisted 'ls' must ask when workingDirectory is null.
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_no_wd_ls',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'ls'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      expect(executed, isEmpty);
+      ctrl.resolveApproval('req_no_wd_ls', ApprovalDecision.deny);
+      await _pumpUntil(
+        () => sent.any((m) => m['requestId'] == 'req_no_wd_ls'),
+      );
+
+      // fs_write also asks when workingDirectory is null, and runs unconstrained once approved.
+      final targetPath = '${tempDir.path}/unconstrained.txt';
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_no_wd_write',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'fs_write',
+        'args': {'path': targetPath, 'content': 'ok'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      expect(executed, isEmpty);
+      ctrl.resolveApproval('req_no_wd_write', ApprovalDecision.allowOnce);
+      await _pumpUntil(
+        () => sent.any((m) => m['requestId'] == 'req_no_wd_write'),
+      );
+      expect(executed, ['fs_write:null']);
+    });
+
+    test('approve_all prompts on every tool except device_info even after allowForChat (#27)', () async {
+      final executed = <String>[];
+      final ctrl = await createReadyController(
+        executor: _FakeExecutor(
+          onExecute: (call, ctx) async {
+            executed.add('${call.tool}:${call.args}');
+            return DeviceToolResult.text('ok');
+          },
+        ),
+      );
+      addTearDown(ctrl.dispose);
+
+      await ctrl.updateSettings(
+        ctrl.settings.copyWith(approvalMode: ApprovalMode.approveAll),
+      );
+      sent.clear();
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'aa_1',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'echo hi'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      ctrl.resolveApproval('aa_1', ApprovalDecision.allowForChat);
+      await _pumpUntil(() => sent.any((m) => m['requestId'] == 'aa_1'));
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'aa_2',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'echo bye'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      expect(ctrl.pendingApprovals.single.id, 'aa_2');
+      expect(executed.length, 1);
+      ctrl.resolveApproval('aa_2', ApprovalDecision.deny);
+      await _pumpUntil(() => sent.any((m) => m['requestId'] == 'aa_2'));
     });
   });
 

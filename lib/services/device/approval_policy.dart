@@ -56,7 +56,7 @@ abstract final class PathScope {
       path = baseDirectory ?? Directory.current.path;
     }
 
-    if (!_isAbsolute(path, isWin)) {
+    if (!isAbsolutePath(path, isWindowsOverride: isWin)) {
       final base = (baseDirectory != null && baseDirectory.isNotEmpty)
           ? baseDirectory
           : Directory.current.path;
@@ -66,6 +66,11 @@ abstract final class PathScope {
     }
 
     return _canonicalizeAbsolute(path, isWin, depth: 0);
+  }
+
+  static bool isAbsolutePath(String path, {bool? isWindowsOverride}) {
+    final isWin = isWindowsOverride ?? Platform.isWindows;
+    return _isAbsolute(path, isWin);
   }
 
   static bool isWithinDirectory(
@@ -262,11 +267,13 @@ class _ShellToken {
     required this.value,
     required this.isPureUnquoted,
     required this.hadUnquotedRedirection,
+    required this.hadBackslashEscape,
   });
 
   final String value;
   final bool isPureUnquoted;
   final bool hadUnquotedRedirection;
+  final bool hadBackslashEscape;
 }
 
 class _ShellSegment {
@@ -323,9 +330,8 @@ class ApprovalPolicy {
   static final RegExp _shortFlagsClusterPattern = RegExp(r'^-[A-Za-z]{2,}$');
   static final RegExp _pythonExecutablePattern =
       RegExp(r'^python(?:\d+(?:\.\d+)*)?$');
-  static final RegExp _powershellInlineFlagPattern = RegExp(
-    r'^[-/](?:c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?)?)?)?)?)?)?)?|ec)$',
-  );
+  static final RegExp _luaExecutablePattern =
+      RegExp(r'^lua(?:jit|\d+(?:\.\d+)*)?$');
 
   static const Set<String> _dangerousEnvVars = <String>{
     'PATH',
@@ -352,14 +358,94 @@ class ApprovalPolicy {
     'tcsh',
   };
 
-  static const Set<String> _wrapperExecutables = <String>{
+  static const Set<String> _otherInterpreters = <String>{
+    'node',
+    'nodejs',
+    'deno',
+    'bun',
+    'ruby',
+    'perl',
+    'php',
+    'rscript',
+    'osascript',
+  };
+
+  static const Set<String> _wrapperOrLauncherExecutables = <String>{
     'env',
     'command',
-    'nohup',
+    'builtin',
+    'exec',
     'nice',
+    'nohup',
+    'timeout',
+    'time',
+    'xargs',
+    'find',
+    'sudo',
+    'doas',
+    'su',
+    'stdbuf',
+    'setsid',
+    'chroot',
+    'watch',
+    'parallel',
+    'script',
+    'busybox',
+    'cmd',
+    'start',
+    'powershell',
+    'pwsh',
+    'start-process',
+    'iex',
+    'icm',
+    'saps',
+    'eval',
+    'source',
+    '.',
+  };
+
+  static const Set<String> _unwrapExecutables = <String>{
+    'env',
+    'command',
+    'builtin',
+    'exec',
+    'nice',
+    'nohup',
     'timeout',
     'time',
     'stdbuf',
+    'setsid',
+    'xargs',
+  };
+
+  static const Set<String> _alwaysDangerousExecutables = <String>{
+    'sudo',
+    'doas',
+    'su',
+    'shutdown',
+    'reboot',
+    'diskpart',
+    'bcdedit',
+    'format-volume',
+    'mkfs',
+  };
+
+  static const Set<String> _dangerousOptionCommands = <String>{
+    'rm',
+    'rmdir',
+    'chmod',
+    'chown',
+    'chgrp',
+    'dd',
+    'shred',
+    'truncate',
+    'mv',
+    'kill',
+    'pkill',
+    'killall',
+    'shutdown',
+    'reboot',
+    'mkfs',
   };
 
   static const Set<String> _powershellCommands = <String>{
@@ -378,8 +464,14 @@ class ApprovalPolicy {
   ) {
     final trimmed = firstCommandToken?.trim();
     if (tool == 'shell_exec') {
-      // A missing/empty first token for shell_exec can never create a grant.
+      // Missing/empty tokens, wrappers, interpreters, and always-dangerous
+      // commands can never receive a chat grant.
       if (trimmed == null || trimmed.isEmpty) return;
+      if (_isWrapperOrLauncher(trimmed) ||
+          _isInterpreter(trimmed) ||
+          _isAlwaysDangerousExecutable(trimmed)) {
+        return;
+      }
       _sessionGrantsByConv
           .putIfAbsent(conversationId, () => <_SessionGrantKey>{})
           .add(_SessionGrantKey(tool, trimmed));
@@ -405,6 +497,11 @@ class ApprovalPolicy {
     final trimmed = firstCommandToken?.trim();
     if (tool == 'shell_exec') {
       if (trimmed == null || trimmed.isEmpty) return false;
+      if (_isWrapperOrLauncher(trimmed) ||
+          _isInterpreter(trimmed) ||
+          _isAlwaysDangerousExecutable(trimmed)) {
+        return false;
+      }
       return grants.contains(_SessionGrantKey(tool, trimmed));
     }
     final token = trimmed != null && trimmed.isNotEmpty ? trimmed : null;
@@ -417,6 +514,27 @@ class ApprovalPolicy {
 
   void clearAllGrants() {
     _sessionGrantsByConv.clear();
+  }
+
+  static bool _isWrapperOrLauncher(String executable) {
+    final baseLower = _stripExeSuffix(_executableBasename(executable).toLowerCase());
+    return executable == '.' ||
+        _wrapperOrLauncherExecutables.contains(baseLower) ||
+        baseLower.startsWith('invoke-');
+  }
+
+  static bool _isInterpreter(String executable) {
+    final baseLower = _stripExeSuffix(_executableBasename(executable).toLowerCase());
+    return _shellExecutables.contains(baseLower) ||
+        _otherInterpreters.contains(baseLower) ||
+        _pythonExecutablePattern.hasMatch(baseLower) ||
+        _luaExecutablePattern.hasMatch(baseLower);
+  }
+
+  static bool _isAlwaysDangerousExecutable(String executable) {
+    final baseLower = _stripExeSuffix(_executableBasename(executable).toLowerCase());
+    return _alwaysDangerousExecutables.contains(baseLower) ||
+        baseLower.startsWith('mkfs.');
   }
 
   /// Normalises a shell command for dangerous-pattern inspection:
@@ -500,8 +618,13 @@ class ApprovalPolicy {
     return _tokenizeSegments(command, splitNewlines: false).hasSubstitution;
   }
 
-  /// Analyses a shell command for simple-command eligibility in `confirm_risky`.
-  static ShellCommandAnalysis analyzeShellCommand(String command) {
+  /// Analyses a shell command using the strict allowlist-shape rules for
+  /// `confirm_risky`.
+  static ShellCommandAnalysis analyzeShellCommand(
+    String command, {
+    String? effectiveCwd,
+    String? workingDirectory,
+  }) {
     if (command.contains('\n') || command.contains('\r')) {
       return ShellCommandAnalysis(
         isSimple: false,
@@ -513,9 +636,10 @@ class ApprovalPolicy {
 
     final parsed = _tokenizeSegments(command, splitNewlines: false);
     final firstTokens = <String>[];
-    var hasDisallowedBuiltin = false;
+    var hasDisallowedTokenChars = false;
+    var hasWrapperOrLauncher = false;
     var hasDangerousEnv = false;
-    var hasInlineInterpreter = false;
+    var hasInvalidInterpreterUsage = false;
     var hasMissingSegmentCommand = false;
 
     for (final seg in parsed.segments) {
@@ -524,6 +648,12 @@ class ApprovalPolicy {
           hasMissingSegmentCommand = true;
         }
         continue;
+      }
+
+      for (final tok in seg.tokens) {
+        if (_hasDisallowedTokenChars(tok)) {
+          hasDisallowedTokenChars = true;
+        }
       }
 
       var cmdIdx = 0;
@@ -550,30 +680,24 @@ class ApprovalPolicy {
       final firstWord = seg.tokens[cmdIdx].value;
       firstTokens.add(firstWord);
 
+      if (_isWrapperOrLauncher(firstWord)) {
+        hasWrapperOrLauncher = true;
+      }
+
       final rawArgs = <String>[
         for (var i = cmdIdx + 1; i < seg.tokens.length; i++)
           if (!_isAllowedRedirectionToken(seg.tokens[i])) seg.tokens[i].value,
       ];
-      final unwrapped = _unwrapCommand(firstWord, rawArgs);
-      if (unwrapped.hasDangerousEnv) {
-        hasDangerousEnv = true;
-      }
-      if (unwrapped.hasInlineWrapperSyntax) {
-        hasInlineInterpreter = true;
-      }
 
-      final effectiveWord = unwrapped.command;
-      final baseLower =
-          _stripExeSuffix(_executableBasename(effectiveWord).toLowerCase());
-      if (effectiveWord == '.' ||
-          baseLower == 'eval' ||
-          baseLower == 'exec' ||
-          baseLower == 'source') {
-        hasDisallowedBuiltin = true;
-      }
-
-      if (_hasInlineInterpreterCode(baseLower, unwrapped.args)) {
-        hasInlineInterpreter = true;
+      if (_isInterpreter(firstWord)) {
+        if (!_isAllowedInterpreterInvocation(
+          firstWord,
+          rawArgs,
+          effectiveCwd: effectiveCwd,
+          workingDirectory: workingDirectory,
+        )) {
+          hasInvalidInterpreterUsage = true;
+        }
       }
     }
 
@@ -588,28 +712,41 @@ class ApprovalPolicy {
       reason = 'Background shell execution (&) requires confirmation.';
     } else if (parsed.hasSubshellOrBraces) {
       reason = 'Subshell parentheses or braces require confirmation.';
-    } else if (parsed.hasDisallowedSyntax || parsed.hasEmptySegment || hasMissingSegmentCommand) {
+    } else if (parsed.hasDisallowedSyntax ||
+        parsed.hasEmptySegment ||
+        hasMissingSegmentCommand) {
       reason = 'Unsupported shell syntax requires confirmation.';
-    } else if (hasDisallowedBuiltin) {
-      reason = 'Shell code-execution builtins require confirmation.';
+    } else if (hasDisallowedTokenChars) {
+      reason = 'Shell expansions, globs, or escapes require confirmation.';
     } else if (hasDangerousEnv) {
       reason = 'Environment variable override requires confirmation.';
-    } else if (hasInlineInterpreter) {
-      reason = 'Inline interpreter code execution requires confirmation.';
+    } else if (hasWrapperOrLauncher) {
+      reason = 'Wrapper and launcher commands require confirmation.';
+    } else if (hasInvalidInterpreterUsage) {
+      reason =
+          'Interpreters require a relative script inside cwd without leading options.';
     } else if (firstTokens.isEmpty) {
       reason = 'Empty shell command requires confirmation.';
     }
 
     return ShellCommandAnalysis(
       isSimple: reason == null,
-      hasInlineInterpreterCode: hasInlineInterpreter,
+      hasInlineInterpreterCode: hasInvalidInterpreterUsage,
       segmentFirstTokens: firstTokens,
       nonSimpleReason: reason,
     );
   }
 
-  static bool isSimpleShellCommand(String command) =>
-      analyzeShellCommand(command).isSimple;
+  static bool isSimpleShellCommand(
+    String command, {
+    String? effectiveCwd,
+    String? workingDirectory,
+  }) =>
+      analyzeShellCommand(
+        command,
+        effectiveCwd: effectiveCwd,
+        workingDirectory: workingDirectory,
+      ).isSimple;
 
   PolicyDecision evaluate(
     DeviceToolCall call,
@@ -655,43 +792,6 @@ class ApprovalPolicy {
       case ApprovalMode.approveAll:
         if (call.tool == 'device_info') {
           return const PolicyDecision.allow();
-        }
-        if (call.tool == 'shell_exec') {
-          if (containsDangerousPattern(command)) {
-            return PolicyDecision.needsApproval(
-              'Command matches a dangerous pattern.',
-              firstCommandToken: firstToken,
-            );
-          }
-          final analysis = analyzeShellCommand(command);
-          if (!analysis.isSimple || analysis.hasInlineInterpreterCode) {
-            return PolicyDecision.needsApproval(
-              analysis.nonSimpleReason ??
-                  'Approve all mode requires confirmation for ${call.tool}.',
-              firstCommandToken: firstToken,
-            );
-          }
-          if (!_isCwdWithinWorkDir(call, workDir)) {
-            return PolicyDecision.needsApproval(
-              'Command working directory is outside the configured working directory.',
-              firstCommandToken: firstToken,
-            );
-          }
-          final tokens = analysis.segmentFirstTokens;
-          final allGranted = tokens.isNotEmpty &&
-              tokens.every(
-                (tok) => hasSessionGrant(call.conversationId, 'shell_exec', tok),
-              );
-          if (allGranted) {
-            return PolicyDecision.allow(firstCommandToken: firstToken);
-          }
-          return PolicyDecision.needsApproval(
-            'Approve all mode requires confirmation for ${call.tool}.',
-            firstCommandToken: firstToken,
-          );
-        }
-        if (hasSessionGrant(call.conversationId, call.tool, firstToken)) {
-          return PolicyDecision.allow(firstCommandToken: firstToken);
         }
         return PolicyDecision.needsApproval(
           'Approve all mode requires confirmation for ${call.tool}.',
@@ -768,7 +868,8 @@ class ApprovalPolicy {
           );
         }
 
-        if (!_isCwdWithinWorkDir(call, effectiveWorkingDirectory)) {
+        final resolvedCwd = _resolveContainedCwd(call, effectiveWorkingDirectory);
+        if (resolvedCwd == null) {
           return PolicyDecision.needsApproval(
             effectiveWorkingDirectory == null
                 ? 'No working directory configured for shell_exec.'
@@ -777,7 +878,11 @@ class ApprovalPolicy {
           );
         }
 
-        final analysis = analyzeShellCommand(command);
+        final analysis = analyzeShellCommand(
+          command,
+          effectiveCwd: resolvedCwd,
+          workingDirectory: effectiveWorkingDirectory,
+        );
         if (!analysis.isSimple || analysis.hasInlineInterpreterCode) {
           return PolicyDecision.needsApproval(
             analysis.nonSimpleReason ?? 'Command requires confirmation.',
@@ -787,11 +892,20 @@ class ApprovalPolicy {
 
         final tokens = analysis.segmentFirstTokens;
         final allowlisted = tokens.isNotEmpty &&
-            tokens.every(
-              (tok) =>
-                  settings.commandAllowlist.contains(tok) ||
-                  hasSessionGrant(call.conversationId, 'shell_exec', tok),
-            );
+            tokens.every((tok) {
+              if (_isWrapperOrLauncher(tok) ||
+                  _isAlwaysDangerousExecutable(tok)) {
+                return false;
+              }
+              final base = _executableBasename(tok);
+              final inAllowlist = settings.commandAllowlist.contains(tok) ||
+                  settings.commandAllowlist.contains(base);
+              if (_isInterpreter(tok)) {
+                return inAllowlist;
+              }
+              return inAllowlist ||
+                  hasSessionGrant(call.conversationId, 'shell_exec', tok);
+            });
 
         if (allowlisted) {
           return PolicyDecision.allow(firstCommandToken: firstToken);
@@ -819,22 +933,28 @@ class ApprovalPolicy {
     return null;
   }
 
-  static bool _isCwdWithinWorkDir(
+  static String? _resolveContainedCwd(
     DeviceToolCall call,
     String? effectiveWorkingDirectory,
   ) {
     if (effectiveWorkingDirectory == null || effectiveWorkingDirectory.isEmpty) {
-      return false;
+      return null;
     }
     final rawCwdArg = call.args['cwd'];
     if (rawCwdArg != null && rawCwdArg is! String) {
-      return false;
+      return null;
     }
     final rawCwd = rawCwdArg is String ? rawCwdArg.trim() : '';
     final targetCwd = rawCwd.isEmpty ? effectiveWorkingDirectory : rawCwd;
-    return PathScope.isWithinDirectory(
+    if (!PathScope.isWithinDirectory(
       targetCwd,
       effectiveWorkingDirectory,
+      baseDirectory: effectiveWorkingDirectory,
+    )) {
+      return null;
+    }
+    return PathScope.canonicalizePath(
+      targetCwd,
       baseDirectory: effectiveWorkingDirectory,
     );
   }
@@ -850,6 +970,7 @@ class ApprovalPolicy {
     var hasToken = false;
     var isPureUnquoted = true;
     var hadUnquotedRedirection = false;
+    var hadBackslashEscape = false;
     var inSingle = false;
     var inDouble = false;
     var escaped = false;
@@ -873,11 +994,13 @@ class ApprovalPolicy {
           value: val,
           isPureUnquoted: isPureUnquoted,
           hadUnquotedRedirection: hadUnquotedRedirection,
+          hadBackslashEscape: hadBackslashEscape,
         ),
       );
       hasToken = false;
       isPureUnquoted = true;
       hadUnquotedRedirection = false;
+      hadBackslashEscape = false;
     }
 
     void flushSegment(String? sep) {
@@ -907,6 +1030,7 @@ class ApprovalPolicy {
       }
       if (ch == r'\' && !inSingle) {
         escaped = true;
+        hadBackslashEscape = true;
         hasToken = true;
         isPureUnquoted = false;
         continue;
@@ -1015,6 +1139,17 @@ class ApprovalPolicy {
     );
   }
 
+  static bool _hasDisallowedTokenChars(_ShellToken token) {
+    if (token.hadBackslashEscape) return true;
+    final val = token.value;
+    return val.contains(r'$') ||
+        val.contains('*') ||
+        val.contains('?') ||
+        val.contains('[') ||
+        val.contains('~') ||
+        val.contains('`');
+  }
+
   static bool _isAllowedRedirectionToken(_ShellToken token) =>
       token.isPureUnquoted && token.value == '2>&1';
 
@@ -1023,6 +1158,40 @@ class ApprovalPolicy {
         upperVarName.startsWith('LD_') ||
         upperVarName.startsWith('DYLD_') ||
         upperVarName.startsWith('PYTHON');
+  }
+
+  static bool _isAllowedInterpreterInvocation(
+    String executable,
+    List<String> args, {
+    required String? effectiveCwd,
+    required String? workingDirectory,
+  }) {
+    if (args.isEmpty) return false;
+    final scriptArg = args.first;
+    if (scriptArg.isEmpty || scriptArg.startsWith('-')) return false;
+    final baseLower =
+        _stripExeSuffix(_executableBasename(executable).toLowerCase());
+    if (baseLower == 'deno' && scriptArg == 'eval') return false;
+    if (scriptArg == '.' ||
+        scriptArg == '..' ||
+        scriptArg.endsWith('/') ||
+        scriptArg.endsWith(r'\')) {
+      return false;
+    }
+    if (PathScope.isAbsolutePath(scriptArg)) return false;
+    if (effectiveCwd == null || effectiveCwd.isEmpty) return false;
+    if (workingDirectory == null || workingDirectory.isEmpty) return false;
+
+    return PathScope.isWithinDirectory(
+          scriptArg,
+          effectiveCwd,
+          baseDirectory: effectiveCwd,
+        ) &&
+        PathScope.isWithinDirectory(
+          scriptArg,
+          workingDirectory,
+          baseDirectory: effectiveCwd,
+        );
   }
 
   static int? _firstCommandWordIndex(List<_ShellToken> tokens) {
@@ -1039,18 +1208,14 @@ class ApprovalPolicy {
   static ({
     String command,
     List<String> args,
-    bool hasDangerousEnv,
-    bool hasInlineWrapperSyntax,
   }) _unwrapCommand(String command, List<String> args) {
     var currentCmd = command;
     var currentArgs = args;
-    var hasDangerousEnv = false;
-    var hasInlineWrapperSyntax = false;
 
     while (true) {
       final baseLower =
           _stripExeSuffix(_executableBasename(currentCmd).toLowerCase());
-      if (!_wrapperExecutables.contains(baseLower)) {
+      if (!_unwrapExecutables.contains(baseLower)) {
         break;
       }
 
@@ -1076,13 +1241,9 @@ class ApprovalPolicy {
           break;
         }
         if (baseLower == 'env') {
-          if (arg == '-S' ||
-              arg.startsWith('-S') ||
-              arg == '--split-string' ||
-              arg.startsWith('--split-string=')) {
-            hasInlineWrapperSyntax = true;
-          }
-          if (arg == '-u' ||
+          if (arg == '-a' ||
+              arg == '--argv0' ||
+              arg == '-u' ||
               arg == '--unset' ||
               arg == '-C' ||
               arg == '--chdir' ||
@@ -1092,11 +1253,7 @@ class ApprovalPolicy {
             idx++;
             continue;
           }
-          final envMatch = _envAssignmentPattern.firstMatch(arg);
-          if (envMatch != null) {
-            if (_isDangerousEnvVar(envMatch.group(1)!.toUpperCase())) {
-              hasDangerousEnv = true;
-            }
+          if (_envAssignmentPattern.hasMatch(arg)) {
             idx++;
             continue;
           }
@@ -1128,6 +1285,19 @@ class ApprovalPolicy {
             idx++;
             continue;
           }
+        } else if (baseLower == 'xargs') {
+          if (arg == '-I' ||
+              arg == '-L' ||
+              arg == '-n' ||
+              arg == '-P' ||
+              arg == '-d' ||
+              arg == '-E' ||
+              arg == '-a' ||
+              arg == '-s') {
+            skipNext = true;
+            idx++;
+            continue;
+          }
         }
 
         if (arg.startsWith('-') && arg != '-') {
@@ -1146,12 +1316,7 @@ class ApprovalPolicy {
       }
     }
 
-    return (
-      command: currentCmd,
-      args: currentArgs,
-      hasDangerousEnv: hasDangerousEnv,
-      hasInlineWrapperSyntax: hasInlineWrapperSyntax,
-    );
+    return (command: currentCmd, args: currentArgs);
   }
 
   static String _executableBasename(String token) {
@@ -1178,7 +1343,7 @@ class ApprovalPolicy {
 
     final out = <String>[];
     var wrappedBaseReduced = false;
-    final isWrapper = _wrapperExecutables.contains(exeBaseLower);
+    final isWrapper = _unwrapExecutables.contains(exeBaseLower);
 
     for (var i = 0; i < rawWords.length; i++) {
       var w = rawWords[i];
@@ -1209,6 +1374,51 @@ class ApprovalPolicy {
     return out;
   }
 
+  static bool _hasDangerousOptionFlag(List<String> args) {
+    for (final arg in args) {
+      if (arg == '--') break;
+      if (arg.startsWith('--')) return true;
+      if (arg.startsWith('-') && arg.length > 1) {
+        final flags = arg.substring(1);
+        if (flags.contains('r') ||
+            flags.contains('R') ||
+            flags.contains('f')) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static ({String? subcommand, List<String> remainingArgs})
+      _extractGitSubcommand(List<String> args) {
+    var skipNext = false;
+    for (var i = 0; i < args.length; i++) {
+      final arg = args[i];
+      if (skipNext) {
+        skipNext = false;
+        continue;
+      }
+      if (arg == '-C' ||
+          arg == '-c' ||
+          arg == '--git-dir' ||
+          arg == '--work-tree' ||
+          arg == '--namespace' ||
+          arg == '--super-prefix' ||
+          arg == '--exec-path' ||
+          arg == '--config-env') {
+        skipNext = true;
+        continue;
+      }
+      if (arg.startsWith('-')) continue;
+      return (
+        subcommand: arg.toLowerCase(),
+        remainingArgs: args.sublist(i + 1),
+      );
+    }
+    return (subcommand: null, remainingArgs: const []);
+  }
+
   static bool _isSegmentDangerous(
     List<String> normWords,
     String? separatorBefore,
@@ -1232,17 +1442,35 @@ class ApprovalPolicy {
     final args = unwrapped.args;
     final argsLower = args.map((a) => a.toLowerCase()).toList();
 
-    if (exeLower == 'sudo' ||
-        exeLower == 'doas' ||
-        exeLower == 'su' ||
-        exeLower == 'shutdown' ||
-        exeLower == 'reboot' ||
-        exeLower == 'diskpart' ||
-        exeLower == 'bcdedit' ||
-        exeLower == 'format-volume' ||
-        exeLower == 'mkfs' ||
+    if (_alwaysDangerousExecutables.contains(exeLower) ||
         exeLower.startsWith('mkfs.')) {
       return true;
+    }
+
+    if (exeLower == 'eval' && args.isNotEmpty) {
+      if (containsDangerousPattern(args.join(' '))) {
+        return true;
+      }
+    }
+
+    if (exeLower == 'find') {
+      for (var i = 0; i < args.length; i++) {
+        final low = argsLower[i];
+        if (low == '-exec' ||
+            low == '-execdir' ||
+            low == '-ok' ||
+            low == '-okdir') {
+          final payload = <String>[];
+          for (var j = i + 1; j < args.length; j++) {
+            if (args[j] == ';' || args[j] == '+') break;
+            payload.add(args[j]);
+          }
+          if (payload.isNotEmpty &&
+              _isSegmentDangerous(payload, null, null)) {
+            return true;
+          }
+        }
+      }
     }
 
     if (separatorBefore == '|' && _shellExecutables.contains(exeLower)) {
@@ -1253,31 +1481,18 @@ class ApprovalPolicy {
       return true;
     }
 
-    if (exeLower == 'rm') {
-      final hasRecursive = argsLower.any(
-        (a) => a == '-r' || a == '--recursive',
-      );
-      final hasForce = argsLower.any(
-        (a) => a == '-f' || a == '--force',
-      );
-      if (hasRecursive && hasForce) return true;
+    if (_dangerousOptionCommands.contains(exeLower) &&
+        _hasDangerousOptionFlag(args)) {
+      return true;
     }
 
-    if (exeLower == 'chmod') {
-      final hasRecursive = argsLower.any(
-        (a) => a == '-r' || a == '--recursive',
-      );
-      final hasPermissive = argsLower.any(
-        (a) => a == '777' || a == '0777' || a == 'a+rwx' || a == 'ugo+rwx',
-      );
-      if (hasRecursive && hasPermissive) return true;
-    }
-
-    if (exeLower == 'chown') {
-      final hasRecursive = argsLower.any(
-        (a) => a == '-r' || a == '--recursive',
-      );
-      if (hasRecursive) return true;
+    if (exeLower == 'git') {
+      final gitParsed = _extractGitSubcommand(args);
+      final sub = gitParsed.subcommand;
+      if ((sub == 'push' || sub == 'reset' || sub == 'clean') &&
+          _hasDangerousOptionFlag(gitParsed.remainingArgs)) {
+        return true;
+      }
     }
 
     if (exeLower == 'dd' && argsLower.any((a) => a.startsWith('if='))) {
@@ -1285,7 +1500,7 @@ class ApprovalPolicy {
     }
 
     if (exeLower == 'remove-item' &&
-        argsLower.any((a) => a == '-recurse' || a == '--recurse')) {
+        (argsLower.any((a) => a == '-recurse' || a.startsWith('--')))) {
       return true;
     }
 
@@ -1296,144 +1511,6 @@ class ApprovalPolicy {
     if ((exeLower == 'del' || exeLower == 'rd' || exeLower == 'rmdir') &&
         argsLower.any((a) => a == '/s' || a.startsWith('/s/'))) {
       return true;
-    }
-
-    return false;
-  }
-
-  static bool _hasInlineInterpreterCode(String baseLower, List<String> args) {
-    if (baseLower == 'iex' || baseLower == 'invoke-expression') {
-      return true;
-    }
-
-    if (_shellExecutables.contains(baseLower)) {
-      for (final arg in args) {
-        if (arg == '--') break;
-        if (arg == '-c' ||
-            arg == '--command' ||
-            arg.startsWith('--command=') ||
-            (arg.startsWith('-') &&
-                !arg.startsWith('--') &&
-                arg.substring(1).contains('c'))) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    if (_pythonExecutablePattern.hasMatch(baseLower)) {
-      var skipNext = false;
-      for (final arg in args) {
-        if (skipNext) {
-          skipNext = false;
-          continue;
-        }
-        if (arg == '-m' || arg == '-' || arg == '--') break;
-        if (arg == '-W' || arg == '-X' || arg == '--check-hash-based-pycs') {
-          skipNext = true;
-          continue;
-        }
-        if (!arg.startsWith('-')) break;
-        if (arg == '-c' ||
-            arg.startsWith('-c') ||
-            (!arg.startsWith('--') && arg.substring(1).contains('c'))) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    if (baseLower == 'node' || baseLower == 'nodejs') {
-      var skipNext = false;
-      for (final arg in args) {
-        if (skipNext) {
-          skipNext = false;
-          continue;
-        }
-        if (arg == '--') break;
-        if (arg == '-r' ||
-            arg == '--require' ||
-            arg == '--loader' ||
-            arg == '--import' ||
-            arg == '--env-file' ||
-            arg == '-C' ||
-            arg == '--conditions' ||
-            arg == '--input-type' ||
-            arg == '--title') {
-          skipNext = true;
-          continue;
-        }
-        if (!arg.startsWith('-')) break;
-        if (arg == '-e' ||
-            arg == '-p' ||
-            arg == '--eval' ||
-            arg.startsWith('--eval=') ||
-            arg == '--print' ||
-            arg.startsWith('--print=') ||
-            arg.startsWith('-e') ||
-            arg.startsWith('-p') ||
-            (!arg.startsWith('--') &&
-                (arg.substring(1).contains('e') ||
-                    arg.substring(1).contains('p')))) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    if (baseLower == 'powershell' || baseLower == 'pwsh') {
-      for (final arg in args) {
-        final lower = arg.toLowerCase();
-        final colonIdx = lower.indexOf(':');
-        final flagPart = colonIdx >= 0 ? lower.substring(0, colonIdx) : lower;
-        if (_powershellInlineFlagPattern.hasMatch(flagPart)) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    if (baseLower == 'ruby') {
-      for (final arg in args) {
-        if (arg == '--' || !arg.startsWith('-')) break;
-        if (arg == '-e' ||
-            arg.startsWith('-e') ||
-            (!arg.startsWith('--') && arg.substring(1).contains('e'))) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    if (baseLower == 'perl') {
-      for (final arg in args) {
-        if (arg == '--' || !arg.startsWith('-')) break;
-        if (arg == '-e' || arg == '-E') return true;
-      }
-      return false;
-    }
-
-    if (baseLower == 'php') {
-      for (final arg in args) {
-        if (arg == '--' || !arg.startsWith('-')) break;
-        if (arg == '-r') return true;
-      }
-      return false;
-    }
-
-    if (baseLower == 'cmd') {
-      for (final arg in args) {
-        final lower = arg.toLowerCase();
-        if (lower == '/c' ||
-            lower == '/k' ||
-            lower == '-c' ||
-            lower == '-k' ||
-            lower.startsWith('/c:') ||
-            lower.startsWith('/k:')) {
-          return true;
-        }
-      }
-      return false;
     }
 
     return false;
