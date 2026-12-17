@@ -127,24 +127,26 @@ class _ThinkingShimmerTextState extends State<ThinkingShimmerText>
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
-    return AnimatedBuilder(
-      animation: _ctrl,
-      builder: (context, child) {
-        final slide = 2.0 - _ctrl.value * 4.0;
-        return ShaderMask(
-          blendMode: BlendMode.srcIn,
-          shaderCallback: (bounds) {
-            return LinearGradient(
-              begin: Alignment(slide - 1.0, 0),
-              end: Alignment(slide + 1.0, 0),
-              colors: [t.textMuted, t.text, t.textMuted],
-              stops: const [0.25, 0.5, 0.75],
-            ).createShader(bounds);
-          },
-          child: child,
-        );
-      },
-      child: Text(widget.text, style: widget.style),
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (context, child) {
+          final slide = 2.0 - _ctrl.value * 4.0;
+          return ShaderMask(
+            blendMode: BlendMode.srcIn,
+            shaderCallback: (bounds) {
+              return LinearGradient(
+                begin: Alignment(slide - 1.0, 0),
+                end: Alignment(slide + 1.0, 0),
+                colors: [t.textMuted, t.text, t.textMuted],
+                stops: const [0.25, 0.5, 0.75],
+              ).createShader(bounds);
+            },
+            child: child,
+          );
+        },
+        child: Text(widget.text, style: widget.style),
+      ),
     );
   }
 }
@@ -179,20 +181,22 @@ class _StreamingPulseDotState extends State<StreamingPulseDot>
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
-    return FadeTransition(
-      opacity: Tween<double>(begin: 0.35, end: 1.0).animate(
-        CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut),
-      ),
-      child: ScaleTransition(
-        scale: Tween<double>(begin: 0.85, end: 1.1).animate(
+    return RepaintBoundary(
+      child: FadeTransition(
+        opacity: Tween<double>(begin: 0.35, end: 1.0).animate(
           CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut),
         ),
-        child: Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(
-            color: t.text,
-            shape: BoxShape.circle,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.85, end: 1.1).animate(
+            CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut),
+          ),
+          child: Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(
+              color: t.text,
+              shape: BoxShape.circle,
+            ),
           ),
         ),
       ),

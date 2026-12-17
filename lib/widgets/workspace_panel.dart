@@ -731,7 +731,10 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
                       : _previewMarkdown
                           ? SingleChildScrollView(
                               padding: const EdgeInsets.all(16),
-                              child: MarkdownRenderer(content: _editorCtrl.text),
+                              child: MarkdownRenderer(
+                                content: _editorCtrl.text,
+                                enableSelectionArea: true,
+                              ),
                             )
                           : TextField(
                               controller: _editorCtrl,

@@ -1,5 +1,36 @@
 import 'dart:typed_data';
 
+bool _listEquals<T>(List<T> a, List<T> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+bool _jsonValueEquals(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return a == b;
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_jsonValueEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final key in a.keys) {
+      if (!b.containsKey(key) || !_jsonValueEquals(a[key], b[key])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return a == b;
+}
+
 enum PermissionPolicy {
   ask('ask', 'Ask before actions'),
   autoRead('auto-read', 'Auto-approve reads'),
@@ -660,6 +691,53 @@ class Conversation {
       updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Conversation &&
+          other.id == id &&
+          other.userId == userId &&
+          other.projectId == projectId &&
+          other.title == title &&
+          other.modelEntryId == modelEntryId &&
+          other.permissionPolicy == permissionPolicy &&
+          other.thinkingLevel == thinkingLevel &&
+          other.containerName == containerName &&
+          other.containerStatus == containerStatus &&
+          other.pinned == pinned &&
+          other.messageCount == messageCount &&
+          other.isRunning == isRunning &&
+          other.shareMode == shareMode &&
+          other.shareToken == shareToken &&
+          other.sharedAt == sharedAt &&
+          other.shareExpiresAt == shareExpiresAt &&
+          other.shareOneTime == shareOneTime &&
+          other.createdAt == createdAt &&
+          other.updatedAt == updatedAt;
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        userId,
+        projectId,
+        title,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+        containerName,
+        containerStatus,
+        pinned,
+        messageCount,
+        isRunning,
+        shareMode,
+        shareToken,
+        sharedAt,
+        shareExpiresAt,
+        shareOneTime,
+        createdAt,
+        updatedAt,
+      );
 }
 
 class ChatAttachment {
@@ -702,6 +780,29 @@ class ChatAttachment {
         'category': category,
         'attachedToContext': attachedToContext,
       };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatAttachment &&
+          other.id == id &&
+          other.name == name &&
+          other.workspacePath == workspacePath &&
+          other.mimeType == mimeType &&
+          other.size == size &&
+          other.category == category &&
+          other.attachedToContext == attachedToContext;
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        name,
+        workspacePath,
+        mimeType,
+        size,
+        category,
+        attachedToContext,
+      );
 }
 
 class PendingComposerAttachment {
@@ -770,6 +871,19 @@ class PlanEntryItem {
       activeForm: json['activeForm']?.toString(),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PlanEntryItem &&
+          other.id == id &&
+          other.content == content &&
+          other.priority == priority &&
+          other.status == status &&
+          other.activeForm == activeForm;
+
+  @override
+  int get hashCode => Object.hash(id, content, priority, status, activeForm);
 }
 
 class ToolCallContentPart {
@@ -796,6 +910,19 @@ class ToolCallContentPart {
       newText: json['newText']?.toString(),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ToolCallContentPart &&
+          other.type == type &&
+          other.text == text &&
+          other.path == path &&
+          other.oldText == oldText &&
+          other.newText == newText;
+
+  @override
+  int get hashCode => Object.hash(type, text, path, oldText, newText);
 }
 
 class ToolCallItem {
@@ -837,6 +964,29 @@ class ToolCallItem {
           : const [],
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ToolCallItem &&
+          other.toolCallId == toolCallId &&
+          other.title == title &&
+          other.name == name &&
+          other.kind == kind &&
+          other.status == status &&
+          _jsonValueEquals(other.rawInput, rawInput) &&
+          _jsonValueEquals(other.rawOutput, rawOutput) &&
+          _listEquals(other.content, content);
+
+  @override
+  int get hashCode => Object.hash(
+        toolCallId,
+        title,
+        name,
+        kind,
+        status,
+        content.length,
+      );
 }
 
 class PermissionOptionItem {
@@ -857,6 +1007,17 @@ class PermissionOptionItem {
       kind: json['kind']?.toString() ?? 'allow_once',
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PermissionOptionItem &&
+          other.optionId == optionId &&
+          other.name == name &&
+          other.kind == kind;
+
+  @override
+  int get hashCode => Object.hash(optionId, name, kind);
 }
 
 class PermissionRequestItem {
@@ -914,6 +1075,30 @@ class PermissionRequestItem {
       selectedOptionId: json['selectedOptionId']?.toString(),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PermissionRequestItem &&
+          other.requestId == requestId &&
+          other.sessionId == sessionId &&
+          other.toolTitle == toolTitle &&
+          other.toolName == toolName &&
+          _jsonValueEquals(other.toolRawInput, toolRawInput) &&
+          _listEquals(other.options, options) &&
+          other.status == status &&
+          other.selectedOptionId == selectedOptionId;
+
+  @override
+  int get hashCode => Object.hash(
+        requestId,
+        sessionId,
+        toolTitle,
+        toolName,
+        options.length,
+        status,
+        selectedOptionId,
+      );
 }
 
 class AcpTraceEntry {
@@ -937,6 +1122,18 @@ class AcpTraceEntry {
       summary: json['summary']?.toString() ?? '',
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AcpTraceEntry &&
+          other.timestamp == timestamp &&
+          other.direction == direction &&
+          other.method == method &&
+          other.summary == summary;
+
+  @override
+  int get hashCode => Object.hash(timestamp, direction, method, summary);
 }
 
 class ArtifactItem {
@@ -984,6 +1181,39 @@ class ArtifactItem {
       updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ArtifactItem &&
+          other.id == id &&
+          other.conversationId == conversationId &&
+          other.userId == userId &&
+          other.messageId == messageId &&
+          other.title == title &&
+          other.filePath == filePath &&
+          other.type == type &&
+          other.language == language &&
+          other.content == content &&
+          other.version == version &&
+          other.createdAt == createdAt &&
+          other.updatedAt == updatedAt;
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        conversationId,
+        userId,
+        messageId,
+        title,
+        filePath,
+        type,
+        language,
+        content,
+        version,
+        createdAt,
+        updatedAt,
+      );
 }
 
 class MessageBlock {
@@ -1020,6 +1250,19 @@ class MessageBlock {
       artifactId: json['artifactId']?.toString(),
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MessageBlock &&
+          other.id == id &&
+          other.type == type &&
+          other.text == text &&
+          other.toolCallId == toolCallId &&
+          other.artifactId == artifactId;
+
+  @override
+  int get hashCode => Object.hash(id, type, text, toolCallId, artifactId);
 }
 
 class ChatMessage {
@@ -1151,6 +1394,51 @@ class ChatMessage {
       createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatMessage &&
+          other.id == id &&
+          other.conversationId == conversationId &&
+          other.userId == userId &&
+          other.role == role &&
+          other.content == content &&
+          _listEquals(other.attachments, attachments) &&
+          other.thought == thought &&
+          _listEquals(other.blocks, blocks) &&
+          _listEquals(other.toolCalls, toolCalls) &&
+          _listEquals(other.plan, plan) &&
+          _listEquals(other.permissions, permissions) &&
+          _listEquals(other.trace, trace) &&
+          other.modelEntryId == modelEntryId &&
+          other.modelDisplayName == modelDisplayName &&
+          other.stopReason == stopReason &&
+          other.error == error &&
+          other.isStreaming == isStreaming &&
+          other.createdAt == createdAt;
+
+  @override
+  int get hashCode => Object.hash(
+        id,
+        conversationId,
+        userId,
+        role,
+        content,
+        attachments.length,
+        thought,
+        blocks.length,
+        toolCalls.length,
+        plan.length,
+        permissions.length,
+        trace.length,
+        modelEntryId,
+        modelDisplayName,
+        stopReason,
+        error,
+        isStreaming,
+        createdAt,
+      );
 }
 
 class ContainerProgress {

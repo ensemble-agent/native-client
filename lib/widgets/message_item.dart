@@ -50,10 +50,117 @@ class _MessageItemViewState extends State<MessageItemView> {
   bool _traceOpen = false;
   late TextEditingController _editCtrl;
 
+  List<ChatTimelineSegment>? _cachedTimeline;
+  Map<String, ToolCallItem>? _cachedToolById;
+  Set<String> _referencedArtifactIds = const {};
+  Map<String, ArtifactItem> _cachedArtById = const {};
+  Widget? _cachedBody;
+  EnsembleTokens? _builtTokens;
+  double? _builtWidth;
+
   @override
   void initState() {
     super.initState();
     _editCtrl = TextEditingController(text: widget.message.content);
+    _recomputeMessageMemo();
+    _recomputeArtifactsMemo();
+  }
+
+  @override
+  void didUpdateWidget(covariant MessageItemView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    var dirty = false;
+    if (widget.message != oldWidget.message) {
+      _recomputeMessageMemo();
+      dirty = true;
+    }
+    if (widget.modelIcon != oldWidget.modelIcon ||
+        widget.tasksEnabled != oldWidget.tasksEnabled) {
+      dirty = true;
+    }
+    if (_referencedArtifactIds.isNotEmpty) {
+      if (!identical(widget.artifacts, oldWidget.artifacts) &&
+          _artifactsChangedForRefs(oldWidget.artifacts, widget.artifacts)) {
+        _recomputeArtifactsMemo();
+        dirty = true;
+      } else if (widget.activeArtifactId != oldWidget.activeArtifactId &&
+          (_referencedArtifactIds.contains(widget.activeArtifactId) ||
+              _referencedArtifactIds.contains(oldWidget.activeArtifactId))) {
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      _cachedBody = null;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final t = context.tokens;
+    final w = MediaQuery.sizeOf(context).width;
+    if (_builtTokens != t || _builtWidth != w) {
+      _builtTokens = t;
+      _builtWidth = w;
+      _cachedBody = null;
+    }
+  }
+
+  void _recomputeMessageMemo() {
+    final msg = widget.message;
+    _cachedTimeline =
+        msg.role == 'assistant' ? buildChatTimeline(msg) : const [];
+    _cachedToolById = msg.toolCalls.isEmpty
+        ? const {}
+        : {for (final tc in msg.toolCalls) tc.toolCallId: tc};
+    final refs = <String>{};
+    for (final seg in _cachedTimeline!) {
+      if (seg is ArtifactTimelineSegment) refs.add(seg.artifactId);
+    }
+    for (final b in msg.blocks) {
+      if (b.type == 'artifact' && b.artifactId != null) {
+        refs.add(b.artifactId!);
+      }
+    }
+    _referencedArtifactIds = refs;
+    if (refs.isEmpty) {
+      _cachedArtById = const {};
+    } else {
+      _recomputeArtifactsMemo();
+    }
+  }
+
+  void _recomputeArtifactsMemo() {
+    if (_referencedArtifactIds.isEmpty || widget.artifacts.isEmpty) {
+      _cachedArtById = const {};
+      return;
+    }
+    final map = <String, ArtifactItem>{};
+    for (final a in widget.artifacts) {
+      if (_referencedArtifactIds.contains(a.id)) {
+        map[a.id] = a;
+      }
+    }
+    _cachedArtById = map;
+  }
+
+  bool _artifactsChangedForRefs(
+    List<ArtifactItem> prev,
+    List<ArtifactItem> next,
+  ) {
+    final prevMap = <String, ArtifactItem>{};
+    for (final a in prev) {
+      if (_referencedArtifactIds.contains(a.id)) prevMap[a.id] = a;
+    }
+    final nextMap = <String, ArtifactItem>{};
+    for (final a in next) {
+      if (_referencedArtifactIds.contains(a.id)) nextMap[a.id] = a;
+    }
+    if (prevMap.length != nextMap.length) return true;
+    for (final entry in nextMap.entries) {
+      if (prevMap[entry.key] != entry.value) return true;
+    }
+    return false;
   }
 
   @override
@@ -65,26 +172,40 @@ class _MessageItemViewState extends State<MessageItemView> {
   Future<void> _copyText(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
-    setState(() => _copied = true);
+    setState(() {
+      _copied = true;
+      _cachedBody = null;
+    });
     Future.delayed(const Duration(milliseconds: 1500), () {
-      if (mounted) setState(() => _copied = false);
+      if (mounted) {
+        setState(() {
+          _copied = false;
+          _cachedBody = null;
+        });
+      }
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final cached = _cachedBody;
+    if (cached != null) return cached;
+
     final msg = widget.message;
-    if (msg.role == 'user') {
-      return _buildUserMessage(context, msg);
-    }
-    return _buildAssistantMessage(context, msg);
+    final inner = msg.role == 'user'
+        ? _buildUserMessage(context, msg)
+        : _buildAssistantMessage(context, msg);
+    final wrapped = RepaintBoundary(
+      child: SelectionArea(child: inner),
+    );
+    _cachedBody = wrapped;
+    return wrapped;
   }
 
   Widget _buildUserMessage(BuildContext context, ChatMessage msg) {
     final t = context.tokens;
-    final maxWidth = MediaQuery.of(context).size.width < 640
-        ? MediaQuery.of(context).size.width * 0.88
-        : 540.0;
+    final screenW = MediaQuery.sizeOf(context).width;
+    final maxWidth = screenW < 640 ? screenW * 0.88 : 540.0;
 
     return SpringEntrance(
       offsetY: 8,
@@ -125,6 +246,7 @@ class _MessageItemViewState extends State<MessageItemView> {
                               setState(() {
                                 _editing = false;
                                 _editCtrl.text = msg.content;
+                                _cachedBody = null;
                               });
                             },
                             style: OutlinedButton.styleFrom(
@@ -140,7 +262,10 @@ class _MessageItemViewState extends State<MessageItemView> {
                           FilledButton(
                             onPressed: () {
                               final txt = _editCtrl.text.trim();
-                              setState(() => _editing = false);
+                              setState(() {
+                                _editing = false;
+                                _cachedBody = null;
+                              });
                               if (txt.isNotEmpty) {
                                 widget.onEditUserMessage?.call(txt);
                               }
@@ -191,7 +316,7 @@ class _MessageItemViewState extends State<MessageItemView> {
                       color: t.surface,
                       borderRadius: BorderRadius.circular(24),
                     ),
-                    child: SelectableText(
+                    child: Text(
                       msg.content,
                       style: TextStyle(
                         fontSize: 15.5,
@@ -215,7 +340,10 @@ class _MessageItemViewState extends State<MessageItemView> {
                         tooltip: 'Edit message',
                         onTap: () {
                           _editCtrl.text = msg.content;
-                          setState(() => _editing = true);
+                          setState(() {
+                            _editing = true;
+                            _cachedBody = null;
+                          });
                         },
                       ),
                   ],
@@ -230,9 +358,9 @@ class _MessageItemViewState extends State<MessageItemView> {
 
   Widget _buildAssistantMessage(BuildContext context, ChatMessage msg) {
     final t = context.tokens;
-    final isWide = MediaQuery.of(context).size.width >= 640;
-    final toolById = {for (final tc in msg.toolCalls) tc.toolCallId: tc};
-    final artById = {for (final a in widget.artifacts) a.id: a};
+    final isWide = MediaQuery.sizeOf(context).width >= 640;
+    final toolById = _cachedToolById ?? const {};
+    final artById = _cachedArtById;
 
     final copyable = msg.content.isNotEmpty
         ? msg.content
@@ -254,7 +382,7 @@ class _MessageItemViewState extends State<MessageItemView> {
       ),
     );
 
-    final timeline = buildChatTimeline(msg);
+    final timeline = _cachedTimeline ?? const [];
     final shownArtifactIds = <String>{
       for (final seg in timeline)
         if (seg is ArtifactTimelineSegment) seg.artifactId,
@@ -274,21 +402,26 @@ class _MessageItemViewState extends State<MessageItemView> {
       if (widget.tasksEnabled && msg.plan.isNotEmpty)
         _TaskProgressCard(entries: msg.plan, isStreaming: msg.isStreaming),
 
-      for (final seg in timeline)
-        if (seg is WorkTimelineSegment)
-          _buildWorkSegment(seg, toolById)
-        else if (seg is ArtifactTimelineSegment &&
-            artById.containsKey(seg.artifactId))
+      for (var i = 0; i < timeline.length; i++)
+        if (timeline[i] is WorkTimelineSegment)
+          _buildWorkSegment(timeline[i] as WorkTimelineSegment, toolById)
+        else if (timeline[i] is ArtifactTimelineSegment &&
+            artById.containsKey((timeline[i] as ArtifactTimelineSegment).artifactId))
           _ArtifactCard(
-            key: ValueKey(seg.id),
-            artifact: artById[seg.artifactId]!,
-            isActive: widget.activeArtifactId == seg.artifactId,
-            onOpen: () => widget.onOpenArtifact(artById[seg.artifactId]!),
+            key: ValueKey(timeline[i].id),
+            artifact: artById[(timeline[i] as ArtifactTimelineSegment).artifactId]!,
+            isActive: widget.activeArtifactId ==
+                (timeline[i] as ArtifactTimelineSegment).artifactId,
+            onOpen: () => widget.onOpenArtifact(
+              artById[(timeline[i] as ArtifactTimelineSegment).artifactId]!,
+            ),
           )
-        else if (seg is TextTimelineSegment && seg.text.isNotEmpty)
+        else if (timeline[i] is TextTimelineSegment &&
+            (timeline[i] as TextTimelineSegment).text.isNotEmpty)
           MarkdownRenderer(
-            key: ValueKey(seg.id),
-            content: seg.text,
+            key: ValueKey(timeline[i].id),
+            content: (timeline[i] as TextTimelineSegment).text,
+            isStreaming: msg.isStreaming && i == timeline.length - 1,
             conversationId: msg.conversationId,
             resolveDownloadUrl: widget.resolveDownloadUrl,
             fetchBytes: widget.fetchBytes,
@@ -362,7 +495,10 @@ class _MessageItemViewState extends State<MessageItemView> {
             if (msg.trace.isNotEmpty)
               InkWell(
                 mouseCursor: SystemMouseCursors.click,
-                onTap: () => setState(() => _traceOpen = !_traceOpen),
+                onTap: () => setState(() {
+                  _traceOpen = !_traceOpen;
+                  _cachedBody = null;
+                }),
                 borderRadius: BorderRadius.circular(8),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

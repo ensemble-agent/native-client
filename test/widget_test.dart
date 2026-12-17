@@ -622,4 +622,79 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     ctrl.persistSidebarWidth();
     expect(storage.getSidebarWidth(), 310.0);
   });
+
+  test('MarkdownParseCache caches ASTs and splitStableMarkdownPrefix isolates streaming tail', () {
+    final cache = MarkdownParseCache(maxEntries: 4);
+    final a1 = cache.parse('# Heading\n\nHello **world**');
+    final a2 = cache.parse('# Heading\n\nHello **world**');
+    expect(identical(a1, a2), isTrue);
+    expect(cache.parseCount, 1);
+
+    final prefixBlock = List.filled(6, 'This is a completed paragraph with enough text to pass the prefix threshold.').join('\n\n');
+    final streaming = '$prefixBlock\n\n```dart\nvoid main() {\n  print("ok");\n}\n```\n\nActive streaming tail';
+    final split = splitStableMarkdownPrefix(streaming);
+    expect(split.stablePrefix, isNotEmpty);
+    expect(split.tail, 'Active streaming tail');
+    expect(split.stablePrefix + split.tail, streaming);
+
+    // Must not split inside an unclosed code fence.
+    final unclosedFence = '$prefixBlock\n\n```dart\nfirst line\n\nsecond line still in fence';
+    final splitFence = splitStableMarkdownPrefix(unclosedFence);
+    expect(splitFence.tail, contains('second line still in fence'));
+  });
+
+  testWidgets('MessageItemView skips rebuilds when message is unchanged', (tester) async {
+    MarkdownParseCache.shared.clear();
+    const msg = ChatMessage(
+      id: 'm_cached',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: 'Cached **markdown** reply with `code`',
+      createdAt: 1700000000000,
+    );
+
+    Widget buildHost(List<ArtifactItem> artifacts) {
+      return MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: Scaffold(
+          body: MessageItemView(
+            key: const ValueKey('m_cached'),
+            message: msg,
+            modelIcon: ModelIconKey.gemini,
+            artifacts: artifacts,
+            activeArtifactId: null,
+            tasksEnabled: false,
+            resolveDownloadUrl: (_, p) => p,
+            fetchBytes: (_) async => Uint8List(0),
+            onOpenArtifact: (_) {},
+            onResolvePermission: (_, {optionId, cancelled = false}) {},
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(buildHost(const []));
+    await tester.pumpAndSettle();
+    final parsesAfterFirst = MarkdownParseCache.shared.parseCount;
+    expect(parsesAfterFirst, 1);
+
+    // Pump again with an unrelated artifact list instance and equal message.
+    await tester.pumpWidget(buildHost(const [
+      ArtifactItem(
+        id: 'art_unrelated',
+        conversationId: 'c1',
+        userId: 'u1',
+        title: 'Other',
+        filePath: 'other.txt',
+        type: 'code',
+        content: 'x',
+        version: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      ),
+    ]));
+    await tester.pump();
+    expect(MarkdownParseCache.shared.parseCount, parsesAfterFirst);
+  });
 }

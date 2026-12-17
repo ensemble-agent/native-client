@@ -214,7 +214,10 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
     if (art.type == 'markdown') {
       return SingleChildScrollView(
         padding: const EdgeInsets.all(20),
-        child: MarkdownRenderer(content: art.content),
+        child: MarkdownRenderer(
+          content: art.content,
+          enableSelectionArea: true,
+        ),
       );
     }
     if (art.type == 'svg') {

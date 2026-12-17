@@ -65,7 +65,8 @@ class AppController extends ChangeNotifier {
   final EnsembleApiClient _api;
   final StreamingUpdateBatcher _streamBatcher;
   late final EnsembleWsClient _ws;
-  final AudioRecorder _dictationRecorder = AudioRecorder();
+  AudioRecorder? _dictationRecorder;
+  AudioRecorder get _recorder => _dictationRecorder ??= AudioRecorder();
 
   final SignalNotifier _authNotifier = SignalNotifier();
   final SignalNotifier _assistantNotifier = SignalNotifier();
@@ -686,7 +687,7 @@ class AppController extends ChangeNotifier {
       _transcribingVoice = true;
       _composerNotifier.notify();
       try {
-        final path = await _dictationRecorder.stop();
+        final path = await _recorder.stop();
         final filePath = path ?? _dictationPath;
         _dictationPath = null;
         if (filePath != null && filePath.isNotEmpty) {
@@ -722,7 +723,7 @@ class AppController extends ChangeNotifier {
     }
 
     try {
-      final hasPerm = await _dictationRecorder.hasPermission();
+      final hasPerm = await _recorder.hasPermission();
       if (!hasPerm) {
         showToast('Microphone permission is required for voice input.');
         return;
@@ -731,7 +732,7 @@ class AppController extends ChangeNotifier {
       final outPath =
           '${tmp.path}/ensemble_dict_${DateTime.now().millisecondsSinceEpoch}.wav';
       _dictationPath = outPath;
-      await _dictationRecorder.start(
+      await _recorder.start(
         const RecordConfig(
           encoder: AudioEncoder.wav,
           sampleRate: 16000,
@@ -1991,7 +1992,9 @@ class AppController extends ChangeNotifier {
     _toastTimer?.cancel();
     _syncTimer?.cancel();
     _draftSaveTimer?.cancel();
-    _dictationRecorder.dispose();
+    if (_dictationRecorder != null) {
+      unawaited(_dictationRecorder!.dispose().catchError((_) {}));
+    }
     unawaited(stopLiveVoiceCall());
     _ws.dispose();
     _api.close();
