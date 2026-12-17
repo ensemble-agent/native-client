@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:ensemble_client/models/device_protocol.dart';
 import 'package:ensemble_client/services/device/android_device_host.dart';
 import 'package:ensemble_client/services/device/device_executor.dart';
+import 'package:ensemble_client/services/device/shell_fs_executor.dart';
 import 'package:ensemble_client/services/storage_service.dart';
 import 'package:ensemble_client/state/app_controller.dart';
 import 'package:ensemble_client/state/device_control_controller.dart';
@@ -552,6 +553,111 @@ void main() {
           .map((m) => m['conversationId'])
           .toSet();
       expect(detachedConvs, {'c_1', 'c_2'});
+    });
+
+    test('dispose during pending approval resolves safely without notifying after dispose (#15)', () async {
+      final ctrl = await createReadyController(
+        executor: _FakeExecutor(),
+        approvalTimeout: const Duration(milliseconds: 50),
+      );
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_dispose_pending',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'fs_delete',
+        'args': {'path': '/tmp/z'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+
+      ctrl.dispose();
+      // Let pending approval microtasks and any timers flush.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(
+        sent.where((m) => m['requestId'] == 'req_dispose_pending'),
+        isEmpty,
+      );
+    });
+
+    test('invalid arg types through controller with ShellFsExecutor return invalid_args rather than execution_failed (#18)', () async {
+      final tempDir = await Directory.systemTemp.createTemp('ctrl_shell_fs_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final ctrl = DeviceControlControllerImpl(
+        storage: storage,
+        sendWs: sent.add,
+        isWsConnected: () => true,
+        serverOriginProvider: () => Uri.parse('https://ensemble.example.com'),
+        sessionCookieProvider: () => 'sid=abc',
+        executor: ShellFsExecutor(),
+        platformOverride: DevicePlatform.linux,
+        supportedOverride: true,
+        defaultWorkingDirectoryResolver: () async => tempDir.path,
+      );
+      addTearDown(ctrl.dispose);
+      await ctrl.setUser('u_1');
+      await ctrl.updateSettings(
+        ctrl.settings.copyWith(enabled: true, workingDirectory: tempDir.path),
+      );
+      await ctrl.onWsConnected(false);
+      await ctrl.setAttached('c_1', true);
+      sent.clear();
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_bad_fs_write',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'fs_write',
+        'args': {'path': 'x.txt', 'content': 'a', 'append': 'yes'},
+      });
+
+      await _pumpUntil(
+        () => sent.any((m) => m['requestId'] == 'req_bad_fs_write'),
+      );
+      final res = sent.singleWhere((m) => m['requestId'] == 'req_bad_fs_write');
+      expect(res['ok'], isFalse);
+      expect((res['error'] as Map)['code'], 'invalid_args');
+    });
+
+    test('allowForChat on empty shell_exec does not grant subsequent commands (#13)', () async {
+      final ctrl = await createReadyController(executor: _FakeExecutor());
+      addTearDown(ctrl.dispose);
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_empty_cmd',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': const {},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      ctrl.resolveApproval('req_empty_cmd', ApprovalDecision.allowForChat);
+      await _pumpUntil(
+        () => sent.any((m) => m['requestId'] == 'req_empty_cmd'),
+      );
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_curl_after',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'curl https://example.com'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      expect(ctrl.pendingApprovals.single.id, 'req_curl_after');
+      ctrl.resolveApproval('req_curl_after', ApprovalDecision.deny);
+      await _pumpUntil(
+        () => sent.any((m) => m['requestId'] == 'req_curl_after'),
+      );
     });
   });
 

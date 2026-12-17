@@ -162,11 +162,24 @@ class DeviceControlControllerImpl extends DeviceControlController {
     return _defaultWorkingDirectory;
   }
 
-  Future<void> ensureInitialized() async {
-    if (_deviceId.isEmpty) {
-      _deviceId = await _storage.getOrCreateDeviceId();
+  void _safeNotifyListeners() {
+    if (!_disposed) {
+      notifyListeners();
     }
-    _defaultWorkingDirectory ??= await _resolveDefaultWorkingDirectory();
+  }
+
+  Future<void> ensureInitialized() async {
+    if (_disposed) return;
+    if (_deviceId.isEmpty) {
+      final id = await _storage.getOrCreateDeviceId();
+      if (_disposed) return;
+      _deviceId = id;
+    }
+    if (_defaultWorkingDirectory == null) {
+      final dir = await _resolveDefaultWorkingDirectory();
+      if (_disposed) return;
+      _defaultWorkingDirectory ??= dir;
+    }
     if (_capabilityStatus.isEmpty) {
       await _refreshCapabilitiesInternal();
     }
@@ -176,12 +189,19 @@ class DeviceControlControllerImpl extends DeviceControlController {
     if (_disposed) return;
     if (_userId != null && _userId != userId) {
       await _stopAllInternal(sendDetach: true);
+      if (_disposed) return;
       _policy.clearAllGrants();
     }
 
     _userId = userId;
-    _deviceId = await _storage.getOrCreateDeviceId();
-    _defaultWorkingDirectory ??= await _resolveDefaultWorkingDirectory();
+    final deviceId = await _storage.getOrCreateDeviceId();
+    if (_disposed) return;
+    _deviceId = deviceId;
+    if (_defaultWorkingDirectory == null) {
+      final dir = await _resolveDefaultWorkingDirectory();
+      if (_disposed) return;
+      _defaultWorkingDirectory ??= dir;
+    }
     _settings = _storage.getDeviceControlSettings(
       userId,
       fallbackDeviceName: _fallbackDeviceName,
@@ -196,12 +216,13 @@ class DeviceControlControllerImpl extends DeviceControlController {
     if (_settings.enabled && _supported && _isWsConnected()) {
       _sendRegister();
     }
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<void> onSignedOut() async {
     if (_disposed) return;
     await _stopAllInternal(sendDetach: true);
+    if (_disposed) return;
     if (_registered && _isWsConnected() && _deviceId.isNotEmpty) {
       _sendWs(DeviceMessages.unregister(deviceId: _deviceId));
     }
@@ -210,7 +231,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     _userId = null;
     _settings = DeviceControlSettings.defaults(_fallbackDeviceName);
     _activityLog = <DeviceActivityEntry>[];
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   Future<void> onWsConnected(bool isReconnect) async {
@@ -228,7 +249,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
         );
       }
     }
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   void onWsDisconnected() {
@@ -243,7 +264,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     for (final id in _pendingApprovalCompleters.keys.toList()) {
       _completePendingApproval(id, null);
     }
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   void handleWsMessage(Map<String, dynamic> msg) {
@@ -255,7 +276,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
         if (msgDeviceId.isNotEmpty && msgDeviceId != _deviceId) return;
         _registered = true;
         _registrationError = null;
-        notifyListeners();
+        _safeNotifyListeners();
         return;
 
       case 'device_register_rejected':
@@ -263,7 +284,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
         if (msgDeviceId.isNotEmpty && msgDeviceId != _deviceId) return;
         _registered = false;
         _registrationError = msg['reason']?.toString() ?? 'rejected';
-        notifyListeners();
+        _safeNotifyListeners();
         return;
 
       case 'device_state':
@@ -285,7 +306,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
           } else {
             _registered = false;
           }
-          notifyListeners();
+          _safeNotifyListeners();
         }
         return;
 
@@ -317,6 +338,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     _settings = s;
     if (_userId != null) {
       await _storage.saveDeviceControlSettings(_userId!, s);
+      if (_disposed) return;
     }
     await ensureInitialized();
     await _refreshCapabilitiesInternal();
@@ -324,6 +346,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
 
     if (!s.enabled) {
       await _stopAllInternal(sendDetach: true);
+      if (_disposed) return;
       if ((wasEnabled || _registered) &&
           _isWsConnected() &&
           _deviceId.isNotEmpty) {
@@ -334,7 +357,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     } else if (_supported && _isWsConnected() && _deviceId.isNotEmpty) {
       _sendRegister();
     }
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   @override
@@ -351,7 +374,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
           ),
         );
       }
-      notifyListeners();
+      _safeNotifyListeners();
     } else {
       final removed = _attachedConversationIds.remove(conversationId);
       _policy.clearConversationGrants(conversationId);
@@ -373,7 +396,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
           ),
         );
       }
-      notifyListeners();
+      _safeNotifyListeners();
     }
   }
 
@@ -384,7 +407,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     if (_userId != null) {
       unawaited(_storage.saveDeviceActivityLog(_userId!, _activityLog));
     }
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   @override
@@ -407,13 +430,14 @@ class DeviceControlControllerImpl extends DeviceControlController {
         _deviceId.isNotEmpty) {
       _sendRegister();
     }
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   @override
   Future<void> requestCapability(DeviceCapability c) async {
     if (_disposed) return;
     await _executor.requestCapability(c);
+    if (_disposed) return;
     await refreshCapabilities();
   }
 
@@ -421,7 +445,8 @@ class DeviceControlControllerImpl extends DeviceControlController {
   Future<void> stopAll() async {
     if (_disposed) return;
     await _stopAllInternal(sendDetach: true);
-    notifyListeners();
+    if (_disposed) return;
+    _safeNotifyListeners();
   }
 
   Future<void> _stopAllInternal({required bool sendDetach}) async {
@@ -448,8 +473,10 @@ class DeviceControlControllerImpl extends DeviceControlController {
   Future<void> _refreshCapabilitiesInternal() async {
     final next = <DeviceCapability, CapabilityStatus>{};
     for (final cap in DeviceCapability.values) {
+      if (_disposed) return;
       next[cap] = await _executor.capabilityStatus(cap);
     }
+    if (_disposed) return;
     _capabilityStatus = next;
   }
 
@@ -622,7 +649,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     );
     _upsertActivityEntry(initialEntry);
     _currentActivity = initialEntry;
-    notifyListeners();
+    _safeNotifyListeners();
 
     final workDir = effectiveWorkingDirectory;
     final policyDecision = _policy.evaluate(
@@ -652,7 +679,8 @@ class DeviceControlControllerImpl extends DeviceControlController {
         active,
         workDir: workDir,
       );
-      if (active.token.isCancelled || _disposed) {
+      if (_disposed) return;
+      if (active.token.isCancelled) {
         final err = DeviceToolResult.error(
           DeviceErrorCode.cancelled,
           'Tool call cancelled while awaiting approval.',
@@ -701,7 +729,8 @@ class DeviceControlControllerImpl extends DeviceControlController {
       }
     }
 
-    if (active.token.isCancelled || _disposed) {
+    if (_disposed) return;
+    if (active.token.isCancelled) {
       final err = DeviceToolResult.error(
         DeviceErrorCode.cancelled,
         'Tool call cancelled.',
@@ -716,7 +745,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     );
     _upsertActivityEntry(runningEntry);
     _currentActivity = runningEntry;
-    notifyListeners();
+    _safeNotifyListeners();
 
     final coalescer = _OutputCoalescer(
       interval: _outputCoalesceInterval,
@@ -841,7 +870,10 @@ class DeviceControlControllerImpl extends DeviceControlController {
       args: call.args,
       summary: _summarizeCall(call),
       cwd: call.tool == 'shell_exec'
-          ? (call.args['cwd']?.toString() ?? workDir)
+          ? (call.args['cwd'] is String &&
+                  (call.args['cwd'] as String).trim().isNotEmpty
+              ? call.args['cwd'] as String
+              : workDir)
           : workDir,
       expiresAt: DateTime.now().toUtc().add(_approvalTimeout),
     );
@@ -849,31 +881,33 @@ class DeviceControlControllerImpl extends DeviceControlController {
 
     var didTimeout = false;
     _pendingApprovalTimers[call.requestId] = Timer(_approvalTimeout, () {
+      if (_disposed) return;
       didTimeout = true;
       _completePendingApproval(call.requestId, null);
     });
 
     unawaited(
       active.token.whenCancelled.then((_) {
+        if (_disposed) return;
         _completePendingApproval(call.requestId, null);
       }),
     );
 
-    notifyListeners();
+    _safeNotifyListeners();
     final decision = await completer.future;
     return (decision: decision, timedOut: didTimeout && decision == null);
   }
 
   void _completePendingApproval(String id, ApprovalDecision? decision) {
     _pendingApprovalTimers.remove(id)?.cancel();
-    _pendingApprovals = _pendingApprovals.where((a) => a.id != id).toList();
+    if (!_disposed) {
+      _pendingApprovals = _pendingApprovals.where((a) => a.id != id).toList();
+    }
     final completer = _pendingApprovalCompleters.remove(id);
     if (completer != null && !completer.isCompleted) {
       completer.complete(decision);
     }
-    if (!_disposed) {
-      notifyListeners();
-    }
+    _safeNotifyListeners();
   }
 
   void _finishExecution(
@@ -881,6 +915,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     DeviceToolResult result, {
     required DeviceActivityStatus status,
   }) {
+    if (_disposed) return;
     active.stopwatch.stop();
     _activeCalls.remove(active.call.requestId);
 
@@ -907,7 +942,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     if (_userId != null) {
       unawaited(_storage.saveDeviceActivityLog(_userId!, _activityLog));
     }
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   void _recordCompletedEntry(
@@ -916,6 +951,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     required Duration duration,
     String? error,
   }) {
+    if (_disposed) return;
     final entry = DeviceActivityEntry(
       id: call.requestId,
       conversationId: call.conversationId,
@@ -930,7 +966,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     if (_userId != null) {
       unawaited(_storage.saveDeviceActivityLog(_userId!, _activityLog));
     }
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   void _upsertActivityEntry(DeviceActivityEntry entry) {
@@ -987,21 +1023,24 @@ class DeviceControlControllerImpl extends DeviceControlController {
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
-    for (final active in _activeCalls.values.toList()) {
-      active.token.cancel();
-    }
-    _activeCalls.clear();
     for (final timer in _pendingApprovalTimers.values) {
       timer.cancel();
     }
     _pendingApprovalTimers.clear();
+    _pendingApprovals = const <PendingDeviceApproval>[];
     for (final completer in _pendingApprovalCompleters.values) {
       if (!completer.isCompleted) {
-        completer.complete(null);
+        completer.complete(ApprovalDecision.deny);
       }
     }
     _pendingApprovalCompleters.clear();
+    for (final active in _activeCalls.values.toList()) {
+      active.token.cancel();
+    }
+    _activeCalls.clear();
+    _currentActivity = null;
     super.dispose();
   }
 }

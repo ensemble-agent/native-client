@@ -190,13 +190,13 @@ class ShellFsExecutor implements DeviceExecutor {
     final rawTimeout = call.args['timeoutMs'];
     int? localTimeoutMs;
     if (rawTimeout != null) {
-      if (rawTimeout is! num || rawTimeout.toInt() < 1) {
+      if (rawTimeout is! int || rawTimeout < 1) {
         return DeviceToolResult.error(
           DeviceErrorCode.invalidArgs,
           '"timeoutMs" must be a positive integer.',
         );
       }
-      localTimeoutMs = rawTimeout.toInt();
+      localTimeoutMs = rawTimeout;
     }
 
     final rawEnv = call.args['env'];
@@ -210,8 +210,13 @@ class ShellFsExecutor implements DeviceExecutor {
       }
       extraEnv = <String, String>{};
       for (final entry in rawEnv.entries) {
-        if (entry.value == null) continue;
-        extraEnv[entry.key.toString()] = entry.value.toString();
+        if (entry.key is! String || entry.value is! String) {
+          return DeviceToolResult.error(
+            DeviceErrorCode.invalidArgs,
+            '"env" must map string keys to string values.',
+          );
+        }
+        extraEnv[entry.key as String] = entry.value as String;
       }
     }
 
@@ -357,13 +362,13 @@ class ShellFsExecutor implements DeviceExecutor {
     final rawDepth = call.args['depth'];
     var depth = 1;
     if (rawDepth != null) {
-      if (rawDepth is! num || rawDepth.toInt() < 1) {
+      if (rawDepth is! int || rawDepth < 1) {
         return DeviceToolResult.error(
           DeviceErrorCode.invalidArgs,
           '"depth" must be an integer >= 1.',
         );
       }
-      depth = rawDepth.toInt();
+      depth = rawDepth;
     }
 
     final baseDir = ctx.workingDirectory ?? Directory.current.path;
@@ -438,34 +443,37 @@ class ShellFsExecutor implements DeviceExecutor {
     final rawOffset = call.args['offset'];
     var offset = 0;
     if (rawOffset != null) {
-      if (rawOffset is! num || rawOffset.toInt() < 0) {
+      if (rawOffset is! int || rawOffset < 0) {
         return DeviceToolResult.error(
           DeviceErrorCode.invalidArgs,
           '"offset" must be an integer >= 0.',
         );
       }
-      offset = rawOffset.toInt();
+      offset = rawOffset;
     }
 
     final rawLength = call.args['length'];
     int? requestedLength;
     if (rawLength != null) {
-      if (rawLength is! num || rawLength.toInt() < 1) {
+      if (rawLength is! int || rawLength < 1) {
         return DeviceToolResult.error(
           DeviceErrorCode.invalidArgs,
           '"length" must be an integer >= 1.',
         );
       }
-      requestedLength = rawLength.toInt();
+      requestedLength = rawLength;
     }
 
-    final encoding = call.args['encoding']?.toString() ?? 'utf8';
-    if (encoding != 'utf8' && encoding != 'base64') {
+    final rawEncoding = call.args['encoding'];
+    if (rawEncoding != null &&
+        (rawEncoding is! String ||
+            (rawEncoding != 'utf8' && rawEncoding != 'base64'))) {
       return DeviceToolResult.error(
         DeviceErrorCode.invalidArgs,
         '"encoding" must be "utf8" or "base64".',
       );
     }
+    final encoding = (rawEncoding as String?) ?? 'utf8';
 
     final baseDir = ctx.workingDirectory ?? Directory.current.path;
     final targetPath = _resolvePreservingLeafSymlink(rawPath, baseDir);
@@ -549,16 +557,34 @@ class ShellFsExecutor implements DeviceExecutor {
       );
     }
 
-    final encoding = call.args['encoding']?.toString() ?? 'utf8';
-    if (encoding != 'utf8' && encoding != 'base64') {
+    final rawEncoding = call.args['encoding'];
+    if (rawEncoding != null &&
+        (rawEncoding is! String ||
+            (rawEncoding != 'utf8' && rawEncoding != 'base64'))) {
       return DeviceToolResult.error(
         DeviceErrorCode.invalidArgs,
         '"encoding" must be "utf8" or "base64".',
       );
     }
+    final encoding = (rawEncoding as String?) ?? 'utf8';
 
-    final append = call.args['append'] as bool? ?? false;
-    final mkdirs = call.args['mkdirs'] as bool? ?? true;
+    final rawAppend = call.args['append'];
+    if (rawAppend != null && rawAppend is! bool) {
+      return DeviceToolResult.error(
+        DeviceErrorCode.invalidArgs,
+        '"append" must be a boolean.',
+      );
+    }
+    final append = (rawAppend as bool?) ?? false;
+
+    final rawMkdirs = call.args['mkdirs'];
+    if (rawMkdirs != null && rawMkdirs is! bool) {
+      return DeviceToolResult.error(
+        DeviceErrorCode.invalidArgs,
+        '"mkdirs" must be a boolean.',
+      );
+    }
+    final mkdirs = (rawMkdirs as bool?) ?? true;
 
     final Uint8List bytes;
     try {
@@ -608,7 +634,14 @@ class ShellFsExecutor implements DeviceExecutor {
         'fs_delete requires a non-empty string "path".',
       );
     }
-    final recursive = call.args['recursive'] as bool? ?? false;
+    final rawRecursive = call.args['recursive'];
+    if (rawRecursive != null && rawRecursive is! bool) {
+      return DeviceToolResult.error(
+        DeviceErrorCode.invalidArgs,
+        '"recursive" must be a boolean.',
+      );
+    }
+    final recursive = (rawRecursive as bool?) ?? false;
 
     final baseDir = ctx.workingDirectory ?? Directory.current.path;
     final targetPath = _resolvePreservingLeafSymlink(rawPath, baseDir);

@@ -236,6 +236,47 @@ void main() {
       expect(utf8.encode(text).length, kMaxTextOutputBytes);
       expect(res.meta?['truncated'], isTrue);
     });
+
+    test('validates argument types across all tools and returns invalid_args without throwing (#18)', () async {
+      final invalidCases = <({String tool, Map<String, dynamic> args})>[
+        (tool: 'fs_write', args: {'path': 'x.txt', 'content': 'a', 'append': 'yes'}),
+        (tool: 'fs_write', args: {'path': 'x.txt', 'content': 'a', 'mkdirs': 'true'}),
+        (tool: 'fs_write', args: {'path': 'x.txt', 'content': 'a', 'encoding': 123}),
+        (tool: 'fs_write', args: {'path': 123, 'content': 'a'}),
+        (tool: 'fs_write', args: {'path': 'x.txt', 'content': 42}),
+        (tool: 'fs_delete', args: {'path': 'x.txt', 'recursive': 'true'}),
+        (tool: 'fs_delete', args: {'path': 123}),
+        (tool: 'fs_read', args: {'path': 'x.txt', 'offset': 1.5}),
+        (tool: 'fs_read', args: {'path': 'x.txt', 'offset': double.nan}),
+        (tool: 'fs_read', args: {'path': 'x.txt', 'length': double.infinity}),
+        (tool: 'fs_read', args: {'path': 'x.txt', 'encoding': 99}),
+        (tool: 'fs_list', args: {'path': '.', 'depth': 1.5}),
+        (tool: 'fs_list', args: {'path': '.', 'depth': double.nan}),
+        (tool: 'fs_list', args: {'path': const []}),
+        (tool: 'shell_exec', args: {'command': 123}),
+        (tool: 'shell_exec', args: {'command': 'ls', 'cwd': 123}),
+        (tool: 'shell_exec', args: {'command': 'ls', 'timeoutMs': 1.5}),
+        (tool: 'shell_exec', args: {'command': 'ls', 'timeoutMs': double.nan}),
+        (tool: 'shell_exec', args: {'command': 'ls', 'env': 'bad'}),
+        (tool: 'shell_exec', args: {'command': 'ls', 'env': {'A': 123}}),
+        (tool: 'fs_download', args: {'url': 123, 'path': 'a.bin'}),
+        (tool: 'fs_download', args: {'url': 'https://example.com', 'path': true}),
+        if (!Platform.isAndroid) (tool: 'app_launch', args: {'target': 123}),
+      ];
+
+      for (final tc in invalidCases) {
+        final res = await executor.execute(
+          _call(tc.tool, tc.args),
+          _ctx(tempDir.path),
+        );
+        expect(res.ok, isFalse, reason: '${tc.tool} ${tc.args}');
+        expect(
+          res.error?.code,
+          DeviceErrorCode.invalidArgs,
+          reason: '${tc.tool} ${tc.args} -> ${res.error?.message}',
+        );
+      }
+    });
   });
 
   group('fs_download', () {
