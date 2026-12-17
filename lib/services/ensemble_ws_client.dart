@@ -83,6 +83,21 @@ class EnsembleWsClient {
     }
   }
 
+  /// Sends [payload] immediately only if the socket is currently open.
+  /// Returns `false` without queueing when disconnected.
+  bool sendIfConnected(Map<String, dynamic> payload) {
+    final sock = _socket;
+    if (sock != null && sock.readyState == WebSocket.open) {
+      try {
+        sock.add(jsonEncode(payload));
+        return true;
+      } catch (e) {
+        debugPrint('WS send error: $e');
+      }
+    }
+    return false;
+  }
+
   Future<bool> ensureConnected({Duration timeout = const Duration(seconds: 6)}) {
     if (_disposed || !_shouldConnect || _baseUrl.isEmpty || _cookie == null) {
       return Future.value(false);

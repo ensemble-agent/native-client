@@ -1,0 +1,593 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:ensemble_client/models/device_protocol.dart';
+import 'package:ensemble_client/services/device/android_device_host.dart';
+import 'package:ensemble_client/services/device/device_executor.dart';
+import 'package:ensemble_client/services/storage_service.dart';
+import 'package:ensemble_client/state/app_controller.dart';
+import 'package:ensemble_client/state/device_control_controller.dart';
+import 'package:ensemble_client/state/device_control_controller_impl.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeExecutor implements DeviceExecutor {
+  _FakeExecutor({
+    Set<String>? supportedTools,
+    Map<DeviceCapability, CapabilityStatus>? capabilityStatuses,
+    Future<DeviceToolResult> Function(DeviceToolCall call, ExecutionContext ctx)?
+        onExecute,
+  })  : _supportedTools = supportedTools ??
+            const {'device_info', 'shell_exec', 'fs_read', 'fs_delete', 'screen_capture'},
+        _capabilityStatuses = capabilityStatuses ??
+            {
+              DeviceCapability.info: const CapabilityStatus(CapabilityState.granted),
+              DeviceCapability.shell: const CapabilityStatus(CapabilityState.granted),
+              DeviceCapability.files: const CapabilityStatus(CapabilityState.granted),
+              DeviceCapability.screen: const CapabilityStatus(CapabilityState.missing, 'Grant screen'),
+              DeviceCapability.input: const CapabilityStatus(CapabilityState.unsupported),
+              DeviceCapability.uiTree: const CapabilityStatus(CapabilityState.unsupported),
+              DeviceCapability.apps: const CapabilityStatus(CapabilityState.unsupported),
+            },
+        _onExecute = onExecute;
+
+  final Set<String> _supportedTools;
+  final Map<DeviceCapability, CapabilityStatus> _capabilityStatuses;
+  final Future<DeviceToolResult> Function(DeviceToolCall call, ExecutionContext ctx)?
+      _onExecute;
+
+  @override
+  Set<String> get supportedTools => _supportedTools;
+
+  @override
+  Future<CapabilityStatus> capabilityStatus(DeviceCapability c) async =>
+      _capabilityStatuses[c] ?? const CapabilityStatus(CapabilityState.unsupported);
+
+  @override
+  Future<void> requestCapability(DeviceCapability c) async {
+    _capabilityStatuses[c] = const CapabilityStatus(CapabilityState.granted);
+  }
+
+  @override
+  Future<DeviceToolResult> execute(
+    DeviceToolCall call,
+    ExecutionContext ctx,
+  ) async {
+    if (_onExecute != null) {
+      return _onExecute(call, ctx);
+    }
+    ctx.onOutput('stdout', 'ran:${call.tool}');
+    return DeviceToolResult.text('ok:${call.tool}');
+  }
+}
+
+class _FakeAndroidDeviceHost extends AndroidDeviceHost {
+  final List<String> events = [];
+  final StreamController<String> actionsController =
+      StreamController<String>.broadcast();
+
+  @override
+  Future<void> startForeground({required String status}) async {
+    events.add('start:$status');
+  }
+
+  @override
+  Future<void> updateForeground({
+    required String status,
+    int pendingApprovals = 0,
+  }) async {
+    events.add('update:$status:$pendingApprovals');
+  }
+
+  @override
+  Future<void> stopForeground() async {
+    events.add('stop');
+  }
+
+  @override
+  Stream<String> get notificationActions => actionsController.stream;
+}
+
+Future<void> _pumpUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 3),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      throw TimeoutException('Condition not met within $timeout');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  group('StorageService device persistence', () {
+    test('generates stable deviceId once and persists per-user settings and capped activity log', () async {
+      final s1 = await StorageService.create();
+      final id1 = await s1.getOrCreateDeviceId();
+      expect(id1, isNotEmpty);
+      expect(s1.getDeviceId(), id1);
+
+      final s2 = await StorageService.create();
+      final id2 = await s2.getOrCreateDeviceId();
+      expect(id2, id1);
+
+      final u1Settings = DeviceControlSettings.defaults('Laptop').copyWith(
+        enabled: true,
+        approvalMode: ApprovalMode.approveAll,
+      );
+      await s1.saveDeviceControlSettings('user_1', u1Settings);
+      expect(s1.getDeviceControlSettings('user_1').enabled, isTrue);
+      expect(
+        s1.getDeviceControlSettings('user_1').approvalMode,
+        ApprovalMode.approveAll,
+      );
+      expect(s1.getDeviceControlSettings('user_2').enabled, isFalse);
+
+      final entries = List.generate(
+        520,
+        (i) => DeviceActivityEntry(
+          id: 'act_$i',
+          conversationId: 'c_1',
+          tool: 'shell_exec',
+          summary: 'cmd $i',
+          at: DateTime.utc(2026, 1, 1, 0, 0, i % 60),
+          status: DeviceActivityStatus.succeeded,
+        ),
+      );
+      await s1.saveDeviceActivityLog('user_1', entries);
+      final loaded = s1.getDeviceActivityLog('user_1');
+      expect(loaded.length, 500);
+      expect(loaded.first.id, 'act_0');
+      expect(loaded.last.id, 'act_499');
+    });
+  });
+
+  group('DeviceControlControllerImpl registration & attach', () {
+    test('registers only enabled+supported+granted tools and resends attaches on reconnect', () async {
+      final storage = await StorageService.create();
+      final sent = <Map<String, dynamic>>[];
+      var wsConnected = true;
+
+      final executor = _FakeExecutor();
+      final controller = DeviceControlControllerImpl(
+        storage: storage,
+        sendWs: sent.add,
+        isWsConnected: () => wsConnected,
+        serverOriginProvider: () => Uri.parse('https://ensemble.example.com'),
+        sessionCookieProvider: () => 'sid=abc',
+        executor: executor,
+        platformOverride: DevicePlatform.linux,
+        supportedOverride: true,
+        fallbackDeviceName: 'TestBox',
+        defaultWorkingDirectoryResolver: () async => Directory.systemTemp.path,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.setUser('u_1');
+      await controller.onWsConnected(false);
+      // Disabled by default -> must NOT send device_register.
+      expect(sent.where((m) => m['type'] == 'device_register'), isEmpty);
+
+      // Enable device control, but disable files capability.
+      final caps = Map<DeviceCapability, bool>.from(controller.settings.capabilityEnabled)
+        ..[DeviceCapability.files] = false;
+      await controller.updateSettings(
+        controller.settings.copyWith(enabled: true, capabilityEnabled: caps),
+      );
+
+      final regMsgs = sent.where((m) => m['type'] == 'device_register').toList();
+      expect(regMsgs.length, 1);
+      final reg = regMsgs.single;
+      final toolNames = (reg['tools'] as List)
+          .cast<Map<String, dynamic>>()
+          .map((t) => t['name'])
+          .toSet();
+      // Only info and shell are enabled + supported + granted.
+      // files is disabled; screen is missing permission.
+      expect(toolNames, {'device_info', 'shell_exec'});
+
+      controller.handleWsMessage({
+        'type': 'device_registered',
+        'deviceId': controller.deviceId,
+        'attachedConversationIds': <String>[],
+      });
+      expect(controller.registered, isTrue);
+      expect(controller.registrationError, isNull);
+
+      await controller.setAttached('conv_1', true);
+      expect(sent.last, {
+        'type': 'device_attach',
+        'deviceId': controller.deviceId,
+        'conversationId': 'conv_1',
+      });
+
+      // Simulate disconnect & reconnect -> must re-register and re-attach.
+      sent.clear();
+      wsConnected = false;
+      controller.onWsDisconnected();
+      expect(controller.registered, isFalse);
+      expect(controller.attachedConversationIds, {'conv_1'});
+
+      wsConnected = true;
+      await controller.onWsConnected(true);
+      expect(sent.map((m) => m['type']).toList(), [
+        'device_register',
+        'device_attach',
+      ]);
+      expect(sent[1]['conversationId'], 'conv_1');
+
+      // Rejection updates state cleanly.
+      controller.handleWsMessage({
+        'type': 'device_register_rejected',
+        'deviceId': controller.deviceId,
+        'reason': 'disabled_by_admin',
+      });
+      expect(controller.registered, isFalse);
+      expect(controller.registrationError, 'disabled_by_admin');
+
+      // Disabling master switch sends unregister + detaches.
+      sent.clear();
+      await controller.updateSettings(
+        controller.settings.copyWith(enabled: false),
+      );
+      expect(sent.map((m) => m['type']).toList(), [
+        'device_detach',
+        'device_unregister',
+      ]);
+      expect(controller.attachedConversationIds, isEmpty);
+    });
+  });
+
+  group('DeviceControlControllerImpl tool execution, streaming, cancel, timeout, approvals', () {
+    late StorageService storage;
+    late List<Map<String, dynamic>> sent;
+
+    setUp(() async {
+      storage = await StorageService.create();
+      sent = <Map<String, dynamic>>[];
+    });
+
+    Future<DeviceControlControllerImpl> createReadyController({
+      required DeviceExecutor executor,
+      Duration approvalTimeout = const Duration(seconds: 120),
+      Duration outputCoalesceInterval = const Duration(milliseconds: 20),
+    }) async {
+      final controller = DeviceControlControllerImpl(
+        storage: storage,
+        sendWs: sent.add,
+        isWsConnected: () => true,
+        serverOriginProvider: () => Uri.parse('https://ensemble.example.com'),
+        sessionCookieProvider: () => 'sid=abc',
+        conversationTitleProvider: (id) => 'Chat $id',
+        executor: executor,
+        platformOverride: DevicePlatform.linux,
+        supportedOverride: true,
+        defaultWorkingDirectoryResolver: () async => Directory.systemTemp.path,
+        approvalTimeout: approvalTimeout,
+        outputCoalesceInterval: outputCoalesceInterval,
+      );
+      await controller.setUser('u_1');
+      await controller.updateSettings(
+        controller.settings.copyWith(enabled: true),
+      );
+      await controller.onWsConnected(false);
+      controller.handleWsMessage({
+        'type': 'device_registered',
+        'deviceId': controller.deviceId,
+      });
+      await controller.setAttached('c_1', true);
+      sent.clear();
+      return controller;
+    }
+
+    test('streams coalesced output <= 16 KB per frame and sends result', () async {
+      final executor = _FakeExecutor(
+        onExecute: (call, ctx) async {
+          // Emit small bursts + a 25 KB burst that must split <= 16 KB frames.
+          ctx.onOutput('stdout', 'part1-');
+          ctx.onOutput('stdout', 'part2\n');
+          ctx.onOutput('stdout', 'X' * 25000);
+          return DeviceToolResult.text('done', meta: const {'exitCode': 0});
+        },
+      );
+      final ctrl = await createReadyController(executor: executor);
+      addTearDown(ctrl.dispose);
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_stream',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'echo hi'},
+      });
+
+      await _pumpUntil(
+        () => sent.any((m) => m['type'] == 'device_tool_result'),
+      );
+
+      final outputFrames =
+          sent.where((m) => m['type'] == 'device_tool_output').toList();
+      expect(outputFrames, isNotEmpty);
+      for (final f in outputFrames) {
+        expect(utf8.encode(f['chunk'] as String).length, lessThanOrEqualTo(16 * 1024));
+      }
+      expect(
+        outputFrames.map((f) => f['chunk'] as String).join(),
+        'part1-part2\n${'X' * 25000}',
+      );
+
+      final res = sent.singleWhere((m) => m['type'] == 'device_tool_result');
+      expect(res['ok'], isTrue);
+      expect(res['requestId'], 'req_stream');
+      expect(ctrl.activityLog.first.status, DeviceActivityStatus.succeeded);
+    });
+
+    test('handles concurrent calls, cancel, and timeout', () async {
+      final slowStarted = Completer<void>();
+      final executor = _FakeExecutor(
+        onExecute: (call, ctx) async {
+          if (call.requestId == 'req_slow') {
+            if (!slowStarted.isCompleted) slowStarted.complete();
+            await ctx.cancel.whenCancelled;
+            return DeviceToolResult.error(DeviceErrorCode.cancelled, 'cancelled');
+          }
+          if (call.requestId == 'req_timeout') {
+            await ctx.cancel.whenCancelled;
+            return DeviceToolResult.error(DeviceErrorCode.cancelled, 'ignored');
+          }
+          return DeviceToolResult.text('fast');
+        },
+      );
+      final ctrl = await createReadyController(executor: executor);
+      addTearDown(ctrl.dispose);
+
+      // Start slow call, fast call, and short-timeout call concurrently.
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_slow',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'ls'},
+      });
+      await slowStarted.future;
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_fast',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'device_info',
+      });
+
+      await _pumpUntil(
+        () => sent.any(
+          (m) => m['type'] == 'device_tool_result' && m['requestId'] == 'req_fast',
+        ),
+      );
+
+      // Fast call completed while slow call is still running!
+      expect(ctrl.currentActivity?.id, 'req_slow');
+
+      // Cancel slow call.
+      ctrl.handleWsMessage({
+        'type': 'device_tool_cancel',
+        'requestId': 'req_slow',
+        'reason': 'turn_cancelled',
+      });
+
+      await _pumpUntil(
+        () => sent.any(
+          (m) => m['type'] == 'device_tool_result' && m['requestId'] == 'req_slow',
+        ),
+      );
+      final slowRes = sent.singleWhere((m) => m['requestId'] == 'req_slow');
+      expect(slowRes['ok'], isFalse);
+      expect((slowRes['error'] as Map)['code'], 'cancelled');
+
+      // Short timeout call returns timeout even if executor returned cancelled.
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_timeout',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'ls'},
+        'timeoutMs': 40,
+      });
+
+      await _pumpUntil(
+        () => sent.any(
+          (m) =>
+              m['type'] == 'device_tool_result' && m['requestId'] == 'req_timeout',
+        ),
+      );
+      final toRes = sent.singleWhere((m) => m['requestId'] == 'req_timeout');
+      expect(toRes['ok'], isFalse);
+      expect((toRes['error'] as Map)['code'], 'timeout');
+    });
+
+    test('handles approval allowOnce, allowForChat (cleared on detach), deny, and timeout', () async {
+      final ctrl = await createReadyController(
+        executor: _FakeExecutor(),
+        approvalTimeout: const Duration(milliseconds: 60),
+      );
+      addTearDown(ctrl.dispose);
+
+      // 1. Deny
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_deny',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'fs_delete',
+        'args': {'path': '/tmp/x'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      expect(ctrl.pendingApprovals.first.conversationTitle, 'Chat c_1');
+      ctrl.resolveApproval('req_deny', ApprovalDecision.deny);
+      await _pumpUntil(
+        () => sent.any((m) => m['requestId'] == 'req_deny'),
+      );
+      expect((sent.last['error'] as Map)['code'], 'denied_by_user');
+
+      // 2. Allow for chat -> second call skips prompt -> detach clears memory.
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_chat_1',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'customtool --version'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      ctrl.resolveApproval('req_chat_1', ApprovalDecision.allowForChat);
+      await _pumpUntil(
+        () => sent.any(
+          (m) => m['type'] == 'device_tool_result' && m['requestId'] == 'req_chat_1',
+        ),
+      );
+      expect(sent.last['ok'], isTrue);
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_chat_2',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'customtool --help'},
+      });
+      await _pumpUntil(
+        () => sent.any(
+          (m) => m['type'] == 'device_tool_result' && m['requestId'] == 'req_chat_2',
+        ),
+      );
+      expect(ctrl.pendingApprovals, isEmpty);
+      expect(sent.last['ok'], isTrue);
+
+      // Detach clears session grants, re-attach requires approval again (test timeout!).
+      await ctrl.setAttached('c_1', false);
+      await ctrl.setAttached('c_1', true);
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_after_detach',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'customtool --help'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      // Do not resolve -> approvalTimeout (60ms) denies automatically.
+      await _pumpUntil(
+        () => sent.any(
+          (m) =>
+              m['type'] == 'device_tool_result' &&
+              m['requestId'] == 'req_after_detach',
+        ),
+      );
+      final afterDetach =
+          sent.singleWhere((m) => m['requestId'] == 'req_after_detach');
+      expect(afterDetach['ok'], isFalse);
+      expect((afterDetach['error'] as Map)['code'], 'denied_by_user');
+    });
+
+    test('stopAll cancels running calls, pending approvals, and detaches all conversations', () async {
+      final started = Completer<void>();
+      final executor = _FakeExecutor(
+        onExecute: (call, ctx) async {
+          if (!started.isCompleted) started.complete();
+          await ctx.cancel.whenCancelled;
+          return DeviceToolResult.error(DeviceErrorCode.cancelled, 'stopped');
+        },
+      );
+      final ctrl = await createReadyController(executor: executor);
+      addTearDown(ctrl.dispose);
+      await ctrl.setAttached('c_2', true);
+      sent.clear();
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_run',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {'command': 'ls'},
+      });
+      await started.future;
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_wait',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_2',
+        'tool': 'fs_delete',
+        'args': {'path': '/tmp/y'},
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+
+      await ctrl.stopAll();
+      await _pumpUntil(
+        () =>
+            sent.any((m) => m['requestId'] == 'req_run') &&
+            sent.any((m) => m['requestId'] == 'req_wait'),
+      );
+
+      expect(ctrl.attachedConversationIds, isEmpty);
+      expect(ctrl.pendingApprovals, isEmpty);
+      expect(ctrl.currentActivity, isNull);
+      final detachedConvs = sent
+          .where((m) => m['type'] == 'device_detach')
+          .map((m) => m['conversationId'])
+          .toSet();
+      expect(detachedConvs, {'c_1', 'c_2'});
+    });
+  });
+
+  group('AppController wiring & Android foreground service', () {
+    test('wires DeviceControlControllerImpl and AndroidDeviceHost lifecycle', () async {
+      final storage = await StorageService.create();
+      final fakeHost = _FakeAndroidDeviceHost();
+      addTearDown(fakeHost.actionsController.close);
+
+      final app = AppController(
+        storage: storage,
+        androidDeviceHost: fakeHost,
+      );
+      addTearDown(app.dispose);
+      await app.init();
+
+      expect(app.deviceControl, isA<DeviceControlControllerImpl>());
+      final impl = app.deviceControl as DeviceControlControllerImpl;
+      await impl.setUser('u_1');
+      await impl.updateSettings(impl.settings.copyWith(enabled: true));
+
+      app.handleWsMessageForTest({
+        'type': 'device_registered',
+        'deviceId': impl.deviceId,
+      });
+      expect(impl.registered, isTrue);
+
+      await impl.setAttached('c_1', true);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(fakeHost.events, contains('start:Remote control active'));
+
+      // Notification 'stop' action triggers stopAll -> stopForeground.
+      fakeHost.actionsController.add('stop');
+      await _pumpUntil(() => impl.attachedConversationIds.isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(fakeHost.events.last, 'stop');
+    });
+  });
+}

@@ -7,11 +7,13 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import '../models/ensemble_types.dart';
+import '../services/device/android_device_host.dart';
 import '../services/display_refresh_logger.dart';
 import '../services/ensemble_api_client.dart';
 import '../services/ensemble_ws_client.dart';
 import '../services/storage_service.dart';
 import 'device_control_controller.dart';
+import 'device_control_controller_impl.dart';
 import 'streaming_update_batcher.dart';
 
 class SignalNotifier extends ChangeNotifier {
@@ -23,8 +25,11 @@ class AppController extends ChangeNotifier {
     required StorageService storage,
     EnsembleApiClient? apiClient,
     StreamingUpdateBatcher? streamBatcher,
+    DeviceControlController? deviceControl,
+    AndroidDeviceHost? androidDeviceHost,
   })  : _storage = storage,
         _streamBatcher = streamBatcher ?? StreamingUpdateBatcher(),
+        _androidDeviceHost = androidDeviceHost ?? AndroidDeviceHost.instance,
         _api = apiClient ??
             EnsembleApiClient(
               baseUrl: storage.getServerUrl() ?? '',
@@ -36,10 +41,44 @@ class AppController extends ChangeNotifier {
       onConnectionChanged: (connected) {
         if (_wsConnected != connected) {
           _wsConnected = connected;
+          if (!connected) {
+            _deviceControlImpl?.onWsDisconnected();
+          }
           _authNotifier.notify();
         }
       },
     );
+    if (deviceControl != null) {
+      this.deviceControl = deviceControl;
+      _deviceControlImpl =
+          deviceControl is DeviceControlControllerImpl ? deviceControl : null;
+    } else {
+      final impl = DeviceControlControllerImpl(
+        storage: _storage,
+        sendWs: _ws.sendIfConnected,
+        isWsConnected: () => _ws.isConnected,
+        serverOriginProvider: () {
+          final url = _api.baseUrl;
+          if (url.isEmpty) return Uri();
+          return Uri.tryParse(url) ?? Uri();
+        },
+        sessionCookieProvider: () => _api.sessionCookie,
+        conversationTitleProvider: (convId) {
+          for (final c in _conversations) {
+            if (c.id == convId) return c.title;
+          }
+          return null;
+        },
+      );
+      this.deviceControl = impl;
+      _deviceControlImpl = impl;
+    }
+    this.deviceControl.addListener(_syncAndroidForegroundService);
+    _androidNotifSub = _androidDeviceHost.notificationActions.listen((action) {
+      if (action == 'stop') {
+        unawaited(this.deviceControl.stopAll());
+      }
+    });
     if (_storage.hasDarkModePreference()) {
       _setDarkModeValue(_storage.getDarkMode());
     } else if (!Platform.isLinux) {
@@ -84,7 +123,13 @@ class AppController extends ChangeNotifier {
   final ValueNotifier<LiveVoiceState?> liveVoiceNotifier =
       ValueNotifier<LiveVoiceState?>(null);
   final ValueNotifier<String?> toastNotifier = ValueNotifier<String?>(null);
-  DeviceControlController deviceControl = NoopDeviceControlController();
+  late final DeviceControlController deviceControl;
+  DeviceControlControllerImpl? _deviceControlImpl;
+  final AndroidDeviceHost _androidDeviceHost;
+  StreamSubscription<String>? _androidNotifSub;
+  bool _androidForegroundRunning = false;
+  String _lastAndroidFgStatus = '';
+  int _lastAndroidFgPending = -1;
 
   Listenable get authListenable => _authNotifier;
   Listenable get assistantListenable => _assistantNotifier;
@@ -268,6 +313,7 @@ class AppController extends ChangeNotifier {
   Future<void> init() async {
     _setupAssistantChannel();
     unawaited(_setupWindowThemeChannel());
+    unawaited(_deviceControlImpl?.ensureInitialized());
     final savedUrl = _storage.getServerUrl() ?? '';
     final savedCookie = await _storage.getSessionCookie();
     if (savedUrl.isNotEmpty) {
@@ -493,6 +539,7 @@ class AppController extends ChangeNotifier {
       if (_user != null) {
         await _bootstrapWorkspace();
       } else {
+        await _deviceControlImpl?.onSignedOut();
         _ws.disconnect();
         await _storage.setAssistantConfigured(false);
         await _syncAssistantStateToNative();
@@ -566,6 +613,7 @@ class AppController extends ChangeNotifier {
     _flushDraftsNow();
     _streamBatcher.clear();
     await stopLiveVoiceCall();
+    await _deviceControlImpl?.onSignedOut();
     _ws.disconnect();
     await _api.logout();
     _user = null;
@@ -624,6 +672,8 @@ class AppController extends ChangeNotifier {
 
     _draftsByConversation = _storage.getConversationDrafts(user.id);
     _newChatDraft = _storage.getNewChatDraft(user.id);
+
+    await _deviceControlImpl?.setUser(user.id);
 
     final cookie = _api.sessionCookie;
     if (cookie != null && cookie.isNotEmpty) {
@@ -1626,6 +1676,7 @@ class AppController extends ChangeNotifier {
   }
 
   void _handleWsConnected(bool isReconnect) {
+    unawaited(_deviceControlImpl?.onWsConnected(isReconnect));
     if (_activeConversationId.isNotEmpty) {
       _ws.send({
         'type': 'subscribe',
@@ -1993,6 +2044,62 @@ class AppController extends ChangeNotifier {
         );
         _notifyMessagesChanged();
         return;
+
+      case 'device_registered':
+      case 'device_register_rejected':
+      case 'device_tool_call':
+      case 'device_tool_cancel':
+      case 'device_state':
+        _deviceControlImpl?.handleWsMessage(msg);
+        return;
+    }
+  }
+
+  void _syncAndroidForegroundService() {
+    if (!Platform.isAndroid &&
+        identical(_androidDeviceHost, AndroidDeviceHost.instance)) {
+      return;
+    }
+    final attached = deviceControl.attachedConversationIds.isNotEmpty;
+    if (!attached) {
+      if (_androidForegroundRunning) {
+        _androidForegroundRunning = false;
+        _lastAndroidFgStatus = '';
+        _lastAndroidFgPending = -1;
+        unawaited(_androidDeviceHost.stopForeground());
+      }
+      return;
+    }
+
+    final activity = deviceControl.currentActivity;
+    final status = activity != null
+        ? '${activity.tool}: ${activity.summary}'
+        : 'Remote control active';
+    final pending = deviceControl.pendingApprovals.length;
+
+    if (!_androidForegroundRunning) {
+      _androidForegroundRunning = true;
+      _lastAndroidFgStatus = status;
+      _lastAndroidFgPending = pending;
+      unawaited(_androidDeviceHost.startForeground(status: status));
+      if (pending > 0) {
+        unawaited(
+          _androidDeviceHost.updateForeground(
+            status: status,
+            pendingApprovals: pending,
+          ),
+        );
+      }
+    } else if (status != _lastAndroidFgStatus ||
+        pending != _lastAndroidFgPending) {
+      _lastAndroidFgStatus = status;
+      _lastAndroidFgPending = pending;
+      unawaited(
+        _androidDeviceHost.updateForeground(
+          status: status,
+          pendingApprovals: pending,
+        ),
+      );
     }
   }
 
@@ -2066,6 +2173,9 @@ class AppController extends ChangeNotifier {
     _toastTimer?.cancel();
     _syncTimer?.cancel();
     _draftSaveTimer?.cancel();
+    unawaited(_androidNotifSub?.cancel());
+    deviceControl.removeListener(_syncAndroidForegroundService);
+    deviceControl.dispose();
     if (_dictationRecorder != null) {
       unawaited(_dictationRecorder!.dispose().catchError((_) {}));
     }
