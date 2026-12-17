@@ -172,22 +172,6 @@ class EnsembleSprings {
   static const SpringDescription sheet =
       SpringDescription(mass: 1.0, stiffness: 450.0, damping: 34.0);
   static const Curve appleEase = Cubic(0.22, 1.0, 0.36, 1.0);
-  static final Curve springCurve = EnsembleSpringCurve(pill);
-}
-
-class EnsembleSpringCurve extends Curve {
-  EnsembleSpringCurve(this.description)
-      : _sim = SpringSimulation(description, 0.0, 1.0, 0.0);
-
-  final SpringDescription description;
-  final SpringSimulation _sim;
-
-  @override
-  double transformInternal(double t) {
-    if (t <= 0.0) return 0.0;
-    if (t >= 1.0) return 1.0;
-    return _sim.x(t * 0.48);
-  }
 }
 
 class _EnsembleIconOverlayColor implements WidgetStateProperty<Color?> {

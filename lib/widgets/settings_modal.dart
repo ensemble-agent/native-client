@@ -166,13 +166,9 @@ class _SettingsModalState extends State<SettingsModal> {
                   final slotW = constraints.maxWidth / tabs.length;
                   return Stack(
                     children: [
-                      AnimatedPositioned(
-                        duration: const Duration(milliseconds: 280),
-                        curve: EnsembleSprings.springCurve,
-                        left: slotW * clampedTab,
-                        top: 0,
-                        bottom: 0,
-                        width: slotW,
+                      SpringSegmentedIndicator(
+                        activeIndex: clampedTab,
+                        slotWidth: slotW,
                         child: Container(
                           decoration: BoxDecoration(
                             color: t.popover,
@@ -1154,46 +1150,8 @@ class _EnsembleSwitch extends StatelessWidget {
   final ValueChanged<bool> onChanged;
 
   @override
-  Widget build(BuildContext context) {
-    final t = context.tokens;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: () => onChanged(!value),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: EnsembleSprings.appleEase,
-          width: 42,
-          height: 24,
-          padding: const EdgeInsets.all(2.5),
-          decoration: BoxDecoration(
-            color: value ? t.text : t.border,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: AnimatedAlign(
-            duration: const Duration(milliseconds: 180),
-            curve: EnsembleSprings.appleEase,
-            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
-              width: 19,
-              height: 19,
-              decoration: BoxDecoration(
-                color: value ? t.bg : t.popover,
-                shape: BoxShape.circle,
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x26000000),
-                    blurRadius: 3,
-                    offset: Offset(0, 1),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) =>
+      SpringSwitch(value: value, onChanged: onChanged);
 }
 
 class _SettingsShareBadge extends StatelessWidget {

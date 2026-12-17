@@ -817,7 +817,6 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
   final ScrollController _scrollCtrl = ScrollController();
   bool _stickToBottom = true;
   late final AnimationController _expandCtrl;
-  late final Animation<double> _expandAnim;
   final GlobalKey _contentKey = GlobalKey();
   double _animCollapsedH = 152.0;
   double _animExpandedH = 152.0;
@@ -826,23 +825,7 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
   @override
   void initState() {
     super.initState();
-    _expandCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-      value: 0.0,
-    );
-    _expandAnim = CurvedAnimation(
-      parent: _expandCtrl,
-      curve: EnsembleSprings.springCurve,
-      reverseCurve: Curves.easeInOutCubic,
-    );
-    _expandCtrl.addStatusListener((status) {
-      if (!mounted) return;
-      setState(() {});
-      if (status == AnimationStatus.dismissed && !_expanded) {
-        _scheduleScrollToBottom();
-      }
-    });
+    _expandCtrl = AnimationController.unbounded(vsync: this, value: 0.0);
     _scrollCtrl.addListener(_onScroll);
     _scheduleScrollToBottom();
   }
@@ -908,11 +891,18 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
       }
     });
 
-    if (_expanded) {
-      _expandCtrl.forward();
-    } else {
-      _expandCtrl.reverse();
-    }
+    _expandCtrl
+        .animateSpringTo(
+          _expanded ? 1.0 : 0.0,
+          spring: EnsembleSprings.ui,
+        )
+        .whenCompleteOrCancel(() {
+      if (!mounted) return;
+      setState(() {});
+      if (!_expanded) {
+        _scheduleScrollToBottom();
+      }
+    });
   }
 
   Widget _buildEntryWidget(_WorkEntry entry) {
@@ -955,9 +945,9 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
     final Widget body;
     if (_expandCtrl.isAnimating) {
       body = AnimatedBuilder(
-        animation: _expandAnim,
+        animation: _expandCtrl,
         builder: (_, _) {
-          final v = _expandAnim.value.clamp(0.0, 1.0);
+          final v = _expandCtrl.value.clamp(0.0, 1.0);
           final currentH =
               _animCollapsedH + (_animExpandedH - _animCollapsedH) * v;
           final currentScroll = _animStartScroll * (1.0 - v);
@@ -1085,10 +1075,8 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
                       ),
                       const SizedBox(width: 4),
                     ],
-                    AnimatedRotation(
+                    SpringRotation(
                       turns: _expanded ? 0.25 : 0.0,
-                      duration: const Duration(milliseconds: 220),
-                      curve: EnsembleSprings.springCurve,
                       child: Icon(
                         LucideIcons.chevronRight,
                         size: 14,
@@ -1172,10 +1160,8 @@ class _ThoughtWorkRowState extends State<_ThoughtWorkRow> {
                     ),
                     const SizedBox(width: 8),
                   ],
-                  AnimatedRotation(
+                  SpringRotation(
                     turns: _open ? 0.25 : 0.0,
-                    duration: const Duration(milliseconds: 220),
-                    curve: EnsembleSprings.springCurve,
                     child: Icon(
                       LucideIcons.chevronRight,
                       size: 14,
@@ -1290,10 +1276,8 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                       ),
                     ),
                   const SizedBox(width: 8),
-                  AnimatedRotation(
+                  SpringRotation(
                     turns: _expanded ? 0.25 : 0.0,
-                    duration: const Duration(milliseconds: 220),
-                    curve: EnsembleSprings.springCurve,
                     child: Icon(
                       LucideIcons.chevronRight,
                       size: 14,

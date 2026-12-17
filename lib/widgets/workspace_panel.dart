@@ -10,6 +10,7 @@ import '../models/ensemble_types.dart';
 import '../services/ensemble_api_client.dart';
 import '../theme/ensemble_theme.dart';
 import 'markdown_renderer.dart';
+import 'spring_animations.dart';
 
 class WorkspaceFileRequest {
   const WorkspaceFileRequest({
@@ -43,8 +44,10 @@ class WorkspacePanel extends StatefulWidget {
   State<WorkspacePanel> createState() => _WorkspacePanelState();
 }
 
-class _WorkspacePanelState extends State<WorkspacePanel> {
+class _WorkspacePanelState extends State<WorkspacePanel>
+    with SingleTickerProviderStateMixin {
   String _tab = 'files'; // 'files' | 'terminal'
+  late final AnimationController _tabSlideCtrl;
   String _currentPath = '.';
   final String _rootPath = '/workspace';
   List<WorkspaceFileEntry> _entries = [];
@@ -61,6 +64,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   @override
   void initState() {
     super.initState();
+    _tabSlideCtrl = AnimationController.unbounded(vsync: this, value: 0.0);
     _loadDirectory('.');
     if (widget.requestedFile != null) {
       _handleRequestedFile(widget.requestedFile!);
@@ -84,7 +88,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   }
 
   Future<void> _handleRequestedFile(WorkspaceFileRequest req) async {
-    setState(() => _tab = 'files');
+    _setTab('files');
     var clean = req.path.trim();
     if (clean.startsWith('/workspace/')) {
       clean = clean.substring('/workspace/'.length);
@@ -103,8 +107,18 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     await _openFileByPath(clean);
   }
 
+  void _setTab(String next) {
+    if (_tab == next) return;
+    setState(() => _tab = next);
+    _tabSlideCtrl.animateSpringTo(
+      next == 'terminal' ? 1.0 : 0.0,
+      spring: EnsembleSprings.ui,
+    );
+  }
+
   @override
   void dispose() {
+    _tabSlideCtrl.dispose();
     _editorCtrl.dispose();
     super.dispose();
   }
@@ -376,7 +390,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
                 children: [
                   _WorkspaceTabSwitch(
                     activeTab: _tab,
-                    onChanged: (next) => setState(() => _tab = next),
+                    onChanged: _setTab,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -405,44 +419,42 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
             ),
           ),
           Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                // Keep both mounted so PTY terminal session persists seamlessly,
-                // animated with crisp Apple spring slide + fade.
-                IgnorePointer(
-                  ignoring: !isFiles,
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 220),
-                    curve: EnsembleSprings.appleEase,
-                    opacity: isFiles ? 1.0 : 0.0,
-                    child: AnimatedSlide(
-                      duration: const Duration(milliseconds: 260),
-                      curve: EnsembleSprings.springCurve,
-                      offset: isFiles ? Offset.zero : const Offset(-0.04, 0),
-                      child: _buildFilesView(t),
-                    ),
-                  ),
-                ),
-                IgnorePointer(
-                  ignoring: isFiles,
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 220),
-                    curve: EnsembleSprings.appleEase,
-                    opacity: !isFiles ? 1.0 : 0.0,
-                    child: AnimatedSlide(
-                      duration: const Duration(milliseconds: 260),
-                      curve: EnsembleSprings.springCurve,
-                      offset: !isFiles ? Offset.zero : const Offset(0.04, 0),
-                      child: _WorkspaceTerminalView(
-                        conversationId: widget.conversationId,
-                        apiClient: widget.apiClient,
-                        isActive: !isFiles,
+            child: AnimatedBuilder(
+              animation: _tabSlideCtrl,
+              builder: (_, _) {
+                final v = _tabSlideCtrl.value;
+                final filesOpacity = (1.0 - v).clamp(0.0, 1.0);
+                final termOpacity = v.clamp(0.0, 1.0);
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    IgnorePointer(
+                      ignoring: !isFiles,
+                      child: Opacity(
+                        opacity: filesOpacity,
+                        child: FractionalTranslation(
+                          translation: Offset(-0.04 * v, 0),
+                          child: _buildFilesView(t),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-              ],
+                    IgnorePointer(
+                      ignoring: isFiles,
+                      child: Opacity(
+                        opacity: termOpacity,
+                        child: FractionalTranslation(
+                          translation: Offset(0.04 * (1.0 - v), 0),
+                          child: _WorkspaceTerminalView(
+                            conversationId: widget.conversationId,
+                            apiClient: widget.apiClient,
+                            isActive: !isFiles,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ],
@@ -789,13 +801,9 @@ class _WorkspaceTabSwitch extends StatelessWidget {
           final slotW = constraints.maxWidth / 2;
           return Stack(
             children: [
-              AnimatedPositioned(
-                duration: const Duration(milliseconds: 280),
-                curve: EnsembleSprings.springCurve,
-                left: slotW * idx,
-                top: 0,
-                bottom: 0,
-                width: slotW,
+              SpringSegmentedIndicator(
+                activeIndex: idx,
+                slotWidth: slotW,
                 child: Container(
                   decoration: BoxDecoration(
                     color: t.text,

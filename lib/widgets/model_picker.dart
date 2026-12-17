@@ -121,8 +121,8 @@ class ModelPickerTrigger extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 220),
-          switchInCurve: EnsembleSprings.springCurve,
+          duration: const Duration(milliseconds: 200),
+          switchInCurve: EnsembleSprings.appleEase,
           switchOutCurve: EnsembleSprings.appleEase,
           child: Row(
             key: ValueKey(selected?.id ?? 'none'),
@@ -443,13 +443,24 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
           ),
         Flexible(
           child: AnimatedSize(
-            duration: const Duration(milliseconds: 260),
-            curve: EnsembleSprings.springCurve,
+            duration: const Duration(milliseconds: 220),
+            curve: EnsembleSprings.appleEase,
             alignment: Alignment.topCenter,
             child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 200),
+              duration: const Duration(milliseconds: 180),
               switchInCurve: EnsembleSprings.appleEase,
-              switchOutCurve: EnsembleSprings.appleEase,
+              switchOutCurve: Curves.easeOut,
+              layoutBuilder: (currentChild, previousChildren) {
+                return Stack(
+                  alignment: Alignment.topCenter,
+                  clipBehavior: Clip.hardEdge,
+                  children: [
+                    for (final prev in previousChildren)
+                      Positioned(left: 0, right: 0, top: 0, child: prev),
+                    if (currentChild != null) currentChild,
+                  ],
+                );
+              },
               child: widget.models.isEmpty
                   ? Padding(
                       key: const ValueKey('empty'),
@@ -553,20 +564,21 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
     final activeKey = ValueKey(activeGroup.key);
 
     final listPane = AnimatedSize(
-      duration: const Duration(milliseconds: 260),
-      curve: EnsembleSprings.springCurve,
+      duration: const Duration(milliseconds: 220),
+      curve: EnsembleSprings.appleEase,
       alignment: Alignment.topCenter,
       child: ClipRect(
         child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 240),
+          duration: const Duration(milliseconds: 200),
           switchInCurve: EnsembleSprings.appleEase,
-          switchOutCurve: const Interval(0.45, 1.0, curve: Curves.easeOut),
+          switchOutCurve: Curves.easeOut,
           layoutBuilder: (currentChild, previousChildren) {
             return Stack(
               alignment: Alignment.topCenter,
               clipBehavior: Clip.hardEdge,
               children: [
-                ...previousChildren,
+                for (final prev in previousChildren)
+                  Positioned(left: 0, right: 0, top: 0, child: prev),
                 if (currentChild != null) currentChild,
               ],
             );
@@ -650,8 +662,8 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                 return SpringTapScale(
                   onTap: () => selectGroup(g),
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 240),
-                    curve: EnsembleSprings.springCurve,
+                    duration: const Duration(milliseconds: 180),
+                    curve: EnsembleSprings.appleEase,
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     decoration: BoxDecoration(
                       color: active ? t.text : t.bg.withValues(alpha: 0.6),
@@ -790,8 +802,8 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
     final levels = model.thinkingLevels ?? const <ThinkingLevel>[];
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      curve: EnsembleSprings.springCurve,
+      duration: const Duration(milliseconds: 180),
+      curve: EnsembleSprings.appleEase,
       margin: const EdgeInsets.only(bottom: 2),
       decoration: BoxDecoration(
         color: active ? t.surfaceHover.withValues(alpha: 0.8) : Colors.transparent,
@@ -924,13 +936,9 @@ class _SlidingThinkingPillRow extends StatelessWidget {
             height: 28,
             child: Stack(
               children: [
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 280),
-                  curve: EnsembleSprings.springCurve,
-                  left: slotWidth * idx,
-                  top: 0,
-                  bottom: 0,
-                  width: slotWidth,
+                SpringSegmentedIndicator(
+                  activeIndex: idx,
+                  slotWidth: slotWidth,
                   child: Container(
                     decoration: BoxDecoration(
                       color: t.text,

@@ -394,60 +394,30 @@ class _ShareDialogState extends State<ShareDialog> {
                               const SizedBox(width: 10),
                               Opacity(
                                 opacity: (_saving || !allowPublic) ? 0.45 : 1.0,
-                                child: MouseRegion(
-                                  cursor: (_saving || !allowPublic)
-                                      ? SystemMouseCursors.basic
-                                      : SystemMouseCursors.click,
-                                  child: GestureDetector(
-                                    onTap: (_saving || !allowPublic)
-                                        ? null
-                                        : () {
-                                            setState(() {
-                                              _oneTime = !_oneTime;
-                                              if (_oneTime) {
-                                                _selectedMode =
-                                                    ChatShareMode.public;
-                                              }
-                                            });
-                                          },
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 200),
-                                    curve: EnsembleSprings.springCurve,
-                                    width: 40,
-                                    height: 22,
-                                    padding: const EdgeInsets.all(2.5),
-                                    decoration: BoxDecoration(
-                                      color: _oneTime
-                                          ? EnsembleTokens.mint
-                                          : t.surfaceHover,
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: _oneTime
-                                            ? EnsembleTokens.mint
-                                            : t.border,
-                                      ),
-                                    ),
-                                    child: AnimatedAlign(
-                                      duration: const Duration(milliseconds: 200),
-                                      curve: EnsembleSprings.springCurve,
-                                      alignment: _oneTime
-                                          ? Alignment.centerRight
-                                          : Alignment.centerLeft,
-                                      child: Container(
-                                        width: 16,
-                                        height: 16,
-                                        decoration: BoxDecoration(
-                                          color: _oneTime
-                                              ? Colors.white
-                                              : t.textSecondary,
-                                          shape: BoxShape.circle,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                                child: SpringSwitch(
+                                  value: _oneTime,
+                                  width: 40,
+                                  height: 22,
+                                  thumbSize: 16,
+                                  activeTrackColor: EnsembleTokens.mint,
+                                  inactiveTrackColor: t.surfaceHover,
+                                  activeThumbColor: Colors.white,
+                                  inactiveThumbColor: t.textSecondary,
+                                  borderColor: t.border,
+                                  activeBorderColor: EnsembleTokens.mint,
+                                  onChanged: (_saving || !allowPublic)
+                                      ? null
+                                      : (_) {
+                                          setState(() {
+                                            _oneTime = !_oneTime;
+                                            if (_oneTime) {
+                                              _selectedMode =
+                                                  ChatShareMode.public;
+                                            }
+                                          });
+                                        },
                                 ),
                               ),
-                            ),
                           ],
                           ),
                           const SizedBox(height: 14),
@@ -904,13 +874,9 @@ class _ShareAccessModeSwitch extends StatelessWidget {
           final slotW = constraints.maxWidth / 2;
           return Stack(
             children: [
-              AnimatedPositioned(
-                duration: const Duration(milliseconds: 260),
-                curve: EnsembleSprings.springCurve,
-                left: slotW * idx,
-                top: 0,
-                bottom: 0,
-                width: slotW,
+              SpringSegmentedIndicator(
+                activeIndex: idx,
+                slotWidth: slotW,
                 child: Container(
                   decoration: BoxDecoration(
                     color: t.text,
