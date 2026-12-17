@@ -794,4 +794,52 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     );
     expect(editableAfter.focusNode.hasFocus, isTrue);
   });
+
+  test('AppController only flags post-load messages for entrance animation', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final ctrl = AppController(storage: storage);
+    addTearDown(ctrl.dispose);
+
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 't@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c1',
+      messages: const [
+        ChatMessage(
+          id: 'm_hist',
+          conversationId: 'c1',
+          userId: 'u1',
+          role: 'user',
+          content: 'Historical message',
+          createdAt: 1000,
+        ),
+      ],
+    );
+
+    expect(ctrl.shouldAnimateMessageEntrance('m_hist'), isFalse);
+
+    ctrl.handleWsMessageForTest({
+      'type': 'message_created',
+      'conversationId': 'c1',
+      'message': {
+        'id': 'm_new',
+        'conversationId': 'c1',
+        'userId': 'u1',
+        'role': 'assistant',
+        'content': 'New reply',
+        'createdAt': 2000,
+      },
+    });
+
+    expect(ctrl.shouldAnimateMessageEntrance('m_new'), isTrue);
+    ctrl.markMessageEntrancePlayed('m_new');
+    expect(ctrl.shouldAnimateMessageEntrance('m_new'), isFalse);
+  });
 }

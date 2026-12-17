@@ -259,7 +259,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       barrierDismissible: true,
       barrierLabel: 'Settings',
       barrierColor: Colors.black54,
-      transitionDuration: const Duration(milliseconds: 200),
+      transitionDuration: const Duration(milliseconds: 220),
+      transitionBuilder: ensembleDialogTransitionBuilder(
+        alignment: isMobile ? Alignment.bottomCenter : Alignment.center,
+        initialScale: isMobile ? 0.98 : 0.96,
+        offsetY: isMobile ? 24.0 : 8.0,
+      ),
       pageBuilder: (_, _, _) => isMobile
           ? SettingsModal(controller: widget.controller)
           : Center(child: SettingsModal(controller: widget.controller)),
@@ -752,6 +757,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                             const SizedBox(height: 22),
                                         itemBuilder: (_, idx) {
                                           final msg = ctrl.messages[idx];
+                                          final shouldAnimate =
+                                              ctrl.shouldAnimateMessageEntrance(
+                                                      msg.id) &&
+                                                  _playedEntranceIds.add(msg.id);
+                                          if (shouldAnimate) {
+                                            ctrl.markMessageEntrancePlayed(
+                                                msg.id);
+                                          }
                                           return Center(
                                             child: ConstrainedBox(
                                               constraints: const BoxConstraints(
@@ -759,6 +772,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                               child: MessageItemView(
                                                 key: ValueKey(msg.id),
                                                 message: msg,
+                                                animateEntrance: shouldAnimate,
                                                 modelIcon: modelIcons[
                                                         msg.modelEntryId ??
                                                             ctrl.selectedModelId] ??

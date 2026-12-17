@@ -21,6 +21,7 @@ class MessageItemView extends StatefulWidget {
     required this.fetchBytes,
     required this.onOpenArtifact,
     required this.onResolvePermission,
+    this.animateEntrance = false,
     this.onOpenWorkspaceFile,
     this.onRegenerate,
     this.onEditUserMessage,
@@ -36,6 +37,7 @@ class MessageItemView extends StatefulWidget {
   final ValueChanged<ArtifactItem> onOpenArtifact;
   final void Function(String requestId, {String? optionId, bool cancelled})
       onResolvePermission;
+  final bool animateEntrance;
   final void Function(String path, {int? line})? onOpenWorkspaceFile;
   final VoidCallback? onRegenerate;
   final ValueChanged<String>? onEditUserMessage;
@@ -57,10 +59,12 @@ class _MessageItemViewState extends State<MessageItemView> {
   Widget? _cachedBody;
   EnsembleTokens? _builtTokens;
   double? _builtWidth;
+  late final bool _playEntrance;
 
   @override
   void initState() {
     super.initState();
+    _playEntrance = widget.animateEntrance;
     _editCtrl = TextEditingController(text: widget.message.content);
     _recomputeMessageMemo();
     _recomputeArtifactsMemo();
@@ -207,14 +211,11 @@ class _MessageItemViewState extends State<MessageItemView> {
     final screenW = MediaQuery.sizeOf(context).width;
     final maxWidth = screenW < 640 ? screenW * 0.88 : 540.0;
 
-    return SpringEntrance(
-      offsetY: 8,
-      initialScale: 0.99,
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: maxWidth),
-          child: Column(
+    final content = Align(
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               if (_editing)
@@ -352,8 +353,15 @@ class _MessageItemViewState extends State<MessageItemView> {
             ],
           ),
         ),
-      ),
-    );
+      );
+    if (_playEntrance) {
+      return SpringEntrance(
+        offsetY: 8,
+        initialScale: 0.99,
+        child: content,
+      );
+    }
+    return content;
   }
 
   Widget _buildAssistantMessage(BuildContext context, ChatMessage msg) {
@@ -447,6 +455,7 @@ class _MessageItemViewState extends State<MessageItemView> {
       for (final perm in msg.permissions)
         _PermissionCard(
           perm: perm,
+          animateEntrance: _playEntrance || perm.status == 'pending',
           onResolve: widget.onResolvePermission,
         ),
 
@@ -554,50 +563,54 @@ class _MessageItemViewState extends State<MessageItemView> {
       ),
     ];
 
-    return SpringEntrance(
-      offsetY: 10,
-      initialScale: 0.99,
-      child: isWide
-          ? Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(padding: const EdgeInsets.only(top: 2), child: avatar),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: _withSpacing(bodyChildren, 12),
-                  ),
+    final content = isWide
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(padding: const EdgeInsets.only(top: 2), child: avatar),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: _withSpacing(bodyChildren, 12),
                 ),
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    avatar,
-                    if (msg.modelDisplayName?.isNotEmpty == true) ...[
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          msg.modelDisplayName!,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: t.textSecondary,
-                          ),
+              ),
+            ],
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  avatar,
+                  if (msg.modelDisplayName?.isNotEmpty == true) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        msg.modelDisplayName!,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: t.textSecondary,
                         ),
                       ),
-                    ],
+                    ),
                   ],
-                ),
-                const SizedBox(height: 8),
-                ..._withSpacing(bodyChildren, 10),
-              ],
-            ),
-    );
+                ],
+              ),
+              const SizedBox(height: 8),
+              ..._withSpacing(bodyChildren, 10),
+            ],
+          );
+    if (_playEntrance) {
+      return SpringEntrance(
+        offsetY: 10,
+        initialScale: 0.99,
+        child: content,
+      );
+    }
+    return content;
   }
 
   List<Widget> _withSpacing(List<Widget> items, double gap) {
@@ -1642,11 +1655,13 @@ class _PermissionCard extends StatelessWidget {
   const _PermissionCard({
     required this.perm,
     required this.onResolve,
+    this.animateEntrance = false,
   });
 
   final PermissionRequestItem perm;
   final void Function(String requestId, {String? optionId, bool cancelled})
       onResolve;
+  final bool animateEntrance;
 
   @override
   Widget build(BuildContext context) {
@@ -1656,10 +1671,8 @@ class _PermissionCard extends StatelessWidget {
         .where((o) => o.optionId == perm.selectedOptionId)
         .firstOrNull;
 
-    return SpringEntrance(
-      offsetY: 6,
-      child: Container(
-        padding: const EdgeInsets.all(16),
+    final card = Container(
+      padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: t.surface,
           borderRadius: BorderRadius.circular(16),
@@ -1767,8 +1780,11 @@ class _PermissionCard extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
+      );
+    if (animateEntrance) {
+      return SpringEntrance(offsetY: 6, child: card);
+    }
+    return card;
   }
 }
 

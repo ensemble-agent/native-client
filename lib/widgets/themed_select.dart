@@ -44,25 +44,53 @@ class AnchoredPopoverButton extends StatefulWidget {
   State<AnchoredPopoverButton> createState() => _AnchoredPopoverButtonState();
 }
 
-class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton> {
+class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton>
+    with SingleTickerProviderStateMixin {
   final LayerLink _link = LayerLink();
   OverlayEntry? _entry;
+  late final AnimationController _popoverCtrl;
+  bool _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _popoverCtrl = AnimationController.unbounded(vsync: this, value: 0.0);
+  }
 
   @override
   void dispose() {
-    _removeOverlay(notify: false);
+    _removeOverlayImmediate(notify: false);
+    _popoverCtrl.dispose();
     super.dispose();
   }
 
-  void _removeOverlay({bool notify = true}) {
+  void _removeOverlayImmediate({bool notify = true}) {
+    _closing = false;
     final e = _entry;
     _entry = null;
     e?.remove();
     if (notify && mounted) setState(() {});
   }
 
+  void _removeOverlay({bool notify = true}) {
+    final e = _entry;
+    if (e == null || _closing) return;
+    _closing = true;
+    if (notify && mounted) setState(() {});
+    _popoverCtrl
+        .animateSpringTo(0.0, spring: EnsembleSprings.sheet)
+        .whenCompleteOrCancel(() {
+      if (_entry == e) {
+        _entry = null;
+        e.remove();
+      }
+      _closing = false;
+      if (mounted) setState(() {});
+    });
+  }
+
   void _toggle() {
-    if (_entry != null) {
+    if (_entry != null && !_closing) {
       _removeOverlay();
     } else {
       _showOverlay();
@@ -70,6 +98,9 @@ class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton> {
   }
 
   void _showOverlay() {
+    if (_entry != null) {
+      _removeOverlayImmediate(notify: false);
+    }
     final overlay = Overlay.of(context, rootOverlay: true);
     late OverlayEntry entry;
     entry = OverlayEntry(
@@ -120,6 +151,7 @@ class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton> {
           flipDown ? 8.0 : widget.offset.dy,
         );
         final maxH = (flipDown ? spaceBelow : spaceAbove).clamp(160.0, 420.0);
+        final dyOffset = effOffset.dy < 0 ? 6.0 : -6.0;
 
         return Stack(
           children: [
@@ -143,10 +175,26 @@ class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton> {
                     maxHeight: maxH,
                   ),
                   child: SingleChildScrollView(
-                    child: SpringEntrance(
-                      offsetY: effOffset.dy < 0 ? 8 : -8,
-                      initialScale: 0.95,
-                      duration: const Duration(milliseconds: 210),
+                    child: AnimatedBuilder(
+                      animation: _popoverCtrl,
+                      builder: (_, child) {
+                        final v = _popoverCtrl.value;
+                        final scale = 0.95 + 0.05 * v;
+                        return IgnorePointer(
+                          ignoring: _closing,
+                          child: Opacity(
+                            opacity: v.clamp(0.0, 1.0),
+                            child: Transform.translate(
+                              offset: Offset(0, dyOffset * (1.0 - v)),
+                              child: Transform.scale(
+                                scale: scale,
+                                alignment: effFollowerAnchor,
+                                child: child,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                       child: widget.popoverBuilder(overlayCtx, () => _removeOverlay()),
                     ),
                   ),
@@ -158,7 +206,9 @@ class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton> {
       },
     );
     _entry = entry;
+    _popoverCtrl.value = 0.0;
     overlay.insert(entry);
+    _popoverCtrl.animateSpringTo(1.0, spring: EnsembleSprings.sheet);
     setState(() {});
   }
 
@@ -166,7 +216,7 @@ class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton> {
   Widget build(BuildContext context) {
     return CompositedTransformTarget(
       link: _link,
-      child: widget.builder(context, _toggle, _entry != null),
+      child: widget.builder(context, _toggle, _entry != null && !_closing),
     );
   }
 }
@@ -267,28 +317,36 @@ Future<T?> showEnsembleAnchoredMenu<T>({
       Offset(16, screenSize.height - 200);
   final triggerSize = box?.size ?? const Size(120, 36);
 
+  final estimatedHeight = (options.length * 46.0 + 18.0).clamp(60.0, 340.0);
+  final menuWidth = minWidth.clamp(180.0, screenSize.width - 24.0);
+  final clampedWidth = maxWidth.clamp(menuWidth, screenSize.width - 24.0);
+  final left = origin.dx.clamp(12.0, screenSize.width - clampedWidth - 12.0);
+  final spaceAbove = origin.dy - 16.0;
+  final spaceBelow =
+      screenSize.height - (origin.dy + triggerSize.height) - 16.0;
+  final openAbove = preferAbove
+      ? (spaceAbove >= estimatedHeight || spaceAbove > spaceBelow)
+      : (spaceBelow < estimatedHeight && spaceAbove > spaceBelow);
+
+  final top = openAbove
+      ? (origin.dy - estimatedHeight - 8.0)
+          .clamp(12.0, screenSize.height - estimatedHeight - 12.0)
+      : (origin.dy + triggerSize.height + 6.0)
+          .clamp(12.0, screenSize.height - estimatedHeight - 12.0);
+
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Dismiss menu',
     barrierColor: Colors.black12,
-    transitionDuration: const Duration(milliseconds: 180),
+    transitionDuration: const Duration(milliseconds: 190),
+    transitionBuilder: ensembleDialogTransitionBuilder(
+      alignment: openAbove ? Alignment.bottomLeft : Alignment.topLeft,
+      initialScale: 0.96,
+      offsetY: openAbove ? 6.0 : -6.0,
+    ),
     pageBuilder: (dialogCtx, _, _) {
       final t = dialogCtx.tokens;
-      final estimatedHeight = (options.length * 46.0 + 18.0).clamp(60.0, 340.0);
-      final menuWidth = minWidth.clamp(180.0, screenSize.width - 24.0);
-      final clampedWidth =
-          maxWidth.clamp(menuWidth, screenSize.width - 24.0);
-      final left = origin.dx.clamp(12.0, screenSize.width - clampedWidth - 12.0);
-      final spaceAbove = origin.dy - 16.0;
-      final spaceBelow =
-          screenSize.height - (origin.dy + triggerSize.height) - 16.0;
-      final openAbove =
-          preferAbove ? (spaceAbove >= estimatedHeight || spaceAbove > spaceBelow) : (spaceBelow < estimatedHeight && spaceAbove > spaceBelow);
-
-      final top = openAbove
-          ? (origin.dy - estimatedHeight - 8.0).clamp(12.0, screenSize.height - estimatedHeight - 12.0)
-          : (origin.dy + triggerSize.height + 6.0).clamp(12.0, screenSize.height - estimatedHeight - 12.0);
 
       return Stack(
         children: [
@@ -304,40 +362,35 @@ Future<T?> showEnsembleAnchoredMenu<T>({
             width: clampedWidth,
             child: Material(
               color: Colors.transparent,
-              child: SpringEntrance(
-                offsetY: openAbove ? 8 : -8,
-                initialScale: 0.96,
-                duration: const Duration(milliseconds: 180),
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  constraints: BoxConstraints(
-                    maxHeight: (screenSize.height * 0.55).clamp(140.0, 380.0),
-                  ),
-                  decoration: BoxDecoration(
-                    color: t.popover,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: t.border),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x4D000000),
-                        blurRadius: 28,
-                        offset: Offset(0, 12),
-                      ),
-                    ],
-                  ),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final opt in options)
-                          _ThemedSelectRow<T>(
-                            option: opt,
-                            selected: selectedValue != null &&
-                                opt.value == selectedValue,
-                            onTap: () => Navigator.of(dialogCtx).pop(opt.value),
-                          ),
-                      ],
+              child: Container(
+                padding: const EdgeInsets.all(6),
+                constraints: BoxConstraints(
+                  maxHeight: (screenSize.height * 0.55).clamp(140.0, 380.0),
+                ),
+                decoration: BoxDecoration(
+                  color: t.popover,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: t.border),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x4D000000),
+                      blurRadius: 28,
+                      offset: Offset(0, 12),
                     ),
+                  ],
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final opt in options)
+                        _ThemedSelectRow<T>(
+                          option: opt,
+                          selected: selectedValue != null &&
+                              opt.value == selectedValue,
+                          onTap: () => Navigator.of(dialogCtx).pop(opt.value),
+                        ),
+                    ],
                   ),
                 ),
               ),

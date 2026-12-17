@@ -143,6 +143,39 @@ class _SpringRotationState extends State<SpringRotation>
   }
 }
 
+/// Symmetric open/close transition builder for `showGeneralDialog` popovers
+/// and modal sheets (spring-eased scale + fade from [alignment]).
+RouteTransitionsBuilder ensembleDialogTransitionBuilder({
+  Alignment alignment = Alignment.center,
+  double initialScale = 0.96,
+  double offsetY = 0.0,
+}) {
+  return (context, animation, secondaryAnimation, child) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: EnsembleSprings.appleEase,
+      reverseCurve: Curves.easeInCubic,
+    );
+    final v = curved.value;
+    final scale = initialScale + (1.0 - initialScale) * v;
+    Widget result = Transform.scale(
+      scale: scale,
+      alignment: alignment,
+      child: child,
+    );
+    if (offsetY != 0.0) {
+      result = Transform.translate(
+        offset: Offset(0, offsetY * (1.0 - v)),
+        child: result,
+      );
+    }
+    return FadeTransition(
+      opacity: curved,
+      child: result,
+    );
+  };
+}
+
 /// Physics-spring toggle switch usable across settings and share dialogs.
 class SpringSwitch extends StatefulWidget {
   const SpringSwitch({

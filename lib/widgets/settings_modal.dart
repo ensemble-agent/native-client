@@ -306,12 +306,7 @@ class _SettingsModalState extends State<SettingsModal> {
         backgroundColor: Colors.transparent,
         body: Align(
           alignment: Alignment.bottomCenter,
-          child: SpringEntrance(
-            offsetY: 28,
-            initialScale: 0.98,
-            duration: const Duration(milliseconds: 240),
-            child: sheet,
-          ),
+          child: sheet,
         ),
       );
     }
@@ -319,12 +314,7 @@ class _SettingsModalState extends State<SettingsModal> {
     return Center(
       child: Material(
         color: Colors.transparent,
-        child: SpringEntrance(
-          offsetY: 12,
-          initialScale: 0.97,
-          duration: const Duration(milliseconds: 220),
-          child: sheet,
-        ),
+        child: sheet,
       ),
     );
   }

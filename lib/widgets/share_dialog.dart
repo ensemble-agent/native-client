@@ -817,12 +817,7 @@ class _ShareDialogState extends State<ShareDialog> {
         backgroundColor: Colors.transparent,
         body: Align(
           alignment: Alignment.bottomCenter,
-          child: SpringEntrance(
-            offsetY: 28,
-            initialScale: 0.98,
-            duration: const Duration(milliseconds: 240),
-            child: body,
-          ),
+          child: body,
         ),
       );
     }
@@ -830,12 +825,7 @@ class _ShareDialogState extends State<ShareDialog> {
     return Center(
       child: Material(
         color: Colors.transparent,
-        child: SpringEntrance(
-          offsetY: 12,
-          initialScale: 0.96,
-          duration: const Duration(milliseconds: 220),
-          child: body,
-        ),
+        child: body,
       ),
     );
   }
@@ -1034,7 +1024,12 @@ Future<void> showShareDialog(
     barrierDismissible: true,
     barrierLabel: 'Share chat',
     barrierColor: Colors.black54,
-    transitionDuration: const Duration(milliseconds: 200),
+    transitionDuration: const Duration(milliseconds: 220),
+    transitionBuilder: ensembleDialogTransitionBuilder(
+      alignment: isMobile ? Alignment.bottomCenter : Alignment.center,
+      initialScale: isMobile ? 0.98 : 0.96,
+      offsetY: isMobile ? 24.0 : 8.0,
+    ),
     pageBuilder: (_, _, _) => isMobile
         ? ShareDialog(controller: controller, conversation: conversation)
         : Center(

@@ -72,30 +72,39 @@ class ModelPickerTrigger extends StatelessWidget {
     final origin = box?.localToGlobal(Offset.zero) ?? const Offset(16, 56);
     final triggerHeight = box?.size.height ?? 38;
 
-    showDialog<void>(
+    showGeneralDialog<void>(
       context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Model picker',
       barrierColor: Colors.black26,
-      builder: (ctx) {
+      transitionDuration: const Duration(milliseconds: 210),
+      transitionBuilder: ensembleDialogTransitionBuilder(
+        alignment: Alignment.topLeft,
+        initialScale: 0.96,
+        offsetY: -6.0,
+      ),
+      pageBuilder: (ctx, _, _) {
         return Stack(
           children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () => Navigator.of(ctx).pop(),
+              ),
+            ),
             Positioned(
               left: origin.dx.clamp(12.0, width - 520.0).toDouble(),
               top: origin.dy + triggerHeight + 6,
               child: Material(
                 color: Colors.transparent,
-                child: SpringEntrance(
-                  offsetY: -6,
-                  initialScale: 0.97,
-                  duration: const Duration(milliseconds: 220),
-                  child: _DesktopModelPickerPopover(
-                    models: models,
-                    selectedModelId: selectedModelId,
-                    thinkingLevel: thinkingLevel,
-                    splitByProvider: splitByProvider,
-                    onSelectModel: onSelectModel,
-                    onSelectThinkingLevel: onSelectThinkingLevel,
-                    onManageVisibility: onManageVisibility,
-                  ),
+                child: _DesktopModelPickerPopover(
+                  models: models,
+                  selectedModelId: selectedModelId,
+                  thinkingLevel: thinkingLevel,
+                  splitByProvider: splitByProvider,
+                  onSelectModel: onSelectModel,
+                  onSelectThinkingLevel: onSelectThinkingLevel,
+                  onManageVisibility: onManageVisibility,
                 ),
               ),
             ),
