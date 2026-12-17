@@ -213,10 +213,17 @@ void main() {
   test('Stub executors, AndroidDeviceHost, and NoopDeviceControlController have inert defaults', () async {
     final desktop = DesktopGuiExecutor();
     final android = AndroidDeviceExecutor();
-    expect(desktop.supportedTools, isEmpty);
+    expect(desktop.supportedTools, {
+      'screen_capture',
+      'input_click',
+      'input_type',
+      'input_key',
+      'input_scroll',
+      'input_drag',
+    });
     expect(android.supportedTools, isEmpty);
     expect(
-      (await desktop.capabilityStatus(DeviceCapability.screen)).state,
+      (await desktop.capabilityStatus(DeviceCapability.uiTree)).state,
       CapabilityState.unsupported,
     );
     expect(

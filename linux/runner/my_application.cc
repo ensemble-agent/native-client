@@ -1,4 +1,5 @@
 #include "my_application.h"
+#include "desktop_device_channel.h"
 
 #include <flutter_linux/flutter_linux.h>
 #include <gio/gio.h>
@@ -18,6 +19,7 @@ struct _MyApplication {
   GtkHeaderBar* header_bar;
   GtkCssProvider* css_provider;
   FlMethodChannel* window_channel;
+  FlMethodChannel* desktop_device_channel;
   GSettings* gnome_interface_settings;
   guint gnome_signal_id;
   guint portal_sub_id;
@@ -512,6 +514,7 @@ static void my_application_activate(GApplication* application) {
       messenger, "dev.ensemble.ensemble_client/window", FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(
       self->window_channel, window_channel_call_cb, self, nullptr);
+  self->desktop_device_channel = desktop_device_channel_new(messenger);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -578,6 +581,7 @@ static void my_application_shutdown(GApplication* application) {
     self->window_configure_id = 0;
   }
   g_clear_object(&self->window_channel);
+  g_clear_object(&self->desktop_device_channel);
   g_clear_object(&self->css_provider);
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
 }
