@@ -11,6 +11,7 @@ import '../services/display_refresh_logger.dart';
 import '../services/ensemble_api_client.dart';
 import '../services/ensemble_ws_client.dart';
 import '../services/storage_service.dart';
+import 'device_control_controller.dart';
 import 'streaming_update_batcher.dart';
 
 class SignalNotifier extends ChangeNotifier {
@@ -83,6 +84,7 @@ class AppController extends ChangeNotifier {
   final ValueNotifier<LiveVoiceState?> liveVoiceNotifier =
       ValueNotifier<LiveVoiceState?>(null);
   final ValueNotifier<String?> toastNotifier = ValueNotifier<String?>(null);
+  DeviceControlController deviceControl = NoopDeviceControlController();
 
   Listenable get authListenable => _authNotifier;
   Listenable get assistantListenable => _assistantNotifier;
