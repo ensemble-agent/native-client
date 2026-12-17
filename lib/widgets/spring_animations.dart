@@ -570,28 +570,71 @@ class SpringTapScale extends StatefulWidget {
   State<SpringTapScale> createState() => _SpringTapScaleState();
 }
 
-class _SpringTapScaleState extends State<SpringTapScale> {
+class _SpringTapScaleState extends State<SpringTapScale>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  Offset? _downPos;
   bool _pressed = false;
 
   @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController.unbounded(vsync: this, value: 1.0);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _setPressed(bool pressed) {
+    if (_pressed == pressed) return;
+    _pressed = pressed;
+    _ctrl.animateSpringTo(
+      pressed ? widget.scaleDown : 1.0,
+      spring: EnsembleSprings.pill,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final active = widget.enabled && widget.onTap != null;
     return MouseRegion(
-      cursor: widget.enabled && widget.onTap != null
-          ? SystemMouseCursors.click
-          : MouseCursor.defer,
-      child: GestureDetector(
+      cursor: active ? SystemMouseCursors.click : MouseCursor.defer,
+      child: Listener(
         behavior: HitTestBehavior.opaque,
-        onTapDown: widget.enabled && widget.onTap != null
-            ? (_) => setState(() => _pressed = true)
+        onPointerDown: active
+            ? (e) {
+                _downPos = e.position;
+                _setPressed(true);
+              }
             : null,
-        onTapUp: (_) => setState(() => _pressed = false),
-        onTapCancel: () => setState(() => _pressed = false),
-        onTap: widget.enabled ? widget.onTap : null,
-        child: AnimatedScale(
-          scale: _pressed ? widget.scaleDown : 1.0,
-          duration: const Duration(milliseconds: 110),
-          curve: Curves.easeOut,
-          child: widget.child,
+        onPointerMove: active
+            ? (e) {
+                final down = _downPos;
+                if (_pressed &&
+                    down != null &&
+                    (e.position - down).distance > 12.0) {
+                  _setPressed(false);
+                }
+              }
+            : null,
+        onPointerUp: (_) {
+          _downPos = null;
+          _setPressed(false);
+        },
+        onPointerCancel: (_) {
+          _downPos = null;
+          _setPressed(false);
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: active ? widget.onTap : null,
+          child: ScaleTransition(
+            scale: _ctrl,
+            child: widget.child,
+          ),
         ),
       ),
     );

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 
 class EnsembleTokens extends ThemeExtension<EnsembleTokens> {
   const EnsembleTokens({
@@ -224,9 +223,10 @@ ThemeData _createEnsembleTheme({required bool dark}) {
       displayColor: t.text,
     ),
     dividerColor: t.border,
+    splashFactory: NoSplash.splashFactory,
     hoverColor: t.surfaceHover.withValues(alpha: dark ? 0.72 : 0.85),
-    splashColor: t.surfaceHover.withValues(alpha: 0.4),
-    highlightColor: Colors.transparent,
+    splashColor: Colors.transparent,
+    highlightColor: t.surfaceHover.withValues(alpha: dark ? 0.45 : 0.55),
     iconButtonTheme: IconButtonThemeData(
       style: ButtonStyle(
         mouseCursor: WidgetStateMouseCursor.clickable,

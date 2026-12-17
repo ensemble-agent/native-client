@@ -466,7 +466,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                   children: [
                     for (final prev in previousChildren)
                       Positioned(left: 0, right: 0, top: 0, child: prev),
-                    if (currentChild != null) currentChild,
+                    ?currentChild,
                   ],
                 );
               },

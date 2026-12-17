@@ -19,6 +19,7 @@ import 'package:ensemble_client/widgets/message_item.dart';
 import 'package:ensemble_client/widgets/model_picker.dart';
 import 'package:ensemble_client/widgets/share_dialog.dart';
 import 'package:ensemble_client/widgets/sidebar.dart';
+import 'package:ensemble_client/widgets/spring_animations.dart';
 import 'package:ensemble_client/widgets/workspace_panel.dart';
 
 void main() {
@@ -841,5 +842,42 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     expect(ctrl.shouldAnimateMessageEntrance('m_new'), isTrue);
     ctrl.markMessageEntrancePlayed('m_new');
     expect(ctrl.shouldAnimateMessageEntrance('m_new'), isFalse);
+  });
+
+  testWidgets('SpringTapScale responds immediately on pointer down and Theme uses NoSplash', (tester) async {
+    final theme = buildEnsembleTheme(dark: true);
+    expect(theme.splashFactory, equals(NoSplash.splashFactory));
+
+    var tapped = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: Center(
+            child: SpringTapScale(
+              scaleDown: 0.9,
+              onTap: () => tapped++,
+              child: const SizedBox(width: 80, height: 40, child: Text('Tap')),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final scaleFinder = find.descendant(
+      of: find.byType(SpringTapScale),
+      matching: find.byType(ScaleTransition),
+    );
+    final gesture = await tester.startGesture(tester.getCenter(find.text('Tap')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    final transDown = tester.widget<ScaleTransition>(scaleFinder);
+    expect(transDown.scale.value, lessThan(1.0));
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    final transUp = tester.widget<ScaleTransition>(scaleFinder);
+    expect(transUp.scale.value, closeTo(1.0, 0.01));
+    expect(tapped, 1);
   });
 }
