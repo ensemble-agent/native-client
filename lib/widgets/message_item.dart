@@ -7,6 +7,7 @@ import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
 import 'markdown_renderer.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class MessageItemView extends StatefulWidget {
@@ -541,23 +542,26 @@ class _MessageItemViewState extends State<MessageItemView> {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: t.border),
           ),
-          child: ListView.builder(
-            shrinkWrap: true,
-            itemCount: msg.trace.length,
-            itemBuilder: (_, i) {
-              final e = msg.trace[i];
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(
-                  '${e.direction}  ${e.method}  ${e.summary}',
-                  style: TextStyle(
-                    fontFamily: 'JetBrainsMono',
-                    fontSize: 11,
-                    color: t.textSecondary,
+          child: SmoothScrollBuilder(
+            builder: (_, scrollCtrl) => ListView.builder(
+              controller: scrollCtrl,
+              shrinkWrap: true,
+              itemCount: msg.trace.length,
+              itemBuilder: (_, i) {
+                final e = msg.trace[i];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    '${e.direction}  ${e.method}  ${e.summary}',
+                    style: TextStyle(
+                      fontFamily: 'JetBrainsMono',
+                      fontSize: 11,
+                      color: t.textSecondary,
+                    ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
       ),

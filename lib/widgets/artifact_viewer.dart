@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'markdown_renderer.dart';
+import 'smooth_scroll.dart';
 
 class ArtifactViewerPanel extends StatefulWidget {
   const ArtifactViewerPanel({
@@ -187,19 +188,22 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
           Expanded(
             child: _previewMode && _canPreview
                 ? _buildNativePreview(context, art)
-                : SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: HighlightView(
-                      art.content,
-                      language: art.language ?? art.type,
-                      theme: const {
-                        'root': TextStyle(backgroundColor: Colors.transparent),
-                      },
-                      textStyle: TextStyle(
-                        fontFamily: 'JetBrainsMono',
-                        fontSize: 13,
-                        height: 1.55,
-                        color: t.text,
+                : SmoothScrollBuilder(
+                    builder: (_, scrollCtrl) => SingleChildScrollView(
+                      controller: scrollCtrl,
+                      padding: const EdgeInsets.all(16),
+                      child: HighlightView(
+                        art.content,
+                        language: art.language ?? art.type,
+                        theme: const {
+                          'root': TextStyle(backgroundColor: Colors.transparent),
+                        },
+                        textStyle: TextStyle(
+                          fontFamily: 'JetBrainsMono',
+                          fontSize: 13,
+                          height: 1.55,
+                          color: t.text,
+                        ),
                       ),
                     ),
                   ),
@@ -212,11 +216,14 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
   Widget _buildNativePreview(BuildContext context, ArtifactItem art) {
     final t = context.tokens;
     if (art.type == 'markdown') {
-      return SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: MarkdownRenderer(
-          content: art.content,
-          enableSelectionArea: true,
+      return SmoothScrollBuilder(
+        builder: (_, scrollCtrl) => SingleChildScrollView(
+          controller: scrollCtrl,
+          padding: const EdgeInsets.all(20),
+          child: MarkdownRenderer(
+            content: art.content,
+            enableSelectionArea: true,
+          ),
         ),
       );
     }

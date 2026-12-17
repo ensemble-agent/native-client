@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../theme/ensemble_theme.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class ThemedSelectOption<T> {
@@ -174,28 +175,34 @@ class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton>
                     maxWidth: screen.width - 24.0,
                     maxHeight: maxH,
                   ),
-                  child: SingleChildScrollView(
-                    child: AnimatedBuilder(
-                      animation: _popoverCtrl,
-                      builder: (_, child) {
-                        final v = _popoverCtrl.value;
-                        final scale = 0.95 + 0.05 * v;
-                        return IgnorePointer(
-                          ignoring: _closing,
-                          child: Opacity(
-                            opacity: v.clamp(0.0, 1.0),
-                            child: Transform.translate(
-                              offset: Offset(0, dyOffset * (1.0 - v)),
-                              child: Transform.scale(
-                                scale: scale,
-                                alignment: effFollowerAnchor,
-                                child: child,
+                  child: SmoothScrollBuilder(
+                    builder: (_, scrollCtrl) => SingleChildScrollView(
+                      controller: scrollCtrl,
+                      child: AnimatedBuilder(
+                        animation: _popoverCtrl,
+                        builder: (_, child) {
+                          final v = _popoverCtrl.value;
+                          final scale = 0.95 + 0.05 * v;
+                          return IgnorePointer(
+                            ignoring: _closing,
+                            child: Opacity(
+                              opacity: v.clamp(0.0, 1.0),
+                              child: Transform.translate(
+                                offset: Offset(0, dyOffset * (1.0 - v)),
+                                child: Transform.scale(
+                                  scale: scale,
+                                  alignment: effFollowerAnchor,
+                                  child: child,
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
-                      child: widget.popoverBuilder(overlayCtx, () => _removeOverlay()),
+                          );
+                        },
+                        child: widget.popoverBuilder(
+                          overlayCtx,
+                          () => _removeOverlay(),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -278,20 +285,23 @@ class EnsembleThemedDropdown<T> extends StatelessWidget {
               ),
             ],
           ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final opt in options)
-                  _ThemedSelectRow<T>(
-                    option: opt,
-                    selected: selectedValue != null && opt.value == selectedValue,
-                    onTap: () {
-                      close();
-                      onSelected(opt.value);
-                    },
-                  ),
-              ],
+          child: SmoothScrollBuilder(
+            builder: (_, scrollCtrl) => SingleChildScrollView(
+              controller: scrollCtrl,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final opt in options)
+                    _ThemedSelectRow<T>(
+                      option: opt,
+                      selected: selectedValue != null && opt.value == selectedValue,
+                      onTap: () {
+                        close();
+                        onSelected(opt.value);
+                      },
+                    ),
+                ],
+              ),
             ),
           ),
         );
@@ -379,18 +389,21 @@ Future<T?> showEnsembleAnchoredMenu<T>({
                     ),
                   ],
                 ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final opt in options)
-                        _ThemedSelectRow<T>(
-                          option: opt,
-                          selected: selectedValue != null &&
-                              opt.value == selectedValue,
-                          onTap: () => Navigator.of(dialogCtx).pop(opt.value),
-                        ),
-                    ],
+                child: SmoothScrollBuilder(
+                  builder: (_, scrollCtrl) => SingleChildScrollView(
+                    controller: scrollCtrl,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final opt in options)
+                          _ThemedSelectRow<T>(
+                            option: opt,
+                            selected: selectedValue != null &&
+                                opt.value == selectedValue,
+                            onTap: () => Navigator.of(dialogCtx).pop(opt.value),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),

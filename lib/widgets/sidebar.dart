@@ -3,6 +3,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class EnsembleSidebar extends StatefulWidget {
@@ -64,12 +65,14 @@ class EnsembleSidebar extends StatefulWidget {
 class _EnsembleSidebarState extends State<EnsembleSidebar> {
   bool _searchOpen = false;
   final _searchCtrl = TextEditingController();
+  final _listScrollCtrl = SmoothScrollController();
   bool _accountMenuOpen = false;
   bool _draggingWidth = false;
 
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _listScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -379,6 +382,7 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                 // Conversations list (lazily built)
                 Expanded(
                   child: ListView.builder(
+                    controller: _listScrollCtrl,
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     itemCount: listItems.length,
                     itemBuilder: (_, idx) {

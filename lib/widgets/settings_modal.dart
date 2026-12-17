@@ -9,6 +9,7 @@ import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
 import 'share_dialog.dart';
 import 'shared_chat_view.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 import 'themed_select.dart';
 
@@ -32,6 +33,19 @@ class _SettingsModalState extends State<SettingsModal> {
   bool _loadingShares = false;
   String? _copiedShareId;
   bool _isDefaultAssistant = false;
+  final SmoothScrollController _generalScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _modelsScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _sharesScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _assistantScrollCtrl = SmoothScrollController();
+
+  @override
+  void dispose() {
+    _generalScrollCtrl.dispose();
+    _modelsScrollCtrl.dispose();
+    _sharesScrollCtrl.dispose();
+    _assistantScrollCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -393,6 +407,7 @@ class _SettingsModalState extends State<SettingsModal> {
     }
     return ListView(
       key: const ValueKey('settings-shares'),
+      controller: _sharesScrollCtrl,
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsCard(
@@ -719,6 +734,7 @@ class _SettingsModalState extends State<SettingsModal> {
     final ctrl = widget.controller;
     return ListView(
       key: const ValueKey('settings-general'),
+      controller: _generalScrollCtrl,
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsSectionLabel(label: 'APPEARANCE & DEFAULTS'),
@@ -844,6 +860,7 @@ class _SettingsModalState extends State<SettingsModal> {
     final list = _allModels ?? const <UserModelOption>[];
     return ListView(
       key: const ValueKey('settings-models'),
+      controller: _modelsScrollCtrl,
       padding: const EdgeInsets.all(20),
       children: [
         Text(
@@ -901,6 +918,7 @@ class _SettingsModalState extends State<SettingsModal> {
   Widget _buildAssistantTab(EnsembleTokens t) {
     return ListView(
       key: const ValueKey('settings-assistant'),
+      controller: _assistantScrollCtrl,
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsSectionLabel(label: 'ANDROID DIGITAL ASSISTANT'),

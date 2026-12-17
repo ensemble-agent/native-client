@@ -6,6 +6,7 @@ import '../models/ensemble_types.dart';
 import '../state/app_controller.dart';
 import '../theme/ensemble_theme.dart';
 import 'shared_chat_view.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class ShareDialog extends StatefulWidget {
@@ -30,6 +31,14 @@ class _ShareDialogState extends State<ShareDialog> {
   bool _saving = false;
   bool _copied = false;
   String? _error;
+
+  final SmoothScrollController _bodyScrollCtrl = SmoothScrollController();
+
+  @override
+  void dispose() {
+    _bodyScrollCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -297,6 +306,7 @@ class _ShareDialogState extends State<ShareDialog> {
             // Scrollable options + link body
             Flexible(
               child: SingleChildScrollView(
+                controller: _bodyScrollCtrl,
                 padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

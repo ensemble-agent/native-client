@@ -10,6 +10,7 @@ import '../models/ensemble_types.dart';
 import '../services/ensemble_api_client.dart';
 import '../theme/ensemble_theme.dart';
 import 'markdown_renderer.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class WorkspaceFileRequest {
@@ -56,6 +57,8 @@ class _WorkspacePanelState extends State<WorkspacePanel>
 
   WorkspaceFileContent? _openFile;
   final TextEditingController _editorCtrl = TextEditingController();
+  final SmoothScrollController _fileListScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _previewScrollCtrl = SmoothScrollController();
   bool _dirty = false;
   bool _savingFile = false;
   bool _previewMarkdown = false;
@@ -120,6 +123,8 @@ class _WorkspacePanelState extends State<WorkspacePanel>
   void dispose() {
     _tabSlideCtrl.dispose();
     _editorCtrl.dispose();
+    _fileListScrollCtrl.dispose();
+    _previewScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -556,6 +561,7 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                       ),
                     )
                   : ListView.separated(
+                      controller: _fileListScrollCtrl,
                       padding: const EdgeInsets.all(8),
                       itemCount: _entries.length,
                       separatorBuilder: (_, _) => const SizedBox(height: 2),
@@ -742,6 +748,7 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                         )
                       : _previewMarkdown
                           ? SingleChildScrollView(
+                              controller: _previewScrollCtrl,
                               padding: const EdgeInsets.all(16),
                               child: MarkdownRenderer(
                                 content: _editorCtrl.text,

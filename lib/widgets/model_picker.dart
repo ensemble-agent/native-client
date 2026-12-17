@@ -3,6 +3,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class ModelPickerTrigger extends StatelessWidget {
@@ -480,47 +481,53 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                       ),
                     )
                   : q.isNotEmpty
-                      ? ListView(
+                      ? SmoothScrollBuilder(
                           key: ValueKey('search_${filtered.length}'),
-                          shrinkWrap: true,
-                          padding: const EdgeInsets.all(6),
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              child: Text(
-                                'Matching models (${filtered.length})',
-                                style: TextStyle(fontSize: 11, color: t.textMuted),
-                              ),
-                            ),
-                            if (filtered.isEmpty)
+                          builder: (_, scrollCtrl) => ListView(
+                            controller: scrollCtrl,
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.all(6),
+                            children: [
                               Padding(
-                                padding: const EdgeInsets.all(20),
-                                child: Center(
-                                  child: Text(
-                                    'No models match "${_searchCtrl.text.trim()}".',
-                                    style: TextStyle(fontSize: 12, color: t.textMuted),
-                                  ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
                                 ),
-                              )
-                            else
-                              for (final m in filtered) _buildModelRow(m),
-                          ],
+                                child: Text(
+                                  'Matching models (${filtered.length})',
+                                  style: TextStyle(fontSize: 11, color: t.textMuted),
+                                ),
+                              ),
+                              if (filtered.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.all(20),
+                                  child: Center(
+                                    child: Text(
+                                      'No models match "${_searchCtrl.text.trim()}".',
+                                      style: TextStyle(fontSize: 12, color: t.textMuted),
+                                    ),
+                                  ),
+                                )
+                              else
+                                for (final m in filtered) _buildModelRow(m),
+                            ],
+                          ),
                         )
                       : isSplit && activeGroup != null
                           ? KeyedSubtree(
                               key: const ValueKey('split'),
                               child: _buildSplitLayout(context, groups, activeGroup),
                             )
-                          : ListView(
+                          : SmoothScrollBuilder(
                               key: const ValueKey('flat'),
-                              shrinkWrap: true,
-                              padding: const EdgeInsets.all(6),
-                              children: [
-                                for (final m in widget.models) _buildModelRow(m),
-                              ],
+                              builder: (_, scrollCtrl) => ListView(
+                                controller: scrollCtrl,
+                                shrinkWrap: true,
+                                padding: const EdgeInsets.all(6),
+                                children: [
+                                  for (final m in widget.models) _buildModelRow(m),
+                                ],
+                              ),
                             ),
             ),
           ),
@@ -612,39 +619,42 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
               ),
             );
           },
-          child: ListView(
+          child: SmoothScrollBuilder(
             key: activeKey,
-            shrinkWrap: true,
-            padding: const EdgeInsets.all(6),
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        ModelIcon(iconKey: activeGroup.iconKey, size: 14),
-                        const SizedBox(width: 6),
-                        Text(
-                          activeGroup.label,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            color: t.textMuted,
+            builder: (_, scrollCtrl) => ListView(
+              controller: scrollCtrl,
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(6),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          ModelIcon(iconKey: activeGroup.iconKey, size: 14),
+                          const SizedBox(width: 6),
+                          Text(
+                            activeGroup.label,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: t.textMuted,
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      '${activeGroup.models.length} ${activeGroup.models.length == 1 ? 'model' : 'models'}',
-                      style: TextStyle(fontSize: 11, color: t.textMuted),
-                    ),
-                  ],
+                        ],
+                      ),
+                      Text(
+                        '${activeGroup.models.length} ${activeGroup.models.length == 1 ? 'model' : 'models'}',
+                        style: TextStyle(fontSize: 11, color: t.textMuted),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              for (final m in activeGroup.models) _buildModelRow(m),
-            ],
+                for (final m in activeGroup.models) _buildModelRow(m),
+              ],
+            ),
           ),
         ),
       ),
@@ -726,10 +736,12 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
             color: t.bg.withValues(alpha: 0.3),
             border: Border(right: BorderSide(color: t.border)),
           ),
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.all(6),
-            children: [
+          child: SmoothScrollBuilder(
+            builder: (_, scrollCtrl) => ListView(
+              controller: scrollCtrl,
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(6),
+              children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 child: Text(
@@ -741,8 +753,8 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                   ),
                 ),
               ),
-              for (final g in groups)
-                Padding(
+                for (final g in groups)
+                  Padding(
                   padding: const EdgeInsets.only(bottom: 2),
                   child: InkWell(
                     mouseCursor: SystemMouseCursors.click,
@@ -797,7 +809,8 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                     ),
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
         ),
         Expanded(child: listPane),
