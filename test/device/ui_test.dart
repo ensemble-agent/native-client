@@ -672,4 +672,149 @@ void main() {
     expect(dc.clearLogCalls, 1);
     expect(find.text('No device activity yet'), findsOneWidget);
   });
+
+  testWidgets(
+      'Activity log, banner, and Settings Remote Control tab do not overflow at 320, 360, and 375 px',
+      (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    for (final width in [320.0, 360.0, 375.0]) {
+      tester.view.physicalSize = Size(width, 812);
+      tester.view.devicePixelRatio = 1.0;
+
+      final dc = _SpyDeviceControlController(
+        supported: true,
+        platform: DevicePlatform.linux,
+        settings: DeviceControlSettings.defaults('Very Long Laptop Device Name')
+            .copyWith(
+          enabled: true,
+          approvalMode: ApprovalMode.fullTrust,
+          workingDirectory: '/home/user/projects/ensemble-native-client',
+        ),
+        registered: true,
+        attachedConversationIds: {'c1', 'c2'},
+        currentActivity: DeviceActivityEntry(
+          id: 'act_run',
+          conversationId: 'c1',
+          tool: 'shell_exec',
+          summary:
+              'flutter test --reporter expanded test/device/ui_test.dart --plain-name narrow',
+          at: DateTime.utc(2026, 12, 1, 10, 0, 0),
+          status: DeviceActivityStatus.running,
+        ),
+        activityLog: [
+          DeviceActivityEntry(
+            id: 'e1',
+            conversationId: 'c1',
+            tool: 'fs_download',
+            summary: 'https://example.com/builds/app-release-universal.apk',
+            at: DateTime.utc(2026, 12, 1, 10, 0, 0),
+            status: DeviceActivityStatus.succeeded,
+            duration: const Duration(seconds: 2),
+          ),
+          DeviceActivityEntry(
+            id: 'e2',
+            conversationId: 'c2',
+            tool: 'shell_exec',
+            summary: 'rm -rf /tmp/staging_artifacts && ./gradlew assemble',
+            at: DateTime.utc(2026, 12, 1, 11, 0, 0),
+            status: DeviceActivityStatus.denied,
+            duration: const Duration(milliseconds: 250),
+            error: 'denied_by_user',
+          ),
+        ],
+        capabilityStatus: const {
+          DeviceCapability.shell: CapabilityStatus(CapabilityState.granted),
+          DeviceCapability.input: CapabilityStatus(
+            CapabilityState.missing,
+            'Accessibility service must be enabled in system settings',
+          ),
+        },
+      );
+
+      // 1. Activity log at narrow width.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: DeviceActivityLogDialog(
+                controller: dc,
+                conversations: const [
+                  Conversation(
+                    id: 'c1',
+                    userId: 'u1',
+                    title: 'Very Long Conversation Title For Mobile Header',
+                    modelEntryId: 'm1',
+                    permissionPolicy: PermissionPolicy.ask,
+                    containerStatus: 'none',
+                    createdAt: 1,
+                    updatedAt: 1,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('fs_download'), findsOneWidget);
+      expect(find.text('shell_exec'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 2. DeviceControlBanner at narrow width.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: DeviceControlBanner(
+                attachedCount: 2,
+                currentActivity: dc.currentActivity,
+                deviceName: dc.settings.deviceName,
+                onStop: dc.stopAll,
+                onOpenLog: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(find.text('Remote control active'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 3. Settings General & Remote Control tabs across full scroll at narrow width.
+      final ctrl = await _createAppController(deviceControl: dc);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          home: SettingsModal(controller: ctrl),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('Remote Control'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final remoteScrollable = find.descendant(
+        of: find.byKey(const ValueKey('settings-remote-control')),
+        matching: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ),
+      );
+      await tester.scrollUntilVisible(
+        find.text('Stop all'),
+        160,
+        scrollable: remoteScrollable,
+      );
+      expect(find.text('Stop all'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      ctrl.dispose();
+    }
+  });
 }

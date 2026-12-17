@@ -794,7 +794,7 @@ class _SettingsModalState extends State<SettingsModal> {
               ),
             ),
             Divider(height: 20, color: t.border),
-            _SettingsRow(
+            _ResponsiveSettingsRow(
               icon: LucideIcons.shield,
               title: 'Default permission policy',
               subtitle: 'Tool approval mode for new prompts',
@@ -821,41 +821,8 @@ class _SettingsModalState extends State<SettingsModal> {
                   ctrl.setPermissionPolicy(picked);
                   setState(() {});
                 },
-                triggerBuilder: (_, toggle, _) => InkWell(
-                  mouseCursor: SystemMouseCursors.click,
-                  onTap: toggle,
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: t.popover,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: t.border),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          ctrl.permissionPolicy.label,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w500,
-                            color: t.text,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Icon(
-                          LucideIcons.chevronDown,
-                          size: 13,
-                          color: t.textMuted,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                triggerBuilder: (_, toggle, _) =>
+                    _buildSelectTrigger(t, ctrl.permissionPolicy.label, toggle),
               ),
             ),
           ],
@@ -955,6 +922,45 @@ class _SettingsModalState extends State<SettingsModal> {
           ],
         ),
       ],
+    );
+  }
+
+  Widget _buildSelectTrigger(
+    EnsembleTokens t,
+    String label,
+    VoidCallback onTap,
+  ) {
+    return InkWell(
+      mouseCursor: SystemMouseCursors.click,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: t.popover,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: t.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: t.text,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(LucideIcons.chevronDown, size: 13, color: t.textMuted),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1292,7 +1298,7 @@ class _SettingsModalState extends State<SettingsModal> {
             const SizedBox(height: 8),
             _SettingsCard(
               children: [
-                _SettingsRow(
+                _ResponsiveSettingsRow(
                   icon: LucideIcons.shieldCheck,
                   title: 'Approval mode',
                   subtitle: _approvalModeDescription(s.approvalMode),
@@ -1318,40 +1324,10 @@ class _SettingsModalState extends State<SettingsModal> {
                     ],
                     onSelected: (picked) =>
                         dc.updateSettings(s.copyWith(approvalMode: picked)),
-                    triggerBuilder: (_, toggle, _) => InkWell(
-                      mouseCursor: SystemMouseCursors.click,
-                      onTap: toggle,
-                      borderRadius: BorderRadius.circular(10),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: t.popover,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: t.border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              _approvalModeLabel(s.approvalMode),
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
-                                color: t.text,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Icon(
-                              LucideIcons.chevronDown,
-                              size: 13,
-                              color: t.textMuted,
-                            ),
-                          ],
-                        ),
-                      ),
+                    triggerBuilder: (_, toggle, _) => _buildSelectTrigger(
+                      t,
+                      _approvalModeLabel(s.approvalMode),
+                      toggle,
                     ),
                   ),
                 ),
@@ -1527,12 +1503,16 @@ class _SettingsModalState extends State<SettingsModal> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              cmd,
-                              style: TextStyle(
-                                fontFamily: 'JetBrainsMono',
-                                fontSize: 11.5,
-                                color: t.text,
+                            Flexible(
+                              child: Text(
+                                cmd,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: 'JetBrainsMono',
+                                  fontSize: 11.5,
+                                  color: t.text,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -1629,8 +1609,10 @@ class _SettingsModalState extends State<SettingsModal> {
             const SizedBox(height: 18),
             Row(
               children: [
-                const _SettingsSectionLabel(label: 'PERMISSIONS & STATUS'),
-                const Spacer(),
+                const Expanded(
+                  child: _SettingsSectionLabel(label: 'PERMISSIONS & STATUS'),
+                ),
+                const SizedBox(width: 8),
                 InkWell(
                   mouseCursor: SystemMouseCursors.click,
                   onTap: dc.refreshCapabilities,
@@ -1713,64 +1695,81 @@ class _SettingsModalState extends State<SettingsModal> {
                                 ? 'Missing'
                                 : 'Unsupported';
 
-                        return Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    _capabilityLabel(cap),
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
-                                      color: t.text,
-                                    ),
-                                  ),
-                                  if (st.hint != null && st.hint!.isNotEmpty)
+                        return LayoutBuilder(
+                          builder: (_, rowConstraints) => Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
                                     Text(
-                                      st.hint!,
+                                      _capabilityLabel(cap),
                                       style: TextStyle(
-                                        fontSize: 11.5,
-                                        color: t.textMuted,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: t.text,
                                       ),
                                     ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            _SettingsShareBadge(
-                              label: badgeLabel,
-                              tint: isGranted || isMissing ? badgeColor : null,
-                            ),
-                            if (isMissing) ...[
-                              const SizedBox(width: 8),
-                              FilledButton(
-                                onPressed: () => dc.requestCapability(cap),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: t.text,
-                                  foregroundColor: t.bg,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
-                                  ),
-                                  minimumSize: Size.zero,
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
+                                    if (st.hint != null && st.hint!.isNotEmpty)
+                                      Text(
+                                        st.hint!,
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: t.textMuted,
+                                        ),
+                                      ),
+                                  ],
                                 ),
-                                child: const Text(
-                                  'Grant',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                              ),
+                              const SizedBox(width: 8),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: rowConstraints.maxWidth * 0.52,
+                                ),
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  alignment: WrapAlignment.end,
+                                  children: [
+                                    _SettingsShareBadge(
+                                      label: badgeLabel,
+                                      tint: isGranted || isMissing
+                                          ? badgeColor
+                                          : null,
+                                    ),
+                                    if (isMissing)
+                                      FilledButton(
+                                        onPressed: () =>
+                                            dc.requestCapability(cap),
+                                        style: FilledButton.styleFrom(
+                                          backgroundColor: t.text,
+                                          foregroundColor: t.bg,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 6,
+                                          ),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                        ),
+                                        child: const Text(
+                                          'Grant',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
                             ],
-                          ],
+                          ),
                         );
                       },
                     ),
@@ -1778,57 +1777,76 @@ class _SettingsModalState extends State<SettingsModal> {
               ],
             ),
             const SizedBox(height: 18),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => showDeviceActivityLogDialog(
-                      context,
-                      controller: dc,
-                      conversations: ctrl.conversations,
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: t.text,
-                      side: BorderSide(color: t.border),
-                      backgroundColor: t.surface,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    icon: const Icon(LucideIcons.activity, size: 15),
-                    label: const Text(
-                      'Activity log',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
+            LayoutBuilder(
+              builder: (_, constraints) {
+                final activityBtn = OutlinedButton.icon(
+                  onPressed: () => showDeviceActivityLogDialog(
+                    context,
+                    controller: dc,
+                    conversations: ctrl.conversations,
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: t.text,
+                    side: BorderSide(color: t.border),
+                    backgroundColor: t.surface,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () => dc.stopAll(),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFE11D48),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    icon: const Icon(LucideIcons.square, size: 14),
-                    label: const Text(
-                      'Stop all',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
+                  icon: const Icon(LucideIcons.activity, size: 15),
+                  label: const Text(
+                    'Activity log',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                ),
-              ],
+                );
+
+                final stopBtn = FilledButton.icon(
+                  onPressed: () => dc.stopAll(),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFE11D48),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  icon: const Icon(LucideIcons.square, size: 14),
+                  label: const Text(
+                    'Stop all',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                );
+
+                if (constraints.maxWidth < 330) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      activityBtn,
+                      const SizedBox(height: 8),
+                      stopBtn,
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Expanded(child: activityBtn),
+                    const SizedBox(width: 10),
+                    Expanded(child: stopBtn),
+                  ],
+                );
+              },
             ),
           ],
         );
@@ -1977,6 +1995,70 @@ class _SettingsCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: children,
       ),
+    );
+  }
+}
+
+/// Settings row that stacks its trailing control below on narrow viewports.
+class _ResponsiveSettingsRow extends StatelessWidget {
+  const _ResponsiveSettingsRow({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.trailing,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return LayoutBuilder(
+      builder: (_, constraints) {
+        if (constraints.maxWidth < 380) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(icon, size: 17, color: t.textSecondary),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: t.text,
+                          ),
+                        ),
+                        Text(
+                          subtitle,
+                          style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Align(alignment: Alignment.centerRight, child: trailing),
+            ],
+          );
+        }
+        return _SettingsRow(
+          icon: icon,
+          title: title,
+          subtitle: subtitle,
+          trailing: trailing,
+        );
+      },
     );
   }
 }

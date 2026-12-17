@@ -451,50 +451,79 @@ class _ActivityEntryCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(meta.icon, size: 15, color: meta.color),
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(meta.icon, size: 15, color: meta.color),
+              ),
               const SizedBox(width: 7),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: t.popover,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: t.border),
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: t.popover,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: t.border),
+                          ),
+                          child: Text(
+                            entry.tool,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: 'JetBrainsMono',
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: t.text,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          meta.label,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: meta.color,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (durationLabel != null)
+                          Text(
+                            durationLabel!,
+                            style: TextStyle(
+                              fontFamily: 'JetBrainsMono',
+                              fontSize: 11,
+                              color: t.textSecondary,
+                            ),
+                          ),
+                        Text(
+                          timestampLabel,
+                          style: TextStyle(fontSize: 11, color: t.textMuted),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                child: Text(
-                  entry.tool,
-                  style: TextStyle(
-                    fontFamily: 'JetBrainsMono',
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: t.text,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                meta.label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
-                  color: meta.color,
-                ),
-              ),
-              const Spacer(),
-              if (durationLabel != null) ...[
-                Text(
-                  durationLabel!,
-                  style: TextStyle(
-                    fontFamily: 'JetBrainsMono',
-                    fontSize: 11,
-                    color: t.textSecondary,
-                  ),
-                ),
-                const SizedBox(width: 8),
-              ],
-              Text(
-                timestampLabel,
-                style: TextStyle(fontSize: 11, color: t.textMuted),
               ),
             ],
           ),

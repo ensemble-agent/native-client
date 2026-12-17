@@ -76,21 +76,21 @@ class DeviceControlBanner extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Flexible(
-                          child: Text(
-                            'Remote control active',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: t.text,
-                            ),
+                        Text(
+                          'Remote control active',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: t.text,
                           ),
                         ),
-                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 7,
@@ -210,8 +210,8 @@ class _DevicePulseDotState extends State<_DevicePulseDot>
     if (disableAnimations) {
       _ctrl?.dispose();
       _ctrl = null;
-    } else if (_ctrl == null) {
-      _ctrl = AnimationController(
+    } else {
+      _ctrl ??= AnimationController(
         vsync: this,
         duration: const Duration(milliseconds: 1100),
       )..repeat(reverse: true);
