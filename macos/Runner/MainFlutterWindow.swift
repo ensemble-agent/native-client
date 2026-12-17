@@ -65,8 +65,8 @@ private final class NativeOpToken {
     process = proc
     let shouldTerminate = cancelled
     lock.unlock()
-    if shouldTerminate {
-      proc?.terminate()
+    if shouldTerminate, let proc = proc, proc.isRunning {
+      proc.terminate()
     }
   }
 
@@ -86,7 +86,9 @@ private final class NativeOpToken {
     let proc = process
     let sem = waitSemaphore
     lock.unlock()
-    proc?.terminate()
+    if let proc = proc, proc.isRunning {
+      proc.terminate()
+    }
     sem?.signal()
   }
 }
@@ -324,9 +326,6 @@ private final class DesktopDeviceChannelHandler {
       exitSemaphore.signal()
     }
 
-    token.setProcess(process)
-    defer { token.setProcess(nil) }
-
     if token.isCancelled {
       replyError(result, code: "cancelled", message: "Screen capture was cancelled.")
       return
@@ -343,12 +342,15 @@ private final class DesktopDeviceChannelHandler {
       return
     }
 
-    if token.isCancelled {
-      process.terminate()
-    }
+    // Attach only after process.run() succeeds so cancel() never invokes
+    // Process.terminate() on an unlaunched Process.
+    token.setProcess(process)
+    defer { token.setProcess(nil) }
 
     if exitSemaphore.wait(timeout: .now() + .seconds(15)) == .timedOut {
-      process.terminate()
+      if process.isRunning {
+        process.terminate()
+      }
       _ = exitSemaphore.wait(timeout: .now() + .seconds(2))
       if token.isCancelled {
         replyError(result, code: "cancelled", message: "Screen capture was cancelled.")

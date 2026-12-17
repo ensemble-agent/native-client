@@ -422,12 +422,14 @@ class LinuxWaylandBackend {
 
     var buttonDown = false;
     try {
+      // Mark before awaiting so a cancel/failure mid-down still triggers a
+      // best-effort mouse-up in finally (idempotent if down never landed).
+      buttonDown = true;
       await _runChecked(
         ydotool,
         const ['click', '0x40'], // left down
         cancel: cancel,
       );
-      buttonDown = true;
 
       const steps = 10;
       final stepDelayMs = (durationMs / steps).round().clamp(5, 100);

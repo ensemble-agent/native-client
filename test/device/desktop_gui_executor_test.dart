@@ -833,6 +833,159 @@ void main() {
       expect(timeoutCalls.last, ['/usr/bin/ydotool', 'click', '0x80']);
     });
 
+    test('Wayland input_drag sends mouse-up if cancel or failure hits click 0x40', () async {
+      // Case 1: cancelled while click 0x40 is in flight.
+      final cancelCalls = <List<String>>[];
+      final cancelToken = CancellationToken();
+      final cancelExec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            exe == 'ydotool' ? '/usr/bin/ydotool' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          cancelCalls.add([exe, ...args]);
+          if (args.length >= 2 && args[0] == 'click' && args[1] == '0x40') {
+            await cancel?.whenCancelled;
+            throw const DesktopCancelledException();
+          }
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final cancelFut = cancelExec.execute(
+        const DeviceToolCall(
+          requestId: 'drag-down-cancel',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 0, 'y1': 0, 'x2': 100, 'y2': 100, 'durationMs': 500},
+        ),
+        _testContext(cancel: cancelToken),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      cancelToken.cancel();
+      final cancelRes = await cancelFut;
+      expect(cancelRes.ok, isFalse);
+      expect(cancelRes.error?.code, DeviceErrorCode.cancelled);
+      expect(cancelCalls, contains(equals(['/usr/bin/ydotool', 'click', '0x40'])));
+      expect(cancelCalls.last, ['/usr/bin/ydotool', 'click', '0x80']);
+
+      // Case 2: click 0x40 fails with non-zero exit code.
+      final failCalls = <List<String>>[];
+      final failExec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            exe == 'ydotool' ? '/usr/bin/ydotool' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          failCalls.add([exe, ...args]);
+          if (args.length >= 2 && args[0] == 'click' && args[1] == '0x40') {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: 'ydotool failed after down',
+            );
+          }
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final failRes = await failExec.execute(
+        const DeviceToolCall(
+          requestId: 'drag-down-fail',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 0, 'y1': 0, 'x2': 100, 'y2': 100, 'durationMs': 100},
+        ),
+        _testContext(),
+      );
+      expect(failRes.ok, isFalse);
+      expect(failRes.error?.code, DeviceErrorCode.executionFailed);
+      expect(failCalls, contains(equals(['/usr/bin/ydotool', 'click', '0x40'])));
+      expect(failCalls.last, ['/usr/bin/ydotool', 'click', '0x80']);
+    });
+
+    test('late success or error in 250ms grace window still returns timeout or cancelled', () async {
+      final channel = _FakeDesktopChannel();
+      var throwOnNextOp = false;
+      channel.handler = (method, args) async {
+        if (method == 'cancelOperation') {
+          return null;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        if (throwOnNextOp) {
+          throw PlatformException(
+            code: 'execution_failed',
+            message: 'Late non-cancel failure',
+          );
+        }
+        return null;
+      };
+
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.windows,
+        channelClient: channel,
+      );
+
+      // Timeout expires at 10ms; op succeeds at 50ms within 250ms grace window.
+      final timeoutRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'grace-timeout-success',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_click',
+          args: {'x': 10, 'y': 20},
+          timeoutMs: 10,
+        ),
+        _testContext(),
+      );
+      expect(timeoutRes.ok, isFalse);
+      expect(timeoutRes.error?.code, DeviceErrorCode.timeout);
+
+      // Cancel fires at 5ms; op succeeds at 50ms within 250ms grace window.
+      final cancelToken = CancellationToken();
+      final cancelFuture = exec.execute(
+        const DeviceToolCall(
+          requestId: 'grace-cancel-success',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_click',
+          args: {'x': 10, 'y': 20},
+        ),
+        _testContext(cancel: cancelToken),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      cancelToken.cancel();
+      final cancelRes = await cancelFuture;
+      expect(cancelRes.ok, isFalse);
+      expect(cancelRes.error?.code, DeviceErrorCode.cancelled);
+
+      // Timeout expires at 10ms; op throws execution_failed at 50ms.
+      throwOnNextOp = true;
+      final lateErrRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'grace-timeout-error',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_click',
+          args: {'x': 10, 'y': 20},
+          timeoutMs: 10,
+        ),
+        _testContext(),
+      );
+      expect(lateErrRes.ok, isFalse);
+      expect(lateErrRes.error?.code, DeviceErrorCode.timeout);
+    });
+
     test('X11 xtest_missing xdotool input_drag releases button on cancellation', () async {
       final channel = _FakeDesktopChannel()
         ..handler = (method, _) async {

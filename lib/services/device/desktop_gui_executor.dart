@@ -135,6 +135,16 @@ class DesktopGuiExecutor implements DeviceExecutor {
     Timer? graceTimer;
     final abortCompleter = Completer<DeviceToolResult>();
 
+    DeviceToolResult abortedResult() {
+      final isTimeout = timedOut && !ctx.cancel.isCancelled;
+      return DeviceToolResult.error(
+        isTimeout ? DeviceErrorCode.timeout : DeviceErrorCode.cancelled,
+        isTimeout
+            ? 'Desktop tool timed out after ${call.timeoutMs}ms.'
+            : 'Tool call was cancelled.',
+      );
+    }
+
     void triggerCancel({required bool fromTimeout}) {
       if (finished) return;
       if (fromTimeout) {
@@ -149,17 +159,7 @@ class DesktopGuiExecutor implements DeviceExecutor {
       if (!abortCompleter.isCompleted && graceTimer == null) {
         graceTimer = Timer(const Duration(milliseconds: 250), () {
           if (!finished && !abortCompleter.isCompleted) {
-            final isTimeout = timedOut && !ctx.cancel.isCancelled;
-            abortCompleter.complete(
-              DeviceToolResult.error(
-                isTimeout
-                    ? DeviceErrorCode.timeout
-                    : DeviceErrorCode.cancelled,
-                isTimeout
-                    ? 'Desktop tool timed out after ${call.timeoutMs}ms.'
-                    : 'Tool call was cancelled.',
-              ),
-            );
+            abortCompleter.complete(abortedResult());
           }
         });
       }
@@ -225,38 +225,48 @@ class DesktopGuiExecutor implements DeviceExecutor {
           ),
       };
 
-      return await Future.any<DeviceToolResult>([
+      final result = await Future.any<DeviceToolResult>([
         runFuture,
         abortCompleter.future,
       ]);
+      if (ctx.cancel.isCancelled || opCancel.isCancelled || timedOut) {
+        return abortedResult();
+      }
+      return result;
     } on DesktopCancelledException catch (e) {
       if (timedOut && !ctx.cancel.isCancelled) {
-        return DeviceToolResult.error(
-          DeviceErrorCode.timeout,
-          'Desktop tool timed out after ${call.timeoutMs}ms.',
-        );
+        return abortedResult();
       }
       return DeviceToolResult.error(DeviceErrorCode.cancelled, e.message);
     } on _InvalidToolArgsException catch (e) {
+      if (ctx.cancel.isCancelled || opCancel.isCancelled || timedOut) {
+        return abortedResult();
+      }
       return DeviceToolResult.error(DeviceErrorCode.invalidArgs, e.message);
     } on FormatException catch (e) {
+      if (ctx.cancel.isCancelled || opCancel.isCancelled || timedOut) {
+        return abortedResult();
+      }
       return DeviceToolResult.error(DeviceErrorCode.invalidArgs, e.message);
     } on ArgumentError catch (e) {
+      if (ctx.cancel.isCancelled || opCancel.isCancelled || timedOut) {
+        return abortedResult();
+      }
       return DeviceToolResult.error(
         DeviceErrorCode.invalidArgs,
         e.message?.toString() ?? e.toString(),
       );
     } on TimeoutException catch (e) {
+      if (ctx.cancel.isCancelled) {
+        return abortedResult();
+      }
       return DeviceToolResult.error(
         DeviceErrorCode.timeout,
         e.message ?? 'Desktop tool timed out after ${call.timeoutMs}ms.',
       );
     } on PlatformException catch (e) {
-      if (e.code == 'cancelled' && timedOut && !ctx.cancel.isCancelled) {
-        return DeviceToolResult.error(
-          DeviceErrorCode.timeout,
-          'Desktop tool timed out after ${call.timeoutMs}ms.',
-        );
+      if (ctx.cancel.isCancelled || opCancel.isCancelled || timedOut) {
+        return abortedResult();
       }
       final code = switch (e.code) {
         'invalid_args' => DeviceErrorCode.invalidArgs,
@@ -272,11 +282,17 @@ class DesktopGuiExecutor implements DeviceExecutor {
         e.message ?? 'Native desktop action failed (${e.code}).',
       );
     } on MissingPluginException {
+      if (ctx.cancel.isCancelled || opCancel.isCancelled || timedOut) {
+        return abortedResult();
+      }
       return DeviceToolResult.error(
         DeviceErrorCode.executionFailed,
         'Native desktop channel dev.ensemble.ensemble_client/desktop_device is unavailable.',
       );
     } catch (e) {
+      if (ctx.cancel.isCancelled || opCancel.isCancelled || timedOut) {
+        return abortedResult();
+      }
       return DeviceToolResult.error(
         DeviceErrorCode.executionFailed,
         e.toString(),
