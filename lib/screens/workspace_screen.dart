@@ -53,24 +53,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _scrollCtrl.addListener(_onScroll);
-    _assistantRevealCtrl = AnimationController(
+    _assistantRevealCtrl = AnimationController.unbounded(
       vsync: this,
-      duration: const Duration(milliseconds: 380),
       value: 1.0,
     );
-    _drawerCtrl = AnimationController(
+    _drawerCtrl = AnimationController.unbounded(
       vsync: this,
-      duration: const Duration(milliseconds: 260),
       value: 0.0,
     );
-    _workspaceCtrl = AnimationController(
+    _workspaceCtrl = AnimationController.unbounded(
       vsync: this,
-      duration: const Duration(milliseconds: 280),
       value: 0.0,
     );
-    _artifactCtrl = AnimationController(
+    _artifactCtrl = AnimationController.unbounded(
       vsync: this,
-      duration: const Duration(milliseconds: 280),
       value: 0.0,
     );
     ctrl.assistantListenable.addListener(_onAssistantChanged);
@@ -99,20 +95,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }
   }
 
-  void _setSidebarOpen(bool open) {
-    if (_sidebarOpen == open) {
-      _drawerCtrl.animateTo(
-        open ? 1.0 : 0.0,
-        duration: const Duration(milliseconds: 260),
-        curve: EnsembleSprings.appleEase,
-      );
-      return;
+  void _setSidebarOpen(bool open, {double? flingVelocity}) {
+    if (_sidebarOpen != open) {
+      setState(() => _sidebarOpen = open);
     }
-    setState(() => _sidebarOpen = open);
-    _drawerCtrl.animateTo(
+    final screenW = MediaQuery.sizeOf(context).width;
+    final drawerW = max(1.0, min(ctrl.sidebarWidth, screenW * 0.84));
+    final normalizedVel = flingVelocity != null ? flingVelocity / drawerW : null;
+    _drawerCtrl.animateSpringTo(
       open ? 1.0 : 0.0,
-      duration: const Duration(milliseconds: 260),
-      curve: EnsembleSprings.appleEase,
+      spring: EnsembleSprings.drawer,
+      velocity: normalizedVel,
     );
   }
 
@@ -120,10 +113,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (_workspaceOpen != open) {
       setState(() => _workspaceOpen = open);
     }
-    _workspaceCtrl.animateTo(
+    _workspaceCtrl.animateSpringTo(
       open ? 1.0 : 0.0,
-      duration: const Duration(milliseconds: 280),
-      curve: EnsembleSprings.appleEase,
+      spring: EnsembleSprings.sheet,
     );
   }
 
@@ -131,7 +123,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (ctrl.assistantLaunchNonce != _lastLaunchNonce) {
       _lastLaunchNonce = ctrl.assistantLaunchNonce;
       _setWorkspaceOpen(false);
-      _assistantRevealCtrl.forward(from: 0.0);
+      _assistantRevealCtrl.value = 0.0;
+      _assistantRevealCtrl.animateSpringTo(1.0, spring: EnsembleSprings.ui);
     }
   }
 
@@ -145,24 +138,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final activeArt = ctrl.activeArtifact;
     if (activeArt != null) {
       _lastArtifact = activeArt;
-      if (_artifactCtrl.status != AnimationStatus.forward &&
-          _artifactCtrl.value < 1.0) {
-        _artifactCtrl.animateTo(
-          1.0,
-          duration: const Duration(milliseconds: 280),
-          curve: EnsembleSprings.appleEase,
-        );
+      if (_artifactCtrl.value < 1.0) {
+        _artifactCtrl.animateSpringTo(1.0, spring: EnsembleSprings.sheet);
       }
-    } else if (_artifactCtrl.value > 0.0 &&
-        _artifactCtrl.status != AnimationStatus.reverse) {
+    } else if (_artifactCtrl.value > 0.0) {
       _artifactCtrl
-          .animateTo(
-            0.0,
-            duration: const Duration(milliseconds: 240),
-            curve: EnsembleSprings.appleEase,
-          )
-          .whenComplete(() {
-        if (mounted && widget.controller.activeArtifact == null) {
+          .animateSpringTo(0.0, spring: EnsembleSprings.sheet)
+          .whenCompleteOrCancel(() {
+        if (mounted &&
+            widget.controller.activeArtifact == null &&
+            _artifactCtrl.value <= 0.001) {
           setState(() => _lastArtifact = null);
         }
       });
@@ -908,11 +893,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final bodyContent = Row(
       children: [
         if (isDesktop)
-          AnimatedSize(
-            duration: const Duration(milliseconds: 260),
-            curve: EnsembleSprings.appleEase,
-            alignment: Alignment.centerLeft,
-            child: _sidebarOpen ? sidebarWidget : const SizedBox.shrink(),
+          AnimatedBuilder(
+            animation: _drawerCtrl,
+            builder: (_, child) {
+              final v = _drawerCtrl.value.clamp(0.0, 1.0);
+              if (v <= 0.001 && !_sidebarOpen) {
+                return const SizedBox.shrink();
+              }
+              return ClipRect(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  widthFactor: v,
+                  child: child,
+                ),
+              );
+            },
+            child: RepaintBoundary(child: sidebarWidget),
           ),
         Expanded(child: mainColumn),
         if (isDesktop)
@@ -923,7 +919,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               return AnimatedBuilder(
                 animation: _workspaceCtrl,
                 builder: (_, child) {
-                  final v = _workspaceCtrl.value;
+                  final v = _workspaceCtrl.value.clamp(0.0, 1.0);
                   if (v <= 0.001 && !_workspaceOpen) {
                     return const SizedBox.shrink();
                   }
@@ -933,9 +929,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       alignment: Alignment.centerLeft,
                       widthFactor: v,
                       child: Transform.translate(
-                        offset: Offset(24.0 * (1.0 - v), 0),
+                        offset: Offset(24.0 * (1.0 - _workspaceCtrl.value), 0),
                         child: Opacity(
-                          opacity: v.clamp(0.0, 1.0),
+                          opacity: v,
                           child: SizedBox(width: panelW, child: child),
                         ),
                       ),
@@ -973,7 +969,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 animation: _artifactCtrl,
                 builder: (_, _) {
                   final art = activeArtifact ?? _lastArtifact;
-                  final v = _artifactCtrl.value;
+                  final v = _artifactCtrl.value.clamp(0.0, 1.0);
                   if (art == null || (v <= 0.001 && activeArtifact == null)) {
                     return const SizedBox.shrink();
                   }
@@ -984,9 +980,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       alignment: Alignment.centerLeft,
                       widthFactor: v,
                       child: Transform.translate(
-                        offset: Offset(24.0 * (1.0 - v), 0),
+                        offset: Offset(24.0 * (1.0 - _artifactCtrl.value), 0),
                         child: Opacity(
-                          opacity: v.clamp(0.0, 1.0),
+                          opacity: v,
                           child: SizedBox(
                             width: panelW,
                             child: ArtifactViewerPanel(
@@ -1044,7 +1040,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       final vx = details.primaryVelocity ?? 0;
                       final open =
                           vx > 220 || (vx > -220 && _drawerCtrl.value > 0.28);
-                      _setSidebarOpen(open);
+                      _setSidebarOpen(open, flingVelocity: vx);
                     },
                     child: bodyContent,
                   ),
@@ -1068,10 +1064,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               final vx = details.primaryVelocity ?? 0;
                               final open = vx > 220 ||
                                   (vx > -220 && _drawerCtrl.value > 0.5);
-                              _setSidebarOpen(open);
+                              _setSidebarOpen(open, flingVelocity: vx);
                             },
                             child: Container(
-                              color: Colors.black.withValues(alpha: 0.52 * v),
+                              color: Colors.black.withValues(
+                                alpha: (0.52 * v).clamp(0.0, 0.52),
+                              ),
                             ),
                           ),
                           Transform.translate(
@@ -1087,11 +1085,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                 final vx = details.primaryVelocity ?? 0;
                                 final open = vx > 220 ||
                                     (vx > -220 && _drawerCtrl.value > 0.5);
-                                _setSidebarOpen(open);
+                                _setSidebarOpen(open, flingVelocity: vx);
                               },
                               child: SizedBox(
                                 width: drawerW,
-                                child: sidebarWidget,
+                                child: RepaintBoundary(child: sidebarWidget),
                               ),
                             ),
                           ),
@@ -1115,8 +1113,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               GestureDetector(
                                 onTap: () => _setWorkspaceOpen(false),
                                 child: Container(
-                                  color:
-                                      Colors.black.withValues(alpha: 0.45 * v),
+                                  color: Colors.black.withValues(
+                                    alpha: (0.45 * v).clamp(0.0, 0.45),
+                                  ),
                                 ),
                               ),
                               Transform.translate(
@@ -1175,10 +1174,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       body: AnimatedBuilder(
         animation: _assistantRevealCtrl,
         builder: (context, child) {
-          final v = CurvedAnimation(
-            parent: _assistantRevealCtrl,
-            curve: EnsembleSprings.appleEase,
-          ).value;
+          final v = _assistantRevealCtrl.value;
           final scale = 0.96 + 0.04 * v;
           return Opacity(
             opacity: v.clamp(0.0, 1.0),
