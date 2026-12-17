@@ -9,6 +9,7 @@ import 'package:ensemble_client/services/storage_service.dart';
 import 'package:ensemble_client/state/app_controller.dart';
 import 'package:ensemble_client/theme/ensemble_theme.dart';
 import 'package:ensemble_client/widgets/composer.dart';
+import 'package:ensemble_client/widgets/markdown_renderer.dart';
 import 'package:ensemble_client/widgets/smooth_scroll.dart';
 
 const _testUser = UserPublic(
@@ -201,6 +202,206 @@ void main() {
       await tester.pumpAndSettle();
       expect(ctrl.offset, closeTo(150.0, 1.0));
     });
+
+    testWidgets(
+        '30 rapid wheel ticks on lazy variable-height reversed ListView move monotonically without pushback',
+        (tester) async {
+      final ctrl = SmoothScrollController();
+      addTearDown(ctrl.dispose);
+
+      var starts = 0;
+      var ends = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          scrollBehavior: const EnsembleScrollBehavior(),
+          home: SmoothWheelScrollScope(
+            child: Scaffold(
+              body: SizedBox(
+                width: 480,
+                height: 400,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (n) {
+                    if (n is ScrollStartNotification) starts++;
+                    if (n is ScrollEndNotification) ends++;
+                    return false;
+                  },
+                  child: ListView.builder(
+                    controller: ctrl,
+                    reverse: true,
+                    itemCount: 100,
+                    itemBuilder: (_, i) {
+                      final h = i % 5 == 0
+                          ? 40.0
+                          : (i % 3 == 0 ? 220.0 : 120.0);
+                      return SizedBox(height: h, child: Text('Item $i'));
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final center = tester.getCenter(find.byType(ListView));
+      var prevOffset = ctrl.offset;
+      const tickDelta = -80.0; // wheel UP on reverse: true moves +80 per tick
+      const tickCount = 30;
+
+      for (var i = 0; i < tickCount; i++) {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: center,
+            kind: PointerDeviceKind.mouse,
+            scrollDelta: const Offset(0, tickDelta),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 8));
+        expect(
+          ctrl.offset,
+          greaterThanOrEqualTo(prevOffset - 0.001),
+          reason: 'offset regressed backwards at tick $i',
+        );
+        prevOffset = ctrl.offset;
+      }
+
+      // Pump remaining animation frames and verify monotonicity every frame.
+      for (var f = 0; f < 40; f++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(ctrl.offset, greaterThanOrEqualTo(prevOffset - 0.001));
+        prevOffset = ctrl.offset;
+      }
+      await tester.pumpAndSettle();
+
+      expect(ctrl.offset, closeTo(tickCount * 80.0, 2.0));
+      expect(starts, 1);
+      expect(ends, 1);
+    });
+
+    testWidgets(
+        'EnsembleHorizontalScroll shows desktop scrollbar, handles vertical wheel, and falls through at edge',
+        (tester) async {
+      final parentCtrl = SmoothScrollController();
+      addTearDown(parentCtrl.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEnsembleTheme(dark: true)
+              .copyWith(platform: TargetPlatform.linux),
+          scrollBehavior: const EnsembleScrollBehavior(),
+          home: SmoothWheelScrollScope(
+            child: Scaffold(
+              body: SizedBox(
+                width: 300,
+                height: 300,
+                child: ListView(
+                  controller: parentCtrl,
+                  children: [
+                    const SizedBox(
+                      height: 80,
+                      child: EnsembleHorizontalScroll(
+                        child: SizedBox(width: 1000, height: 60),
+                      ),
+                    ),
+                    const SizedBox(height: 800),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Horizontal Scrollbar is mounted and interactive for overflowing content.
+      final horizontalScrollbar = find.descendant(
+        of: find.byType(EnsembleHorizontalScroll),
+        matching: find.byType(Scrollbar),
+      );
+      expect(horizontalScrollbar, findsOneWidget);
+      expect(
+        tester.widget<Scrollbar>(horizontalScrollbar).interactive,
+        isTrue,
+      );
+
+      final horizCenter =
+          tester.getCenter(find.byType(EnsembleHorizontalScroll));
+      // Plain vertical wheel scrolls horizontal container without moving parent.
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: horizCenter,
+          kind: PointerDeviceKind.mouse,
+          scrollDelta: const Offset(0, 200),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final horizScrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byType(EnsembleHorizontalScroll),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(horizScrollable.position.pixels, closeTo(200.0, 2.0));
+      expect(parentCtrl.offset, closeTo(0.0, 0.5));
+
+      // Scroll all the way to horizontal end, then vertical wheel passes through
+      // to parent vertical ListView.
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: horizCenter,
+          kind: PointerDeviceKind.mouse,
+          scrollDelta: const Offset(0, 2000),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        horizScrollable.position.pixels,
+        closeTo(horizScrollable.position.maxScrollExtent, 1.0),
+      );
+
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: horizCenter,
+          kind: PointerDeviceKind.mouse,
+          scrollDelta: const Offset(0, 150),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(parentCtrl.offset, closeTo(150.0, 2.0));
+    });
+
+    testWidgets('MarkdownRenderer wide code block gets desktop horizontal Scrollbar',
+        (tester) async {
+      final longLine = 'const x = "${'a' * 160}";';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEnsembleTheme(dark: true)
+              .copyWith(platform: TargetPlatform.linux),
+          scrollBehavior: const EnsembleScrollBehavior(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              child: MarkdownRenderer(
+                content: '```dart\n$longLine\n```',
+                enableSelectionArea: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(EnsembleHorizontalScroll),
+          matching: find.byType(Scrollbar),
+        ),
+        findsOneWidget,
+      );
+    });
   });
 
   group('WorkspaceScreen empty composer centering & chat switch transitions',
@@ -372,6 +573,77 @@ void main() {
       final composerRect = tester.getRect(find.byType(ComposerBox));
       expect(composerRect.center.dy, lessThan(500.0));
       expect(find.text('What can I help with?'), findsOneWidget);
+    });
+
+    testWidgets(
+        'wheel scroll away from bottom yields auto-scroll immediately during streaming',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final ctrl = await makeController();
+      addTearDown(ctrl.dispose);
+
+      final longMsgs = _makeMessages('stream1', 35, prefix: 'StreamMsg');
+      ctrl.setSessionForTest(
+        user: _testUser,
+        activeConversationId: 'stream1',
+        messages: [
+          ...longMsgs,
+          const ChatMessage(
+            id: 'stream1_live',
+            conversationId: 'stream1',
+            userId: 'u1',
+            role: 'assistant',
+            content: 'Streaming start...',
+            isStreaming: true,
+            createdAt: 1700000050000,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          scrollBehavior: const EnsembleScrollBehavior(),
+          home: WorkspaceScreen(controller: ctrl),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final listFinder = find.byKey(const ValueKey('chat_message_list'));
+      final listCenter = tester.getCenter(listFinder);
+      final scrollState = tester.state<ScrollableState>(
+        find.descendant(of: listFinder, matching: find.byType(Scrollable)),
+      );
+      expect(scrollState.position.pixels, closeTo(0.0, 0.5));
+
+      // Small mouse-wheel UP tick (-45 px): well below the 80 px button threshold,
+      // yet auto-scroll must yield immediately when streaming deltas arrive.
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: listCenter,
+          kind: PointerDeviceKind.mouse,
+          scrollDelta: const Offset(0, -45),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+
+      ctrl.handleWsMessageForTest({
+        'type': 'turn_delta',
+        'conversationId': 'stream1',
+        'messageId': 'stream1_live',
+        'deltaType': 'text',
+        'delta': '\nMore streamed lines arriving mid-wheel!',
+      });
+      await tester.pumpAndSettle();
+
+      expect(scrollState.position.pixels, closeTo(45.0, 3.0));
     });
   });
 }
