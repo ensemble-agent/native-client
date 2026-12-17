@@ -3,6 +3,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class ModelPickerTrigger extends StatelessWidget {
@@ -49,7 +50,7 @@ class ModelPickerTrigger extends StatelessWidget {
   }
 
   void _openPicker(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
+    final width = MediaQuery.sizeOf(context).width;
     if (width < 640) {
       showModalBottomSheet<void>(
         context: context,
@@ -72,30 +73,39 @@ class ModelPickerTrigger extends StatelessWidget {
     final origin = box?.localToGlobal(Offset.zero) ?? const Offset(16, 56);
     final triggerHeight = box?.size.height ?? 38;
 
-    showDialog<void>(
+    showGeneralDialog<void>(
       context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Model picker',
       barrierColor: Colors.black26,
-      builder: (ctx) {
+      transitionDuration: const Duration(milliseconds: 210),
+      transitionBuilder: ensembleDialogTransitionBuilder(
+        alignment: Alignment.topLeft,
+        initialScale: 0.96,
+        offsetY: -6.0,
+      ),
+      pageBuilder: (ctx, _, _) {
         return Stack(
           children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () => Navigator.of(ctx).pop(),
+              ),
+            ),
             Positioned(
               left: origin.dx.clamp(12.0, width - 520.0).toDouble(),
               top: origin.dy + triggerHeight + 6,
               child: Material(
                 color: Colors.transparent,
-                child: SpringEntrance(
-                  offsetY: -6,
-                  initialScale: 0.97,
-                  duration: const Duration(milliseconds: 220),
-                  child: _DesktopModelPickerPopover(
-                    models: models,
-                    selectedModelId: selectedModelId,
-                    thinkingLevel: thinkingLevel,
-                    splitByProvider: splitByProvider,
-                    onSelectModel: onSelectModel,
-                    onSelectThinkingLevel: onSelectThinkingLevel,
-                    onManageVisibility: onManageVisibility,
-                  ),
+                child: _DesktopModelPickerPopover(
+                  models: models,
+                  selectedModelId: selectedModelId,
+                  thinkingLevel: thinkingLevel,
+                  splitByProvider: splitByProvider,
+                  onSelectModel: onSelectModel,
+                  onSelectThinkingLevel: onSelectThinkingLevel,
+                  onManageVisibility: onManageVisibility,
                 ),
               ),
             ),
@@ -121,8 +131,8 @@ class ModelPickerTrigger extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 220),
-          switchInCurve: EnsembleSprings.springCurve,
+          duration: const Duration(milliseconds: 200),
+          switchInCurve: EnsembleSprings.appleEase,
           switchOutCurve: EnsembleSprings.appleEase,
           child: Row(
             key: ValueKey(selected?.id ?? 'none'),
@@ -210,8 +220,8 @@ class _DesktopModelPickerPopover extends StatelessWidget {
     return Container(
       width: width,
       constraints: BoxConstraints(
-        maxWidth: MediaQuery.of(context).size.width - 24,
-        maxHeight: MediaQuery.of(context).size.height * 0.72,
+        maxWidth: MediaQuery.sizeOf(context).width - 24,
+        maxHeight: MediaQuery.sizeOf(context).height * 0.72,
       ),
       decoration: BoxDecoration(
         color: t.popover,
@@ -443,13 +453,24 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
           ),
         Flexible(
           child: AnimatedSize(
-            duration: const Duration(milliseconds: 260),
-            curve: EnsembleSprings.springCurve,
+            duration: const Duration(milliseconds: 220),
+            curve: EnsembleSprings.appleEase,
             alignment: Alignment.topCenter,
             child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 200),
+              duration: const Duration(milliseconds: 180),
               switchInCurve: EnsembleSprings.appleEase,
-              switchOutCurve: EnsembleSprings.appleEase,
+              switchOutCurve: Curves.easeOut,
+              layoutBuilder: (currentChild, previousChildren) {
+                return Stack(
+                  alignment: Alignment.topCenter,
+                  clipBehavior: Clip.hardEdge,
+                  children: [
+                    for (final prev in previousChildren)
+                      Positioned(left: 0, right: 0, top: 0, child: prev),
+                    ?currentChild,
+                  ],
+                );
+              },
               child: widget.models.isEmpty
                   ? Padding(
                       key: const ValueKey('empty'),
@@ -460,47 +481,53 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                       ),
                     )
                   : q.isNotEmpty
-                      ? ListView(
+                      ? SmoothScrollBuilder(
                           key: ValueKey('search_${filtered.length}'),
-                          shrinkWrap: true,
-                          padding: const EdgeInsets.all(6),
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              child: Text(
-                                'Matching models (${filtered.length})',
-                                style: TextStyle(fontSize: 11, color: t.textMuted),
-                              ),
-                            ),
-                            if (filtered.isEmpty)
+                          builder: (_, scrollCtrl) => ListView(
+                            controller: scrollCtrl,
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.all(6),
+                            children: [
                               Padding(
-                                padding: const EdgeInsets.all(20),
-                                child: Center(
-                                  child: Text(
-                                    'No models match "${_searchCtrl.text.trim()}".',
-                                    style: TextStyle(fontSize: 12, color: t.textMuted),
-                                  ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
                                 ),
-                              )
-                            else
-                              for (final m in filtered) _buildModelRow(m),
-                          ],
+                                child: Text(
+                                  'Matching models (${filtered.length})',
+                                  style: TextStyle(fontSize: 11, color: t.textMuted),
+                                ),
+                              ),
+                              if (filtered.isEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.all(20),
+                                  child: Center(
+                                    child: Text(
+                                      'No models match "${_searchCtrl.text.trim()}".',
+                                      style: TextStyle(fontSize: 12, color: t.textMuted),
+                                    ),
+                                  ),
+                                )
+                              else
+                                for (final m in filtered) _buildModelRow(m),
+                            ],
+                          ),
                         )
                       : isSplit && activeGroup != null
                           ? KeyedSubtree(
                               key: const ValueKey('split'),
                               child: _buildSplitLayout(context, groups, activeGroup),
                             )
-                          : ListView(
+                          : SmoothScrollBuilder(
                               key: const ValueKey('flat'),
-                              shrinkWrap: true,
-                              padding: const EdgeInsets.all(6),
-                              children: [
-                                for (final m in widget.models) _buildModelRow(m),
-                              ],
+                              builder: (_, scrollCtrl) => ListView(
+                                controller: scrollCtrl,
+                                shrinkWrap: true,
+                                padding: const EdgeInsets.all(6),
+                                children: [
+                                  for (final m in widget.models) _buildModelRow(m),
+                                ],
+                              ),
                             ),
             ),
           ),
@@ -553,20 +580,21 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
     final activeKey = ValueKey(activeGroup.key);
 
     final listPane = AnimatedSize(
-      duration: const Duration(milliseconds: 260),
-      curve: EnsembleSprings.springCurve,
+      duration: const Duration(milliseconds: 220),
+      curve: EnsembleSprings.appleEase,
       alignment: Alignment.topCenter,
       child: ClipRect(
         child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 240),
+          duration: const Duration(milliseconds: 200),
           switchInCurve: EnsembleSprings.appleEase,
-          switchOutCurve: const Interval(0.45, 1.0, curve: Curves.easeOut),
+          switchOutCurve: Curves.easeOut,
           layoutBuilder: (currentChild, previousChildren) {
             return Stack(
               alignment: Alignment.topCenter,
               clipBehavior: Clip.hardEdge,
               children: [
-                ...previousChildren,
+                for (final prev in previousChildren)
+                  Positioned(left: 0, right: 0, top: 0, child: prev),
                 if (currentChild != null) currentChild,
               ],
             );
@@ -591,39 +619,42 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
               ),
             );
           },
-          child: ListView(
+          child: SmoothScrollBuilder(
             key: activeKey,
-            shrinkWrap: true,
-            padding: const EdgeInsets.all(6),
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        ModelIcon(iconKey: activeGroup.iconKey, size: 14),
-                        const SizedBox(width: 6),
-                        Text(
-                          activeGroup.label,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                            color: t.textMuted,
+            builder: (_, scrollCtrl) => ListView(
+              controller: scrollCtrl,
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(6),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          ModelIcon(iconKey: activeGroup.iconKey, size: 14),
+                          const SizedBox(width: 6),
+                          Text(
+                            activeGroup.label,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: t.textMuted,
+                            ),
                           ),
-                        ),
-                      ],
-                    ),
-                    Text(
-                      '${activeGroup.models.length} ${activeGroup.models.length == 1 ? 'model' : 'models'}',
-                      style: TextStyle(fontSize: 11, color: t.textMuted),
-                    ),
-                  ],
+                        ],
+                      ),
+                      Text(
+                        '${activeGroup.models.length} ${activeGroup.models.length == 1 ? 'model' : 'models'}',
+                        style: TextStyle(fontSize: 11, color: t.textMuted),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              for (final m in activeGroup.models) _buildModelRow(m),
-            ],
+                for (final m in activeGroup.models) _buildModelRow(m),
+              ],
+            ),
           ),
         ),
       ),
@@ -639,56 +670,63 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
               color: t.bg.withValues(alpha: 0.3),
               border: Border(bottom: BorderSide(color: t.border)),
             ),
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
+            child: EnsembleHorizontalScroll(
+              allowMouseDrag: true,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              itemCount: groups.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 6),
-              itemBuilder: (ctx, i) {
-                final g = groups[i];
-                final active = g.key == activeGroup.key;
-                return SpringTapScale(
-                  onTap: () => selectGroup(g),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 240),
-                    curve: EnsembleSprings.springCurve,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: active ? t.text : t.bg.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(999),
-                      border: active ? null : Border.all(color: t.border),
-                    ),
-                    child: Row(
-                      children: [
-                        ModelIcon(
-                          iconKey: g.iconKey,
-                          size: 14,
-                          colorOverride: active ? t.bg : null,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          g.label,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: active ? t.bg : t.textSecondary,
+              child: Row(
+                children: [
+                  for (var i = 0; i < groups.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    Builder(
+                      builder: (ctx) {
+                        final g = groups[i];
+                        final active = g.key == activeGroup.key;
+                        return SpringTapScale(
+                          onTap: () => selectGroup(g),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            curve: EnsembleSprings.appleEase,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            decoration: BoxDecoration(
+                              color: active ? t.text : t.bg.withValues(alpha: 0.6),
+                              borderRadius: BorderRadius.circular(999),
+                              border: active ? null : Border.all(color: t.border),
+                            ),
+                            child: Row(
+                              children: [
+                                ModelIcon(
+                                  iconKey: g.iconKey,
+                                  size: 14,
+                                  colorOverride: active ? t.bg : null,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  g.label,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: active ? t.bg : t.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '${g.models.length}',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: active
+                                        ? t.bg.withValues(alpha: 0.75)
+                                        : t.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '${g.models.length}',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: active
-                                ? t.bg.withValues(alpha: 0.75)
-                                : t.textMuted,
-                          ),
-                        ),
-                      ],
+                        );
+                      },
                     ),
-                  ),
-                );
-              },
+                  ],
+                ],
+              ),
             ),
           ),
           Flexible(child: listPane),
@@ -705,10 +743,12 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
             color: t.bg.withValues(alpha: 0.3),
             border: Border(right: BorderSide(color: t.border)),
           ),
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.all(6),
-            children: [
+          child: SmoothScrollBuilder(
+            builder: (_, scrollCtrl) => ListView(
+              controller: scrollCtrl,
+              shrinkWrap: true,
+              padding: const EdgeInsets.all(6),
+              children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 child: Text(
@@ -720,8 +760,8 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                   ),
                 ),
               ),
-              for (final g in groups)
-                Padding(
+                for (final g in groups)
+                  Padding(
                   padding: const EdgeInsets.only(bottom: 2),
                   child: InkWell(
                     mouseCursor: SystemMouseCursors.click,
@@ -776,7 +816,8 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                     ),
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
         ),
         Expanded(child: listPane),
@@ -790,8 +831,8 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
     final levels = model.thinkingLevels ?? const <ThinkingLevel>[];
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 220),
-      curve: EnsembleSprings.springCurve,
+      duration: const Duration(milliseconds: 180),
+      curve: EnsembleSprings.appleEase,
       margin: const EdgeInsets.only(bottom: 2),
       decoration: BoxDecoration(
         color: active ? t.surfaceHover.withValues(alpha: 0.8) : Colors.transparent,
@@ -924,13 +965,9 @@ class _SlidingThinkingPillRow extends StatelessWidget {
             height: 28,
             child: Stack(
               children: [
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 280),
-                  curve: EnsembleSprings.springCurve,
-                  left: slotWidth * idx,
-                  top: 0,
-                  bottom: 0,
-                  width: slotWidth,
+                SpringSegmentedIndicator(
+                  activeIndex: idx,
+                  slotWidth: slotWidth,
                   child: Container(
                     decoration: BoxDecoration(
                       color: t.text,

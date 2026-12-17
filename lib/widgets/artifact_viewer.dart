@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'markdown_renderer.dart';
+import 'smooth_scroll.dart';
 
 class ArtifactViewerPanel extends StatefulWidget {
   const ArtifactViewerPanel({
@@ -187,19 +188,22 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
           Expanded(
             child: _previewMode && _canPreview
                 ? _buildNativePreview(context, art)
-                : SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: HighlightView(
-                      art.content,
-                      language: art.language ?? art.type,
-                      theme: const {
-                        'root': TextStyle(backgroundColor: Colors.transparent),
-                      },
-                      textStyle: TextStyle(
-                        fontFamily: 'JetBrainsMono',
-                        fontSize: 13,
-                        height: 1.55,
-                        color: t.text,
+                : SmoothScrollBuilder(
+                    builder: (_, scrollCtrl) => SingleChildScrollView(
+                      controller: scrollCtrl,
+                      padding: const EdgeInsets.all(16),
+                      child: HighlightView(
+                        art.content,
+                        language: art.language ?? art.type,
+                        theme: const {
+                          'root': TextStyle(backgroundColor: Colors.transparent),
+                        },
+                        textStyle: TextStyle(
+                          fontFamily: 'JetBrainsMono',
+                          fontSize: 13,
+                          height: 1.55,
+                          color: t.text,
+                        ),
                       ),
                     ),
                   ),
@@ -212,9 +216,15 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
   Widget _buildNativePreview(BuildContext context, ArtifactItem art) {
     final t = context.tokens;
     if (art.type == 'markdown') {
-      return SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: MarkdownRenderer(content: art.content),
+      return SmoothScrollBuilder(
+        builder: (_, scrollCtrl) => SingleChildScrollView(
+          controller: scrollCtrl,
+          padding: const EdgeInsets.all(20),
+          child: MarkdownRenderer(
+            content: art.content,
+            enableSelectionArea: true,
+          ),
+        ),
       );
     }
     if (art.type == 'svg') {
@@ -233,38 +243,40 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
           .map((l) => l.split(','))
           .toList();
       if (rows.isEmpty) return const SizedBox.shrink();
-      return SingleChildScrollView(
+      return EnsembleHorizontalScroll(
         padding: const EdgeInsets.all(16),
-        scrollDirection: Axis.horizontal,
-        child: SingleChildScrollView(
-          child: DataTable(
-            headingRowColor: WidgetStateProperty.all(t.surface),
-            columns: [
-              for (final h in rows.first)
-                DataColumn(
-                  label: Text(
-                    h,
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      color: t.text,
+        child: SmoothScrollBuilder(
+          builder: (_, scrollCtrl) => SingleChildScrollView(
+            controller: scrollCtrl,
+            child: DataTable(
+              headingRowColor: WidgetStateProperty.all(t.surface),
+              columns: [
+                for (final h in rows.first)
+                  DataColumn(
+                    label: Text(
+                      h,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: t.text,
+                      ),
                     ),
                   ),
-                ),
-            ],
-            rows: [
-              for (final r in rows.skip(1))
-                DataRow(
-                  cells: [
-                    for (var i = 0; i < rows.first.length; i++)
-                      DataCell(
-                        Text(
-                          i < r.length ? r[i] : '',
-                          style: TextStyle(color: t.textSecondary),
+              ],
+              rows: [
+                for (final r in rows.skip(1))
+                  DataRow(
+                    cells: [
+                      for (var i = 0; i < rows.first.length; i++)
+                        DataCell(
+                          Text(
+                            i < r.length ? r[i] : '',
+                            style: TextStyle(color: t.textSecondary),
+                          ),
                         ),
-                      ),
-                  ],
-                ),
-            ],
+                    ],
+                  ),
+              ],
+            ),
           ),
         ),
       );

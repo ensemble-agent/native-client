@@ -1,6 +1,7 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <mmsystem.h>
 
 #include "flutter_window.h"
 #include "utils.h"
@@ -12,6 +13,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
   }
+
+  // Request 1 ms system timer resolution so Flutter's engine vsync wait
+  // timers do not quantize to Windows' default 15.6 ms tick on 120-165+ Hz
+  // displays.
+  const bool timer_period_set = (::timeBeginPeriod(1) == TIMERR_NOERROR);
 
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
@@ -39,5 +45,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   ::CoUninitialize();
+  if (timer_period_set) {
+    ::timeEndPeriod(1);
+  }
   return EXIT_SUCCESS;
 }

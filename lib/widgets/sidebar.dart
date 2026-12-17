@@ -3,6 +3,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class EnsembleSidebar extends StatefulWidget {
@@ -19,6 +20,7 @@ class EnsembleSidebar extends StatefulWidget {
     required this.sidebarWidth,
     required this.isMobileDrawer,
     required this.onResizeWidth,
+    this.onResizeEnd,
     required this.onSelectConversation,
     required this.onNewChat,
     required this.onOpenWorkspace,
@@ -43,6 +45,7 @@ class EnsembleSidebar extends StatefulWidget {
   final double sidebarWidth;
   final bool isMobileDrawer;
   final ValueChanged<double> onResizeWidth;
+  final VoidCallback? onResizeEnd;
   final ValueChanged<String> onSelectConversation;
   final VoidCallback onNewChat;
   final VoidCallback onOpenWorkspace;
@@ -62,12 +65,14 @@ class EnsembleSidebar extends StatefulWidget {
 class _EnsembleSidebarState extends State<EnsembleSidebar> {
   bool _searchOpen = false;
   final _searchCtrl = TextEditingController();
+  final _listScrollCtrl = SmoothScrollController();
   bool _accountMenuOpen = false;
   bool _draggingWidth = false;
 
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _listScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -122,6 +127,26 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
     final modelIcons = {
       for (final m in widget.models) m.id: m.iconKey,
     };
+
+    final listItems = <_SidebarListItem>[];
+    if (widget.newChatDraft.trim().isNotEmpty &&
+        (q.isEmpty || widget.newChatDraft.toLowerCase().contains(q))) {
+      listItems.add(
+        _SidebarDraftItem(
+          widget.newChatDraft.trim().replaceAll(RegExp(r'\s+'), ' '),
+        ),
+      );
+    }
+    if (groups.isEmpty) {
+      listItems.add(const _SidebarEmptyItem());
+    } else {
+      for (final g in groups) {
+        listItems.add(_SidebarGroupHeaderItem(g.label));
+        for (final conv in g.items) {
+          listItems.add(_SidebarConversationItem(conv));
+        }
+      }
+    }
 
     final content = SizedBox(
       width: widget.isMobileDrawer ? 280 : widget.sidebarWidth,
@@ -263,9 +288,12 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                                 color: t.textSecondary,
                               ),
                               const SizedBox(width: 10),
-                              Text(
-                                'New chat',
-                                style: TextStyle(fontSize: 14, color: t.text),
+                              Flexible(
+                                child: Text(
+                                  'New chat',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 14, color: t.text),
+                                ),
                               ),
                             ],
                           ),
@@ -294,9 +322,12 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                                   color: t.textSecondary,
                                 ),
                                 const SizedBox(width: 10),
-                                Text(
-                                  'Files & Terminal',
-                                  style: TextStyle(fontSize: 14, color: t.text),
+                                Flexible(
+                                  child: Text(
+                                    'Files & Terminal',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 14, color: t.text),
+                                  ),
                                 ),
                               ],
                             ),
@@ -348,56 +379,57 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                   ),
                 ),
 
-                // Conversations list
+                // Conversations list (lazily built)
                 Expanded(
-                  child: ListView(
+                  child: ListView.builder(
+                    controller: _listScrollCtrl,
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    children: [
-                      if (widget.newChatDraft.trim().isNotEmpty &&
-                          (q.isEmpty ||
-                              widget.newChatDraft.toLowerCase().contains(q)))
-                        _NewChatDraftRow(
-                          snippet: widget.newChatDraft.trim().replaceAll(
-                            RegExp(r'\s+'),
-                            ' ',
-                          ),
-                          isActive: widget.activeConversationId.isEmpty,
-                          onTap: () {
-                            widget.onNewChat();
-                            if (widget.isMobileDrawer) widget.onClose();
-                          },
-                        ),
-                      if (groups.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 32),
-                          child: Center(
-                            child: Text(
-                              'No chats yet',
-                              style: TextStyle(fontSize: 12, color: t.textMuted),
+                    itemCount: listItems.length,
+                    itemBuilder: (_, idx) {
+                      final item = listItems[idx];
+                      switch (item) {
+                        case _SidebarDraftItem(:final snippet):
+                          return _NewChatDraftRow(
+                            snippet: snippet,
+                            isActive: widget.activeConversationId.isEmpty,
+                            onTap: () {
+                              widget.onNewChat();
+                              if (widget.isMobileDrawer) widget.onClose();
+                            },
+                          );
+                        case _SidebarEmptyItem():
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 32),
+                            child: Center(
+                              child: Text(
+                                'No chats yet',
+                                style: TextStyle(fontSize: 12, color: t.textMuted),
+                              ),
                             ),
-                          ),
-                        )
-                      else
-                        for (final g in groups) ...[
-                          Padding(
+                          );
+                        case _SidebarGroupHeaderItem(:final label):
+                          return Padding(
                             padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
                             child: Text(
-                              g.label,
+                              label,
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
                                 color: t.textMuted,
                               ),
                             ),
-                          ),
-                          for (final conv in g.items)
-                            _ConversationRow(
+                          );
+                        case _SidebarConversationItem(:final conv):
+                          return RepaintBoundary(
+                            child: _ConversationRow(
+                              key: ValueKey(conv.id),
                               conv: conv,
-                              iconKey:
-                                  modelIcons[conv.modelEntryId] ?? ModelIconKey.ensemble,
+                              iconKey: modelIcons[conv.modelEntryId] ??
+                                  ModelIconKey.ensemble,
                               isActive: conv.id == widget.activeConversationId,
                               isMobile: widget.isMobileDrawer,
-                              draftText: widget.draftsByConversation[conv.id] ?? '',
+                              draftText:
+                                  widget.draftsByConversation[conv.id] ?? '',
                               onSelect: () {
                                 widget.onSelectConversation(conv.id);
                                 if (widget.isMobileDrawer) widget.onClose();
@@ -409,8 +441,9 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                                   : null,
                               onDelete: () => widget.onDeleteConversation(conv),
                             ),
-                        ],
-                    ],
+                          );
+                      }
+                    },
                   ),
                 ),
 
@@ -604,9 +637,14 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                         setState(() => _draggingWidth = true),
                     onHorizontalDragUpdate: (d) =>
                         widget.onResizeWidth(widget.sidebarWidth + d.delta.dx),
-                    onHorizontalDragEnd: (_) =>
-                        setState(() => _draggingWidth = false),
-                    onDoubleTap: () => widget.onResizeWidth(260.0),
+                    onHorizontalDragEnd: (_) {
+                      setState(() => _draggingWidth = false);
+                      widget.onResizeEnd?.call();
+                    },
+                    onDoubleTap: () {
+                      widget.onResizeWidth(260.0);
+                      widget.onResizeEnd?.call();
+                    },
                     child: Center(
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 140),
@@ -711,6 +749,7 @@ class _NewChatDraftRow extends StatelessWidget {
 
 class _ConversationRow extends StatefulWidget {
   const _ConversationRow({
+    super.key,
     required this.conv,
     required this.iconKey,
     required this.isActive,
@@ -953,4 +992,27 @@ class _AccountMenuItem extends StatelessWidget {
       ),
     );
   }
+}
+
+sealed class _SidebarListItem {
+  const _SidebarListItem();
+}
+
+class _SidebarDraftItem extends _SidebarListItem {
+  const _SidebarDraftItem(this.snippet);
+  final String snippet;
+}
+
+class _SidebarEmptyItem extends _SidebarListItem {
+  const _SidebarEmptyItem();
+}
+
+class _SidebarGroupHeaderItem extends _SidebarListItem {
+  const _SidebarGroupHeaderItem(this.label);
+  final String label;
+}
+
+class _SidebarConversationItem extends _SidebarListItem {
+  const _SidebarConversationItem(this.conv);
+  final Conversation conv;
 }

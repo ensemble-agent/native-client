@@ -9,6 +9,7 @@ import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
 import 'share_dialog.dart';
 import 'shared_chat_view.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 import 'themed_select.dart';
 
@@ -32,6 +33,19 @@ class _SettingsModalState extends State<SettingsModal> {
   bool _loadingShares = false;
   String? _copiedShareId;
   bool _isDefaultAssistant = false;
+  final SmoothScrollController _generalScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _modelsScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _sharesScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _assistantScrollCtrl = SmoothScrollController();
+
+  @override
+  void dispose() {
+    _generalScrollCtrl.dispose();
+    _modelsScrollCtrl.dispose();
+    _sharesScrollCtrl.dispose();
+    _assistantScrollCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -166,13 +180,9 @@ class _SettingsModalState extends State<SettingsModal> {
                   final slotW = constraints.maxWidth / tabs.length;
                   return Stack(
                     children: [
-                      AnimatedPositioned(
-                        duration: const Duration(milliseconds: 280),
-                        curve: EnsembleSprings.springCurve,
-                        left: slotW * clampedTab,
-                        top: 0,
-                        bottom: 0,
-                        width: slotW,
+                      SpringSegmentedIndicator(
+                        activeIndex: clampedTab,
+                        slotWidth: slotW,
                         child: Container(
                           decoration: BoxDecoration(
                             color: t.popover,
@@ -310,12 +320,7 @@ class _SettingsModalState extends State<SettingsModal> {
         backgroundColor: Colors.transparent,
         body: Align(
           alignment: Alignment.bottomCenter,
-          child: SpringEntrance(
-            offsetY: 28,
-            initialScale: 0.98,
-            duration: const Duration(milliseconds: 240),
-            child: sheet,
-          ),
+          child: sheet,
         ),
       );
     }
@@ -323,12 +328,7 @@ class _SettingsModalState extends State<SettingsModal> {
     return Center(
       child: Material(
         color: Colors.transparent,
-        child: SpringEntrance(
-          offsetY: 12,
-          initialScale: 0.97,
-          duration: const Duration(milliseconds: 220),
-          child: sheet,
-        ),
+        child: sheet,
       ),
     );
   }
@@ -407,6 +407,7 @@ class _SettingsModalState extends State<SettingsModal> {
     }
     return ListView(
       key: const ValueKey('settings-shares'),
+      controller: _sharesScrollCtrl,
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsCard(
@@ -599,8 +600,7 @@ class _SettingsModalState extends State<SettingsModal> {
                                   borderRadius: BorderRadius.circular(9),
                                   border: Border.all(color: t.border),
                                 ),
-                                child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
+                                child: EnsembleHorizontalScroll(
                                   child: Text(
                                     url,
                                     style: TextStyle(
@@ -733,6 +733,7 @@ class _SettingsModalState extends State<SettingsModal> {
     final ctrl = widget.controller;
     return ListView(
       key: const ValueKey('settings-general'),
+      controller: _generalScrollCtrl,
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsSectionLabel(label: 'APPEARANCE & DEFAULTS'),
@@ -858,6 +859,7 @@ class _SettingsModalState extends State<SettingsModal> {
     final list = _allModels ?? const <UserModelOption>[];
     return ListView(
       key: const ValueKey('settings-models'),
+      controller: _modelsScrollCtrl,
       padding: const EdgeInsets.all(20),
       children: [
         Text(
@@ -915,6 +917,7 @@ class _SettingsModalState extends State<SettingsModal> {
   Widget _buildAssistantTab(EnsembleTokens t) {
     return ListView(
       key: const ValueKey('settings-assistant'),
+      controller: _assistantScrollCtrl,
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsSectionLabel(label: 'ANDROID DIGITAL ASSISTANT'),
@@ -1154,46 +1157,8 @@ class _EnsembleSwitch extends StatelessWidget {
   final ValueChanged<bool> onChanged;
 
   @override
-  Widget build(BuildContext context) {
-    final t = context.tokens;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: () => onChanged(!value),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: EnsembleSprings.appleEase,
-          width: 42,
-          height: 24,
-          padding: const EdgeInsets.all(2.5),
-          decoration: BoxDecoration(
-            color: value ? t.text : t.border,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: AnimatedAlign(
-            duration: const Duration(milliseconds: 180),
-            curve: EnsembleSprings.appleEase,
-            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
-              width: 19,
-              height: 19,
-              decoration: BoxDecoration(
-                color: value ? t.bg : t.popover,
-                shape: BoxShape.circle,
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x26000000),
-                    blurRadius: 3,
-                    offset: Offset(0, 1),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) =>
+      SpringSwitch(value: value, onChanged: onChanged);
 }
 
 class _SettingsShareBadge extends StatelessWidget {

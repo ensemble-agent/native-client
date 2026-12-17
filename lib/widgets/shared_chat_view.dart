@@ -7,6 +7,7 @@ import '../state/app_controller.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
 import 'message_item.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 Future<void> openSharedChatPreview(
@@ -40,6 +41,13 @@ class _SharedChatViewState extends State<SharedChatView> {
   String? _error;
   bool _requiresAuth = false;
   bool _loading = true;
+  final SmoothScrollController _scrollCtrl = SmoothScrollController();
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -242,6 +250,7 @@ class _SharedChatViewState extends State<SharedChatView> {
               : payload == null
                   ? const SizedBox.shrink()
                   : ListView(
+                      controller: _scrollCtrl,
                       padding: const EdgeInsets.fromLTRB(16, 20, 16, 36),
                       children: [
                         Center(

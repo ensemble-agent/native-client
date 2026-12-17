@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,9 +9,209 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
+import 'smooth_scroll.dart';
 
-class MarkdownRenderer extends StatefulWidget {
+/// Bounded LRU cache for parsed Markdown ASTs so repeated builds and chat
+/// switches skip `normalizeLatexDelimiters` + `md.Document.parse`.
+class MarkdownParseCache {
+  MarkdownParseCache({this.maxEntries = 160});
+
+  final int maxEntries;
+  final LinkedHashMap<String, List<md.Node>> _entries =
+      LinkedHashMap<String, List<md.Node>>();
+
+  int parseCount = 0;
+
+  static final MarkdownParseCache shared = MarkdownParseCache();
+
+  List<md.Node> parse(String content) {
+    final hit = _entries.remove(content);
+    if (hit != null) {
+      _entries[content] = hit;
+      return hit;
+    }
+    parseCount++;
+    final normalized = normalizeLatexDelimiters(content);
+    final doc = md.Document(
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+      encodeHtml: false,
+    );
+    final nodes = doc.parse(normalized);
+    if (_entries.length >= maxEntries) {
+      _entries.remove(_entries.keys.first);
+    }
+    _entries[content] = nodes;
+    return nodes;
+  }
+
+  void clear() {
+    _entries.clear();
+    parseCount = 0;
+  }
+}
+
+final RegExp _refLinkDefRe = RegExp(r'^ {0,3}\[[^\]]+\]:\s', multiLine: true);
+final RegExp _fenceLineRe = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+final RegExp _listOrBlockPrefixRe =
+    RegExp(r'^(?: {0,3}(?:[-*+]|\d+[.)])\s| {0,3}>|\|| {4}|\t)');
+
+/// Splits a streaming markdown buffer into a completed `stablePrefix` and an
+/// active `tail` at a safe top-level block boundary outside code fences, lists,
+/// blockquotes, tables, and reference-link documents.
+({String stablePrefix, String tail}) splitStableMarkdownPrefix(String content) {
+  if (content.length < 256 ||
+      !content.contains('\n\n') ||
+      _refLinkDefRe.hasMatch(content)) {
+    return (stablePrefix: '', tail: content);
+  }
+
+  var inFence = false;
+  var fenceChar = '';
+  var fenceLen = 0;
+  var offset = 0;
+  var lastSafeSplit = -1;
+  var prevLineWasSafeBlockEnd = false;
+  var prevLineBlank = false;
+
+  final lines = content.split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final nextOffset = offset + line.length + (i < lines.length - 1 ? 1 : 0);
+
+    if (!inFence) {
+      final fm = _fenceLineRe.firstMatch(line);
+      if (fm != null) {
+        inFence = true;
+        fenceChar = fm.group(1)![0];
+        fenceLen = fm.group(1)!.length;
+        prevLineWasSafeBlockEnd = false;
+        prevLineBlank = false;
+        offset = nextOffset;
+        continue;
+      }
+    } else {
+      final closeRe = RegExp('^ {0,3}${RegExp.escape(fenceChar)}{$fenceLen,}\\s*\$');
+      if (closeRe.hasMatch(line)) {
+        inFence = false;
+        fenceChar = '';
+        fenceLen = 0;
+        prevLineWasSafeBlockEnd = true;
+        prevLineBlank = false;
+        offset = nextOffset;
+        continue;
+      }
+      offset = nextOffset;
+      continue;
+    }
+
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) {
+      if (!prevLineBlank &&
+          prevLineWasSafeBlockEnd &&
+          offset >= 150 &&
+          i + 1 < lines.length) {
+        final nextLine = lines[i + 1];
+        if (nextLine.trim().isNotEmpty &&
+            !_listOrBlockPrefixRe.hasMatch(nextLine)) {
+          lastSafeSplit = nextOffset;
+        }
+      }
+      prevLineBlank = true;
+    } else {
+      prevLineBlank = false;
+      prevLineWasSafeBlockEnd = !_listOrBlockPrefixRe.hasMatch(line);
+    }
+
+    offset = nextOffset;
+  }
+
+  if (lastSafeSplit <= 0 || lastSafeSplit >= content.length - 1) {
+    return (stablePrefix: '', tail: content);
+  }
+  return (
+    stablePrefix: content.substring(0, lastSafeSplit),
+    tail: content.substring(lastSafeSplit),
+  );
+}
+
+class MarkdownRenderer extends StatelessWidget {
   const MarkdownRenderer({
+    super.key,
+    required this.content,
+    this.isStreaming = false,
+    this.enableSelectionArea = false,
+    this.conversationId,
+    this.resolveDownloadUrl,
+    this.fetchBytes,
+    this.onOpenWorkspaceFile,
+  });
+
+  final String content;
+  final bool isStreaming;
+  final bool enableSelectionArea;
+  final String? conversationId;
+  final String Function(String convId, String path)? resolveDownloadUrl;
+  final Future<Uint8List> Function(String url)? fetchBytes;
+  final void Function(String path, {int? line})? onOpenWorkspaceFile;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget child;
+    if (isStreaming) {
+      final split = splitStableMarkdownPrefix(content);
+      if (split.stablePrefix.isNotEmpty) {
+        child = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            RepaintBoundary(
+              child: _MarkdownAstView(
+                key: ValueKey('md_prefix_${split.stablePrefix.length}'),
+                content: split.stablePrefix,
+                conversationId: conversationId,
+                resolveDownloadUrl: resolveDownloadUrl,
+                fetchBytes: fetchBytes,
+                onOpenWorkspaceFile: onOpenWorkspaceFile,
+              ),
+            ),
+            const SizedBox(height: 12),
+            _MarkdownAstView(
+              key: const ValueKey('md_tail'),
+              content: split.tail,
+              conversationId: conversationId,
+              resolveDownloadUrl: resolveDownloadUrl,
+              fetchBytes: fetchBytes,
+              onOpenWorkspaceFile: onOpenWorkspaceFile,
+            ),
+          ],
+        );
+      } else {
+        child = _MarkdownAstView(
+          content: content,
+          conversationId: conversationId,
+          resolveDownloadUrl: resolveDownloadUrl,
+          fetchBytes: fetchBytes,
+          onOpenWorkspaceFile: onOpenWorkspaceFile,
+        );
+      }
+    } else {
+      child = _MarkdownAstView(
+        content: content,
+        conversationId: conversationId,
+        resolveDownloadUrl: resolveDownloadUrl,
+        fetchBytes: fetchBytes,
+        onOpenWorkspaceFile: onOpenWorkspaceFile,
+      );
+    }
+
+    if (enableSelectionArea) {
+      return SelectionArea(child: child);
+    }
+    return child;
+  }
+}
+
+class _MarkdownAstView extends StatefulWidget {
+  const _MarkdownAstView({
     super.key,
     required this.content,
     this.conversationId,
@@ -26,17 +227,40 @@ class MarkdownRenderer extends StatefulWidget {
   final void Function(String path, {int? line})? onOpenWorkspaceFile;
 
   @override
-  State<MarkdownRenderer> createState() => _MarkdownRendererState();
+  State<_MarkdownAstView> createState() => _MarkdownAstViewState();
 }
 
-class _MarkdownRendererState extends State<MarkdownRenderer> {
+class _MarkdownAstViewState extends State<_MarkdownAstView> {
   final List<TapGestureRecognizer> _recognizers = [];
+  final Map<String, Future<Uint8List>> _imageFutures = {};
+  Widget? _cachedColumn;
+  EnsembleTokens? _builtTokens;
+
+  @override
+  void didUpdateWidget(covariant _MarkdownAstView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.content != widget.content ||
+        oldWidget.conversationId != widget.conversationId) {
+      _cachedColumn = null;
+      if (oldWidget.conversationId != widget.conversationId) {
+        _imageFutures.clear();
+      }
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final t = context.tokens;
+    if (_builtTokens != t) {
+      _builtTokens = t;
+      _cachedColumn = null;
+    }
+  }
 
   @override
   void dispose() {
-    for (final r in _recognizers) {
-      r.dispose();
-    }
+    _clearRecognizers();
     super.dispose();
   }
 
@@ -69,20 +293,17 @@ class _MarkdownRendererState extends State<MarkdownRenderer> {
 
   @override
   Widget build(BuildContext context) {
+    if (_cachedColumn != null) {
+      return _cachedColumn!;
+    }
     _clearRecognizers();
-    final normalized = normalizeLatexDelimiters(widget.content);
-    final doc = md.Document(
-      extensionSet: md.ExtensionSet.gitHubFlavored,
-      encodeHtml: false,
+    final nodes = MarkdownParseCache.shared.parse(widget.content);
+    final built = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: _buildMixedNodes(context, nodes, blockGap: 12),
     );
-    final nodes = doc.parse(normalized);
-
-    return SelectionArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: _buildMixedNodes(context, nodes, blockGap: 12),
-      ),
-    );
+    _cachedColumn = built;
+    return built;
   }
 
   /// Groups consecutive inline nodes (text, links, bold, code, etc.) into single
@@ -271,8 +492,7 @@ class _MarkdownRendererState extends State<MarkdownRenderer> {
         trimmed.endsWith(r'$$') &&
         trimmed.length > 4) {
       final math = trimmed.substring(2, trimmed.length - 2).trim();
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
+      return EnsembleHorizontalScroll(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Math.tex(
           math,
@@ -500,10 +720,12 @@ class _MarkdownRendererState extends State<MarkdownRenderer> {
         : src;
 
     if (widget.fetchBytes != null && resolved.isNotEmpty) {
+      final future =
+          _imageFutures.putIfAbsent(resolved, () => widget.fetchBytes!(resolved));
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: FutureBuilder<Uint8List>(
-          future: widget.fetchBytes!(resolved),
+          future: future,
           builder: (context, snap) {
             if (!snap.hasData) {
               return Container(
@@ -559,8 +781,7 @@ class _MarkdownRendererState extends State<MarkdownRenderer> {
         border: Border.all(color: t.border),
       ),
       clipBehavior: Clip.antiAlias,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
+      child: EnsembleHorizontalScroll(
         child: Table(
           defaultColumnWidth: const IntrinsicColumnWidth(),
           border: TableBorder(
@@ -600,6 +821,45 @@ class _MarkdownRendererState extends State<MarkdownRenderer> {
   }
 }
 
+class _HighlightSpanCache {
+  static const int _maxEntries = 96;
+  static final LinkedHashMap<String, InlineSpan> _cache =
+      LinkedHashMap<String, InlineSpan>();
+
+  static InlineSpan? getOrBuild(
+    BuildContext context, {
+    required String code,
+    required String language,
+    required bool isDark,
+    required Map<String, TextStyle> themeMap,
+    required TextStyle textStyle,
+  }) {
+    final key = '$language|$isDark|$code';
+    final hit = _cache.remove(key);
+    if (hit != null) {
+      _cache[key] = hit;
+      return hit;
+    }
+    final hv = HighlightView(
+      code,
+      language: language == 'text' ? 'plaintext' : language,
+      theme: themeMap,
+      padding: EdgeInsets.zero,
+      textStyle: textStyle,
+    );
+    final built = hv.build(context);
+    if (built is Container && built.child is RichText) {
+      final span = (built.child! as RichText).text;
+      if (_cache.length >= _maxEntries) {
+        _cache.remove(_cache.keys.first);
+      }
+      _cache[key] = span;
+      return span;
+    }
+    return null;
+  }
+}
+
 class _CodeBlockView extends StatefulWidget {
   const _CodeBlockView({required this.code, required this.language});
   final String code;
@@ -611,6 +871,16 @@ class _CodeBlockView extends StatefulWidget {
 
 class _CodeBlockViewState extends State<_CodeBlockView> {
   bool _copied = false;
+  Widget? _cachedCodeBody;
+  bool? _cachedDark;
+
+  @override
+  void didUpdateWidget(covariant _CodeBlockView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.code != widget.code || oldWidget.language != widget.language) {
+      _cachedCodeBody = null;
+    }
+  }
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: widget.code));
@@ -621,10 +891,45 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
     });
   }
 
+  Widget _buildCodeBody(BuildContext context, EnsembleTokens t) {
+    if (_cachedCodeBody != null && _cachedDark == t.isDark) {
+      return _cachedCodeBody!;
+    }
+    _cachedDark = t.isDark;
+    final themeMap = t.isDark ? _darkCodeTheme : _lightCodeTheme;
+    final textStyle = TextStyle(
+      fontFamily: 'JetBrainsMono',
+      fontSize: 13.5,
+      height: 1.6,
+      color: t.isDark ? const Color(0xFFE4E4E7) : const Color(0xFF1F2937),
+    );
+    final span = _HighlightSpanCache.getOrBuild(
+      context,
+      code: widget.code,
+      language: widget.language,
+      isDark: t.isDark,
+      themeMap: themeMap,
+      textStyle: textStyle,
+    );
+    final body = EnsembleHorizontalScroll(
+      padding: const EdgeInsets.all(14),
+      child: span != null
+          ? Text.rich(span)
+          : HighlightView(
+              widget.code,
+              language: widget.language == 'text' ? 'plaintext' : widget.language,
+              theme: themeMap,
+              padding: EdgeInsets.zero,
+              textStyle: textStyle,
+            ),
+    );
+    _cachedCodeBody = body;
+    return body;
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
-    final themeMap = t.isDark ? _darkCodeTheme : _lightCodeTheme;
 
     return Container(
       width: double.infinity,
@@ -684,22 +989,7 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
               ],
             ),
           ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.all(14),
-            child: HighlightView(
-              widget.code,
-              language: widget.language == 'text' ? 'plaintext' : widget.language,
-              theme: themeMap,
-              padding: EdgeInsets.zero,
-              textStyle: TextStyle(
-                fontFamily: 'JetBrainsMono',
-                fontSize: 13.5,
-                height: 1.6,
-                color: t.isDark ? const Color(0xFFE4E4E7) : const Color(0xFF1F2937),
-              ),
-            ),
-          ),
+          _buildCodeBody(context, t),
         ],
       ),
     );

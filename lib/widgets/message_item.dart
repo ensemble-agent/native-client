@@ -7,6 +7,7 @@ import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
 import 'markdown_renderer.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class MessageItemView extends StatefulWidget {
@@ -21,6 +22,7 @@ class MessageItemView extends StatefulWidget {
     required this.fetchBytes,
     required this.onOpenArtifact,
     required this.onResolvePermission,
+    this.animateEntrance = false,
     this.onOpenWorkspaceFile,
     this.onRegenerate,
     this.onEditUserMessage,
@@ -36,6 +38,7 @@ class MessageItemView extends StatefulWidget {
   final ValueChanged<ArtifactItem> onOpenArtifact;
   final void Function(String requestId, {String? optionId, bool cancelled})
       onResolvePermission;
+  final bool animateEntrance;
   final void Function(String path, {int? line})? onOpenWorkspaceFile;
   final VoidCallback? onRegenerate;
   final ValueChanged<String>? onEditUserMessage;
@@ -50,10 +53,119 @@ class _MessageItemViewState extends State<MessageItemView> {
   bool _traceOpen = false;
   late TextEditingController _editCtrl;
 
+  List<ChatTimelineSegment>? _cachedTimeline;
+  Map<String, ToolCallItem>? _cachedToolById;
+  Set<String> _referencedArtifactIds = const {};
+  Map<String, ArtifactItem> _cachedArtById = const {};
+  Widget? _cachedBody;
+  EnsembleTokens? _builtTokens;
+  double? _builtWidth;
+  late final bool _playEntrance;
+
   @override
   void initState() {
     super.initState();
+    _playEntrance = widget.animateEntrance;
     _editCtrl = TextEditingController(text: widget.message.content);
+    _recomputeMessageMemo();
+    _recomputeArtifactsMemo();
+  }
+
+  @override
+  void didUpdateWidget(covariant MessageItemView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    var dirty = false;
+    if (widget.message != oldWidget.message) {
+      _recomputeMessageMemo();
+      dirty = true;
+    }
+    if (widget.modelIcon != oldWidget.modelIcon ||
+        widget.tasksEnabled != oldWidget.tasksEnabled) {
+      dirty = true;
+    }
+    if (_referencedArtifactIds.isNotEmpty) {
+      if (!identical(widget.artifacts, oldWidget.artifacts) &&
+          _artifactsChangedForRefs(oldWidget.artifacts, widget.artifacts)) {
+        _recomputeArtifactsMemo();
+        dirty = true;
+      } else if (widget.activeArtifactId != oldWidget.activeArtifactId &&
+          (_referencedArtifactIds.contains(widget.activeArtifactId) ||
+              _referencedArtifactIds.contains(oldWidget.activeArtifactId))) {
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      _cachedBody = null;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final t = context.tokens;
+    final w = MediaQuery.sizeOf(context).width;
+    if (_builtTokens != t || _builtWidth != w) {
+      _builtTokens = t;
+      _builtWidth = w;
+      _cachedBody = null;
+    }
+  }
+
+  void _recomputeMessageMemo() {
+    final msg = widget.message;
+    _cachedTimeline =
+        msg.role == 'assistant' ? buildChatTimeline(msg) : const [];
+    _cachedToolById = msg.toolCalls.isEmpty
+        ? const {}
+        : {for (final tc in msg.toolCalls) tc.toolCallId: tc};
+    final refs = <String>{};
+    for (final seg in _cachedTimeline!) {
+      if (seg is ArtifactTimelineSegment) refs.add(seg.artifactId);
+    }
+    for (final b in msg.blocks) {
+      if (b.type == 'artifact' && b.artifactId != null) {
+        refs.add(b.artifactId!);
+      }
+    }
+    _referencedArtifactIds = refs;
+    if (refs.isEmpty) {
+      _cachedArtById = const {};
+    } else {
+      _recomputeArtifactsMemo();
+    }
+  }
+
+  void _recomputeArtifactsMemo() {
+    if (_referencedArtifactIds.isEmpty || widget.artifacts.isEmpty) {
+      _cachedArtById = const {};
+      return;
+    }
+    final map = <String, ArtifactItem>{};
+    for (final a in widget.artifacts) {
+      if (_referencedArtifactIds.contains(a.id)) {
+        map[a.id] = a;
+      }
+    }
+    _cachedArtById = map;
+  }
+
+  bool _artifactsChangedForRefs(
+    List<ArtifactItem> prev,
+    List<ArtifactItem> next,
+  ) {
+    final prevMap = <String, ArtifactItem>{};
+    for (final a in prev) {
+      if (_referencedArtifactIds.contains(a.id)) prevMap[a.id] = a;
+    }
+    final nextMap = <String, ArtifactItem>{};
+    for (final a in next) {
+      if (_referencedArtifactIds.contains(a.id)) nextMap[a.id] = a;
+    }
+    if (prevMap.length != nextMap.length) return true;
+    for (final entry in nextMap.entries) {
+      if (prevMap[entry.key] != entry.value) return true;
+    }
+    return false;
   }
 
   @override
@@ -65,35 +177,46 @@ class _MessageItemViewState extends State<MessageItemView> {
   Future<void> _copyText(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
-    setState(() => _copied = true);
+    setState(() {
+      _copied = true;
+      _cachedBody = null;
+    });
     Future.delayed(const Duration(milliseconds: 1500), () {
-      if (mounted) setState(() => _copied = false);
+      if (mounted) {
+        setState(() {
+          _copied = false;
+          _cachedBody = null;
+        });
+      }
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final cached = _cachedBody;
+    if (cached != null) return cached;
+
     final msg = widget.message;
-    if (msg.role == 'user') {
-      return _buildUserMessage(context, msg);
-    }
-    return _buildAssistantMessage(context, msg);
+    final inner = msg.role == 'user'
+        ? _buildUserMessage(context, msg)
+        : _buildAssistantMessage(context, msg);
+    final wrapped = RepaintBoundary(
+      child: SelectionArea(child: inner),
+    );
+    _cachedBody = wrapped;
+    return wrapped;
   }
 
   Widget _buildUserMessage(BuildContext context, ChatMessage msg) {
     final t = context.tokens;
-    final maxWidth = MediaQuery.of(context).size.width < 640
-        ? MediaQuery.of(context).size.width * 0.88
-        : 540.0;
+    final screenW = MediaQuery.sizeOf(context).width;
+    final maxWidth = screenW < 640 ? screenW * 0.88 : 540.0;
 
-    return SpringEntrance(
-      offsetY: 8,
-      initialScale: 0.99,
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: maxWidth),
-          child: Column(
+    final content = Align(
+      alignment: Alignment.centerRight,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               if (_editing)
@@ -125,6 +248,7 @@ class _MessageItemViewState extends State<MessageItemView> {
                               setState(() {
                                 _editing = false;
                                 _editCtrl.text = msg.content;
+                                _cachedBody = null;
                               });
                             },
                             style: OutlinedButton.styleFrom(
@@ -140,7 +264,10 @@ class _MessageItemViewState extends State<MessageItemView> {
                           FilledButton(
                             onPressed: () {
                               final txt = _editCtrl.text.trim();
-                              setState(() => _editing = false);
+                              setState(() {
+                                _editing = false;
+                                _cachedBody = null;
+                              });
                               if (txt.isNotEmpty) {
                                 widget.onEditUserMessage?.call(txt);
                               }
@@ -191,7 +318,7 @@ class _MessageItemViewState extends State<MessageItemView> {
                       color: t.surface,
                       borderRadius: BorderRadius.circular(24),
                     ),
-                    child: SelectableText(
+                    child: Text(
                       msg.content,
                       style: TextStyle(
                         fontSize: 15.5,
@@ -215,7 +342,10 @@ class _MessageItemViewState extends State<MessageItemView> {
                         tooltip: 'Edit message',
                         onTap: () {
                           _editCtrl.text = msg.content;
-                          setState(() => _editing = true);
+                          setState(() {
+                            _editing = true;
+                            _cachedBody = null;
+                          });
                         },
                       ),
                   ],
@@ -224,15 +354,22 @@ class _MessageItemViewState extends State<MessageItemView> {
             ],
           ),
         ),
-      ),
-    );
+      );
+    if (_playEntrance) {
+      return SpringEntrance(
+        offsetY: 8,
+        initialScale: 0.99,
+        child: content,
+      );
+    }
+    return content;
   }
 
   Widget _buildAssistantMessage(BuildContext context, ChatMessage msg) {
     final t = context.tokens;
-    final isWide = MediaQuery.of(context).size.width >= 640;
-    final toolById = {for (final tc in msg.toolCalls) tc.toolCallId: tc};
-    final artById = {for (final a in widget.artifacts) a.id: a};
+    final isWide = MediaQuery.sizeOf(context).width >= 640;
+    final toolById = _cachedToolById ?? const {};
+    final artById = _cachedArtById;
 
     final copyable = msg.content.isNotEmpty
         ? msg.content
@@ -254,7 +391,7 @@ class _MessageItemViewState extends State<MessageItemView> {
       ),
     );
 
-    final timeline = buildChatTimeline(msg);
+    final timeline = _cachedTimeline ?? const [];
     final shownArtifactIds = <String>{
       for (final seg in timeline)
         if (seg is ArtifactTimelineSegment) seg.artifactId,
@@ -274,21 +411,26 @@ class _MessageItemViewState extends State<MessageItemView> {
       if (widget.tasksEnabled && msg.plan.isNotEmpty)
         _TaskProgressCard(entries: msg.plan, isStreaming: msg.isStreaming),
 
-      for (final seg in timeline)
-        if (seg is WorkTimelineSegment)
-          _buildWorkSegment(seg, toolById)
-        else if (seg is ArtifactTimelineSegment &&
-            artById.containsKey(seg.artifactId))
+      for (var i = 0; i < timeline.length; i++)
+        if (timeline[i] is WorkTimelineSegment)
+          _buildWorkSegment(timeline[i] as WorkTimelineSegment, toolById)
+        else if (timeline[i] is ArtifactTimelineSegment &&
+            artById.containsKey((timeline[i] as ArtifactTimelineSegment).artifactId))
           _ArtifactCard(
-            key: ValueKey(seg.id),
-            artifact: artById[seg.artifactId]!,
-            isActive: widget.activeArtifactId == seg.artifactId,
-            onOpen: () => widget.onOpenArtifact(artById[seg.artifactId]!),
+            key: ValueKey(timeline[i].id),
+            artifact: artById[(timeline[i] as ArtifactTimelineSegment).artifactId]!,
+            isActive: widget.activeArtifactId ==
+                (timeline[i] as ArtifactTimelineSegment).artifactId,
+            onOpen: () => widget.onOpenArtifact(
+              artById[(timeline[i] as ArtifactTimelineSegment).artifactId]!,
+            ),
           )
-        else if (seg is TextTimelineSegment && seg.text.isNotEmpty)
+        else if (timeline[i] is TextTimelineSegment &&
+            (timeline[i] as TextTimelineSegment).text.isNotEmpty)
           MarkdownRenderer(
-            key: ValueKey(seg.id),
-            content: seg.text,
+            key: ValueKey(timeline[i].id),
+            content: (timeline[i] as TextTimelineSegment).text,
+            isStreaming: msg.isStreaming && i == timeline.length - 1,
             conversationId: msg.conversationId,
             resolveDownloadUrl: widget.resolveDownloadUrl,
             fetchBytes: widget.fetchBytes,
@@ -314,6 +456,7 @@ class _MessageItemViewState extends State<MessageItemView> {
       for (final perm in msg.permissions)
         _PermissionCard(
           perm: perm,
+          animateEntrance: _playEntrance || perm.status == 'pending',
           onResolve: widget.onResolvePermission,
         ),
 
@@ -362,7 +505,10 @@ class _MessageItemViewState extends State<MessageItemView> {
             if (msg.trace.isNotEmpty)
               InkWell(
                 mouseCursor: SystemMouseCursors.click,
-                onTap: () => setState(() => _traceOpen = !_traceOpen),
+                onTap: () => setState(() {
+                  _traceOpen = !_traceOpen;
+                  _cachedBody = null;
+                }),
                 borderRadius: BorderRadius.circular(8),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -396,72 +542,79 @@ class _MessageItemViewState extends State<MessageItemView> {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: t.border),
           ),
-          child: ListView.builder(
-            shrinkWrap: true,
-            itemCount: msg.trace.length,
-            itemBuilder: (_, i) {
-              final e = msg.trace[i];
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(
-                  '${e.direction}  ${e.method}  ${e.summary}',
-                  style: TextStyle(
-                    fontFamily: 'JetBrainsMono',
-                    fontSize: 11,
-                    color: t.textSecondary,
+          child: SmoothScrollBuilder(
+            builder: (_, scrollCtrl) => ListView.builder(
+              controller: scrollCtrl,
+              shrinkWrap: true,
+              itemCount: msg.trace.length,
+              itemBuilder: (_, i) {
+                final e = msg.trace[i];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    '${e.direction}  ${e.method}  ${e.summary}',
+                    style: TextStyle(
+                      fontFamily: 'JetBrainsMono',
+                      fontSize: 11,
+                      color: t.textSecondary,
+                    ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
       ),
     ];
 
-    return SpringEntrance(
-      offsetY: 10,
-      initialScale: 0.99,
-      child: isWide
-          ? Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(padding: const EdgeInsets.only(top: 2), child: avatar),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: _withSpacing(bodyChildren, 12),
-                  ),
+    final content = isWide
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(padding: const EdgeInsets.only(top: 2), child: avatar),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: _withSpacing(bodyChildren, 12),
                 ),
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    avatar,
-                    if (msg.modelDisplayName?.isNotEmpty == true) ...[
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          msg.modelDisplayName!,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: t.textSecondary,
-                          ),
+              ),
+            ],
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  avatar,
+                  if (msg.modelDisplayName?.isNotEmpty == true) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        msg.modelDisplayName!,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: t.textSecondary,
                         ),
                       ),
-                    ],
+                    ),
                   ],
-                ),
-                const SizedBox(height: 8),
-                ..._withSpacing(bodyChildren, 10),
-              ],
-            ),
-    );
+                ],
+              ),
+              const SizedBox(height: 8),
+              ..._withSpacing(bodyChildren, 10),
+            ],
+          );
+    if (_playEntrance) {
+      return SpringEntrance(
+        offsetY: 10,
+        initialScale: 0.99,
+        child: content,
+      );
+    }
+    return content;
   }
 
   List<Widget> _withSpacing(List<Widget> items, double gap) {
@@ -681,7 +834,6 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
   final ScrollController _scrollCtrl = ScrollController();
   bool _stickToBottom = true;
   late final AnimationController _expandCtrl;
-  late final Animation<double> _expandAnim;
   final GlobalKey _contentKey = GlobalKey();
   double _animCollapsedH = 152.0;
   double _animExpandedH = 152.0;
@@ -690,23 +842,7 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
   @override
   void initState() {
     super.initState();
-    _expandCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-      value: 0.0,
-    );
-    _expandAnim = CurvedAnimation(
-      parent: _expandCtrl,
-      curve: EnsembleSprings.springCurve,
-      reverseCurve: Curves.easeInOutCubic,
-    );
-    _expandCtrl.addStatusListener((status) {
-      if (!mounted) return;
-      setState(() {});
-      if (status == AnimationStatus.dismissed && !_expanded) {
-        _scheduleScrollToBottom();
-      }
-    });
+    _expandCtrl = AnimationController.unbounded(vsync: this, value: 0.0);
     _scrollCtrl.addListener(_onScroll);
     _scheduleScrollToBottom();
   }
@@ -772,11 +908,18 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
       }
     });
 
-    if (_expanded) {
-      _expandCtrl.forward();
-    } else {
-      _expandCtrl.reverse();
-    }
+    _expandCtrl
+        .animateSpringTo(
+          _expanded ? 1.0 : 0.0,
+          spring: EnsembleSprings.ui,
+        )
+        .whenCompleteOrCancel(() {
+      if (!mounted) return;
+      setState(() {});
+      if (!_expanded) {
+        _scheduleScrollToBottom();
+      }
+    });
   }
 
   Widget _buildEntryWidget(_WorkEntry entry) {
@@ -819,9 +962,9 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
     final Widget body;
     if (_expandCtrl.isAnimating) {
       body = AnimatedBuilder(
-        animation: _expandAnim,
+        animation: _expandCtrl,
         builder: (_, _) {
-          final v = _expandAnim.value.clamp(0.0, 1.0);
+          final v = _expandCtrl.value.clamp(0.0, 1.0);
           final currentH =
               _animCollapsedH + (_animExpandedH - _animCollapsedH) * v;
           final currentScroll = _animStartScroll * (1.0 - v);
@@ -949,10 +1092,8 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
                       ),
                       const SizedBox(width: 4),
                     ],
-                    AnimatedRotation(
+                    SpringRotation(
                       turns: _expanded ? 0.25 : 0.0,
-                      duration: const Duration(milliseconds: 220),
-                      curve: EnsembleSprings.springCurve,
                       child: Icon(
                         LucideIcons.chevronRight,
                         size: 14,
@@ -1036,10 +1177,8 @@ class _ThoughtWorkRowState extends State<_ThoughtWorkRow> {
                     ),
                     const SizedBox(width: 8),
                   ],
-                  AnimatedRotation(
+                  SpringRotation(
                     turns: _open ? 0.25 : 0.0,
-                    duration: const Duration(milliseconds: 220),
-                    curve: EnsembleSprings.springCurve,
                     child: Icon(
                       LucideIcons.chevronRight,
                       size: 14,
@@ -1154,10 +1293,8 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                       ),
                     ),
                   const SizedBox(width: 8),
-                  AnimatedRotation(
+                  SpringRotation(
                     turns: _expanded ? 0.25 : 0.0,
-                    duration: const Duration(milliseconds: 220),
-                    curve: EnsembleSprings.springCurve,
                     child: Icon(
                       LucideIcons.chevronRight,
                       size: 14,
@@ -1522,11 +1659,13 @@ class _PermissionCard extends StatelessWidget {
   const _PermissionCard({
     required this.perm,
     required this.onResolve,
+    this.animateEntrance = false,
   });
 
   final PermissionRequestItem perm;
   final void Function(String requestId, {String? optionId, bool cancelled})
       onResolve;
+  final bool animateEntrance;
 
   @override
   Widget build(BuildContext context) {
@@ -1536,10 +1675,8 @@ class _PermissionCard extends StatelessWidget {
         .where((o) => o.optionId == perm.selectedOptionId)
         .firstOrNull;
 
-    return SpringEntrance(
-      offsetY: 6,
-      child: Container(
-        padding: const EdgeInsets.all(16),
+    final card = Container(
+      padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: t.surface,
           borderRadius: BorderRadius.circular(16),
@@ -1647,8 +1784,11 @@ class _PermissionCard extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
+      );
+    if (animateEntrance) {
+      return SpringEntrance(offsetY: 6, child: card);
+    }
+    return card;
   }
 }
 

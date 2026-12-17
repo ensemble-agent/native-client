@@ -6,6 +6,7 @@ import '../models/ensemble_types.dart';
 import '../state/app_controller.dart';
 import '../theme/ensemble_theme.dart';
 import 'shared_chat_view.dart';
+import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
 class ShareDialog extends StatefulWidget {
@@ -30,6 +31,14 @@ class _ShareDialogState extends State<ShareDialog> {
   bool _saving = false;
   bool _copied = false;
   String? _error;
+
+  final SmoothScrollController _bodyScrollCtrl = SmoothScrollController();
+
+  @override
+  void dispose() {
+    _bodyScrollCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -297,6 +306,7 @@ class _ShareDialogState extends State<ShareDialog> {
             // Scrollable options + link body
             Flexible(
               child: SingleChildScrollView(
+                controller: _bodyScrollCtrl,
                 padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -394,60 +404,30 @@ class _ShareDialogState extends State<ShareDialog> {
                               const SizedBox(width: 10),
                               Opacity(
                                 opacity: (_saving || !allowPublic) ? 0.45 : 1.0,
-                                child: MouseRegion(
-                                  cursor: (_saving || !allowPublic)
-                                      ? SystemMouseCursors.basic
-                                      : SystemMouseCursors.click,
-                                  child: GestureDetector(
-                                    onTap: (_saving || !allowPublic)
-                                        ? null
-                                        : () {
-                                            setState(() {
-                                              _oneTime = !_oneTime;
-                                              if (_oneTime) {
-                                                _selectedMode =
-                                                    ChatShareMode.public;
-                                              }
-                                            });
-                                          },
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 200),
-                                    curve: EnsembleSprings.springCurve,
-                                    width: 40,
-                                    height: 22,
-                                    padding: const EdgeInsets.all(2.5),
-                                    decoration: BoxDecoration(
-                                      color: _oneTime
-                                          ? EnsembleTokens.mint
-                                          : t.surfaceHover,
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: _oneTime
-                                            ? EnsembleTokens.mint
-                                            : t.border,
-                                      ),
-                                    ),
-                                    child: AnimatedAlign(
-                                      duration: const Duration(milliseconds: 200),
-                                      curve: EnsembleSprings.springCurve,
-                                      alignment: _oneTime
-                                          ? Alignment.centerRight
-                                          : Alignment.centerLeft,
-                                      child: Container(
-                                        width: 16,
-                                        height: 16,
-                                        decoration: BoxDecoration(
-                                          color: _oneTime
-                                              ? Colors.white
-                                              : t.textSecondary,
-                                          shape: BoxShape.circle,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                                child: SpringSwitch(
+                                  value: _oneTime,
+                                  width: 40,
+                                  height: 22,
+                                  thumbSize: 16,
+                                  activeTrackColor: EnsembleTokens.mint,
+                                  inactiveTrackColor: t.surfaceHover,
+                                  activeThumbColor: Colors.white,
+                                  inactiveThumbColor: t.textSecondary,
+                                  borderColor: t.border,
+                                  activeBorderColor: EnsembleTokens.mint,
+                                  onChanged: (_saving || !allowPublic)
+                                      ? null
+                                      : (_) {
+                                          setState(() {
+                                            _oneTime = !_oneTime;
+                                            if (_oneTime) {
+                                              _selectedMode =
+                                                  ChatShareMode.public;
+                                            }
+                                          });
+                                        },
                                 ),
                               ),
-                            ),
                           ],
                           ),
                           const SizedBox(height: 14),
@@ -604,8 +584,7 @@ class _ShareDialogState extends State<ShareDialog> {
                                       borderRadius: BorderRadius.circular(10),
                                       border: Border.all(color: t.border),
                                     ),
-                                    child: SingleChildScrollView(
-                                      scrollDirection: Axis.horizontal,
+                                    child: EnsembleHorizontalScroll(
                                       child: SelectableText(
                                         shareUrl,
                                         style: TextStyle(
@@ -847,12 +826,7 @@ class _ShareDialogState extends State<ShareDialog> {
         backgroundColor: Colors.transparent,
         body: Align(
           alignment: Alignment.bottomCenter,
-          child: SpringEntrance(
-            offsetY: 28,
-            initialScale: 0.98,
-            duration: const Duration(milliseconds: 240),
-            child: body,
-          ),
+          child: body,
         ),
       );
     }
@@ -860,12 +834,7 @@ class _ShareDialogState extends State<ShareDialog> {
     return Center(
       child: Material(
         color: Colors.transparent,
-        child: SpringEntrance(
-          offsetY: 12,
-          initialScale: 0.96,
-          duration: const Duration(milliseconds: 220),
-          child: body,
-        ),
+        child: body,
       ),
     );
   }
@@ -904,13 +873,9 @@ class _ShareAccessModeSwitch extends StatelessWidget {
           final slotW = constraints.maxWidth / 2;
           return Stack(
             children: [
-              AnimatedPositioned(
-                duration: const Duration(milliseconds: 260),
-                curve: EnsembleSprings.springCurve,
-                left: slotW * idx,
-                top: 0,
-                bottom: 0,
-                width: slotW,
+              SpringSegmentedIndicator(
+                activeIndex: idx,
+                slotWidth: slotW,
                 child: Container(
                   decoration: BoxDecoration(
                     color: t.text,
@@ -1068,7 +1033,12 @@ Future<void> showShareDialog(
     barrierDismissible: true,
     barrierLabel: 'Share chat',
     barrierColor: Colors.black54,
-    transitionDuration: const Duration(milliseconds: 200),
+    transitionDuration: const Duration(milliseconds: 220),
+    transitionBuilder: ensembleDialogTransitionBuilder(
+      alignment: isMobile ? Alignment.bottomCenter : Alignment.center,
+      initialScale: isMobile ? 0.98 : 0.96,
+      offsetY: isMobile ? 24.0 : 8.0,
+    ),
     pageBuilder: (_, _, _) => isMobile
         ? ShareDialog(controller: controller, conversation: conversation)
         : Center(

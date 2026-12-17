@@ -7,15 +7,23 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import '../models/ensemble_types.dart';
+import '../services/display_refresh_logger.dart';
 import '../services/ensemble_api_client.dart';
 import '../services/ensemble_ws_client.dart';
 import '../services/storage_service.dart';
+import 'streaming_update_batcher.dart';
+
+class SignalNotifier extends ChangeNotifier {
+  void notify() => notifyListeners();
+}
 
 class AppController extends ChangeNotifier {
   AppController({
     required StorageService storage,
     EnsembleApiClient? apiClient,
+    StreamingUpdateBatcher? streamBatcher,
   })  : _storage = storage,
+        _streamBatcher = streamBatcher ?? StreamingUpdateBatcher(),
         _api = apiClient ??
             EnsembleApiClient(
               baseUrl: storage.getServerUrl() ?? '',
@@ -25,20 +33,24 @@ class AppController extends ChangeNotifier {
       onMessage: _handleWsMessage,
       onConnected: _handleWsConnected,
       onConnectionChanged: (connected) {
-        _wsConnected = connected;
-        notifyListeners();
+        if (_wsConnected != connected) {
+          _wsConnected = connected;
+          _authNotifier.notify();
+        }
       },
     );
     if (_storage.hasDarkModePreference()) {
-      _darkMode = _storage.getDarkMode();
+      _setDarkModeValue(_storage.getDarkMode());
     } else if (!Platform.isLinux) {
-      _darkMode =
-          PlatformDispatcher.instance.platformBrightness == Brightness.dark;
+      _setDarkModeValue(
+        PlatformDispatcher.instance.platformBrightness == Brightness.dark,
+      );
     } else {
-      _darkMode = true;
+      _setDarkModeValue(true);
     }
-    _sidebarWidth = _storage.getSidebarWidth().clamp(200.0, 420.0);
-    _artifactWidthPct = _storage.getArtifactWidthPct().clamp(24.0, 78.0);
+    sidebarWidthNotifier.value = _storage.getSidebarWidth().clamp(200.0, 420.0);
+    artifactWidthPctNotifier.value =
+        _storage.getArtifactWidthPct().clamp(24.0, 78.0);
     _models = _storage.getCachedModels();
     _selectedModelId = _storage.getSelectedModelId() ?? '';
   }
@@ -52,25 +64,49 @@ class AppController extends ChangeNotifier {
 
   final StorageService _storage;
   final EnsembleApiClient _api;
+  final StreamingUpdateBatcher _streamBatcher;
   late final EnsembleWsClient _ws;
-  final AudioRecorder _dictationRecorder = AudioRecorder();
+  AudioRecorder? _dictationRecorder;
+  AudioRecorder get _recorder => _dictationRecorder ??= AudioRecorder();
+
+  final SignalNotifier _authNotifier = SignalNotifier();
+  final SignalNotifier _assistantNotifier = SignalNotifier();
+  final SignalNotifier _conversationsNotifier = SignalNotifier();
+  final SignalNotifier _messagesNotifier = SignalNotifier();
+  final SignalNotifier _artifactsNotifier = SignalNotifier();
+  final SignalNotifier _runtimeNotifier = SignalNotifier();
+  final SignalNotifier _composerNotifier = SignalNotifier();
+
+  final ValueNotifier<bool> darkModeNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<double> sidebarWidthNotifier = ValueNotifier<double>(260.0);
+  final ValueNotifier<double> artifactWidthPctNotifier = ValueNotifier<double>(48.0);
+  final ValueNotifier<LiveVoiceState?> liveVoiceNotifier =
+      ValueNotifier<LiveVoiceState?>(null);
+  final ValueNotifier<String?> toastNotifier = ValueNotifier<String?>(null);
+
+  Listenable get authListenable => _authNotifier;
+  Listenable get assistantListenable => _assistantNotifier;
+  Listenable get conversationsListenable => _conversationsNotifier;
+  Listenable get messagesListenable => _messagesNotifier;
+  Listenable get artifactsListenable => _artifactsNotifier;
+  Listenable get runtimeListenable => _runtimeNotifier;
+  Listenable get composerListenable => _composerNotifier;
 
   bool _initialized = false;
   bool _loadingAuth = false;
   String? _connectionError;
   UserPublic? _user;
   AuthStatusResponse? _authStatus;
-  bool _darkMode = true;
   bool _wsConnected = false;
-
-  double _sidebarWidth = 260.0;
-  double _artifactWidthPct = 48.0;
 
   List<UserModelOption> _models = [];
   List<Project> _projects = [];
   List<Conversation> _conversations = [];
   String _activeConversationId = '';
   List<ChatMessage> _messages = [];
+  final Set<String> _newMessageIds = <String>{};
+  bool _initialLoadCompleted = false;
+  bool _lastIsStreaming = false;
   List<ArtifactItem> _artifacts = [];
   String? _activeArtifactId;
   SessionRuntimeState? _runtimeState;
@@ -83,14 +119,15 @@ class AppController extends ChangeNotifier {
   PermissionPolicy _permissionPolicy = PermissionPolicy.ask;
 
   String _composerInput = '';
+  int _composerTextRevision = 0;
   Map<String, String> _draftsByConversation = {};
   String _newChatDraft = '';
   List<PendingComposerAttachment> _pendingAttachments = [];
+  Timer? _draftSaveTimer;
 
   Timer? _progressClearTimer;
   int _openSeq = 0;
   bool _creatingNewChat = false;
-  String? _toastMessage;
   Timer? _toastTimer;
   Timer? _syncTimer;
 
@@ -107,7 +144,7 @@ class AppController extends ChangeNotifier {
 
   // Live Voice Call state
   int _liveCallSeq = 0;
-  LiveVoiceState? _liveVoiceState;
+  bool _lastLiveCallActive = false;
   WebSocket? _liveWs;
   AudioRecorder? _liveRecorder;
   StreamSubscription<Uint8List>? _liveMicSub;
@@ -119,28 +156,33 @@ class AppController extends ChangeNotifier {
   bool get initialized => _initialized;
   bool get isRecordingVoice => _isRecordingVoice;
   bool get transcribingVoice => _transcribingVoice;
-  LiveVoiceState? get liveVoiceState => _liveVoiceState;
-  bool get isLiveCallActive =>
-      _liveVoiceState != null &&
-      _liveVoiceState!.status != 'closed' &&
-      _liveVoiceState!.status != 'error';
+  LiveVoiceState? get liveVoiceState => liveVoiceNotifier.value;
+  bool get isLiveCallActive {
+    final s = liveVoiceNotifier.value;
+    return s != null && s.status != 'closed' && s.status != 'error';
+  }
   bool get loadingAuth => _loadingAuth;
   String? get connectionError => _connectionError;
   String get serverUrl => _api.baseUrl;
   UserPublic? get user => _user;
   AuthStatusResponse? get authStatus => _authStatus;
-  bool get darkMode => _darkMode;
+  bool get darkMode => darkModeNotifier.value;
   bool get wsConnected => _wsConnected;
   bool get chatSharingEnabled => _authStatus?.chatSharingEnabled ?? true;
   bool get allowPublicChatSharing => _authStatus?.allowPublicChatSharing ?? true;
-  double get sidebarWidth => _sidebarWidth;
-  double get artifactWidthPct => _artifactWidthPct;
+  double get sidebarWidth => sidebarWidthNotifier.value;
+  double get artifactWidthPct => artifactWidthPctNotifier.value;
 
   List<UserModelOption> get models => _models;
   List<Project> get projects => _projects;
   List<Conversation> get conversations => _conversations;
   String get activeConversationId => _activeConversationId;
   List<ChatMessage> get messages => _messages;
+  bool shouldAnimateMessageEntrance(String messageId) =>
+      _newMessageIds.contains(messageId);
+  void markMessageEntrancePlayed(String messageId) {
+    _newMessageIds.remove(messageId);
+  }
   List<ArtifactItem> get artifacts => _artifacts;
   String? get activeArtifactId => _activeArtifactId;
   SessionRuntimeState? get runtimeState => _runtimeState;
@@ -153,12 +195,45 @@ class AppController extends ChangeNotifier {
   PermissionPolicy get permissionPolicy => _permissionPolicy;
 
   String get composerInput => _composerInput;
+  int get composerTextRevision => _composerTextRevision;
   Map<String, String> get draftsByConversation => _draftsByConversation;
   String get newChatDraft => _newChatDraft;
   List<PendingComposerAttachment> get pendingAttachments => _pendingAttachments;
-  String? get toastMessage => _toastMessage;
+  String? get toastMessage => toastNotifier.value;
   int get assistantLaunchNonce => _assistantLaunchNonce;
   bool get assistantOpening => _assistantOpening;
+
+  void _setLiveVoiceState(LiveVoiceState? next) {
+    liveVoiceNotifier.value = next;
+    final active = isLiveCallActive;
+    if (active != _lastLiveCallActive) {
+      _lastLiveCallActive = active;
+      _composerNotifier.notify();
+    }
+  }
+
+  void _notifyMessagesChanged() {
+    _messagesNotifier.notify();
+    final streaming = isStreaming;
+    if (streaming != _lastIsStreaming) {
+      _lastIsStreaming = streaming;
+      _runtimeNotifier.notify();
+    }
+  }
+
+  void _syncStreamingFlag() {
+    final streaming = isStreaming;
+    if (streaming != _lastIsStreaming) {
+      _lastIsStreaming = streaming;
+      _runtimeNotifier.notify();
+    }
+  }
+
+  void _setDarkModeValue(bool next) {
+    if (darkModeNotifier.value != next) {
+      darkModeNotifier.value = next;
+    }
+  }
 
   bool get isStreaming =>
       _messages.any((m) => m.isStreaming) ||
@@ -198,7 +273,7 @@ class AppController extends ChangeNotifier {
       await checkServerAndSession();
     }
     _initialized = true;
-    notifyListeners();
+    _authNotifier.notify();
     await _checkPendingAssistantLaunch();
   }
 
@@ -229,10 +304,9 @@ class AppController extends ChangeNotifier {
         if (!_storage.hasDarkModePreference()) {
           final next =
               PlatformDispatcher.instance.platformBrightness == Brightness.dark;
-          if (next != _darkMode) {
-            _darkMode = next;
+          if (next != darkMode) {
+            _setDarkModeValue(next);
             _syncAssistantStateToNative();
-            notifyListeners();
           }
         }
       };
@@ -244,11 +318,12 @@ class AppController extends ChangeNotifier {
           !_storage.hasDarkModePreference()) {
         final args = call.arguments;
         final next = args is Map ? (args['dark'] as bool? ?? true) : true;
-        if (next != _darkMode) {
-          _darkMode = next;
+        if (next != darkMode) {
+          _setDarkModeValue(next);
           await _syncWindowThemeToNative();
-          notifyListeners();
         }
+      } else if (call.method == 'displayInfoChanged') {
+        DisplayRefreshLogger.instance.handleNativeDisplayChanged(call.arguments);
       }
       return null;
     });
@@ -257,9 +332,8 @@ class AppController extends ChangeNotifier {
       try {
         final sysDark =
             await _windowChannel.invokeMethod<bool>('getSystemDarkMode');
-        if (sysDark != null && sysDark != _darkMode) {
-          _darkMode = sysDark;
-          notifyListeners();
+        if (sysDark != null && sysDark != darkMode) {
+          _setDarkModeValue(sysDark);
         }
       } catch (_) {}
     }
@@ -269,7 +343,7 @@ class AppController extends ChangeNotifier {
   Future<void> _syncWindowThemeToNative() async {
     if (!Platform.isLinux) return;
     try {
-      await _windowChannel.invokeMethod('setDarkMode', {'dark': _darkMode});
+      await _windowChannel.invokeMethod('setDarkMode', {'dark': darkMode});
     } catch (_) {}
   }
 
@@ -300,7 +374,7 @@ class AppController extends ChangeNotifier {
         'serverUrl': _api.baseUrl,
         'selectedModelId': _selectedModelId,
         'models': _models.map((m) => m.toCompactJson()).toList(),
-        'darkMode': _darkMode,
+        'darkMode': darkMode,
       });
     } catch (e) {
       debugPrint('syncAssistantConfig ignored: $e');
@@ -330,7 +404,7 @@ class AppController extends ChangeNotifier {
     _handlingAssistant = true;
     _assistantOpening = true;
     _assistantLaunchNonce++;
-    notifyListeners();
+    _assistantNotifier.notify();
 
     try {
       // Ensure session is ready if launched cold from pre-warmed engine
@@ -345,7 +419,7 @@ class AppController extends ChangeNotifier {
       if (_user == null) {
         _assistantOpening = false;
         showToast('Please sign in to Ensemble first.');
-        notifyListeners();
+        _assistantNotifier.notify();
         return;
       }
 
@@ -367,6 +441,7 @@ class AppController extends ChangeNotifier {
               _permissionPolicy,
           model?.maxPermissionPolicy ?? PermissionPolicy.autoAll,
         );
+        _runtimeNotifier.notify();
       }
 
       // Reset to a fresh blank draft conversation so there is no stale attachment/state
@@ -394,7 +469,7 @@ class AppController extends ChangeNotifier {
       _handlingAssistant = false;
       Future.delayed(const Duration(milliseconds: 520), () {
         _assistantOpening = false;
-        notifyListeners();
+        _assistantNotifier.notify();
       });
     }
   }
@@ -402,7 +477,7 @@ class AppController extends ChangeNotifier {
   Future<bool> checkServerAndSession([String? newServerUrl]) async {
     _loadingAuth = true;
     _connectionError = null;
-    notifyListeners();
+    _authNotifier.notify();
 
     try {
       if (newServerUrl != null) {
@@ -426,7 +501,7 @@ class AppController extends ChangeNotifier {
       return false;
     } finally {
       _loadingAuth = false;
-      notifyListeners();
+      _authNotifier.notify();
     }
   }
 
@@ -437,7 +512,7 @@ class AppController extends ChangeNotifier {
   }) async {
     _loadingAuth = true;
     _connectionError = null;
-    notifyListeners();
+    _authNotifier.notify();
 
     try {
       final normalized = EnsembleApiClient.normalizeBaseUrl(serverUrl);
@@ -450,7 +525,7 @@ class AppController extends ChangeNotifier {
       await _bootstrapWorkspace();
     } finally {
       _loadingAuth = false;
-      notifyListeners();
+      _authNotifier.notify();
     }
   }
 
@@ -462,7 +537,7 @@ class AppController extends ChangeNotifier {
   }) async {
     _loadingAuth = true;
     _connectionError = null;
-    notifyListeners();
+    _authNotifier.notify();
 
     try {
       final normalized = EnsembleApiClient.normalizeBaseUrl(serverUrl);
@@ -479,13 +554,15 @@ class AppController extends ChangeNotifier {
       await _bootstrapWorkspace();
     } finally {
       _loadingAuth = false;
-      notifyListeners();
+      _authNotifier.notify();
     }
   }
 
   Future<void> logout() async {
     _syncTimer?.cancel();
     _syncTimer = null;
+    _flushDraftsNow();
+    _streamBatcher.clear();
     await stopLiveVoiceCall();
     _ws.disconnect();
     await _api.logout();
@@ -494,15 +571,23 @@ class AppController extends ChangeNotifier {
     _projects = [];
     _activeConversationId = '';
     _messages = [];
+    _newMessageIds.clear();
+    _initialLoadCompleted = false;
     _artifacts = [];
     _activeArtifactId = null;
     _contextUsage = null;
     _runtimeState = null;
     _containerProgress = null;
     _composerInput = '';
+    _composerTextRevision++;
     _pendingAttachments = [];
     await _syncAssistantStateToNative();
-    notifyListeners();
+    _authNotifier.notify();
+    _conversationsNotifier.notify();
+    _notifyMessagesChanged();
+    _artifactsNotifier.notify();
+    _runtimeNotifier.notify();
+    _composerNotifier.notify();
   }
 
   Future<void> _bootstrapWorkspace() async {
@@ -553,20 +638,35 @@ class AppController extends ChangeNotifier {
     } else {
       _activeConversationId = '';
       _composerInput = _newChatDraft;
+      _composerTextRevision++;
+      _initialLoadCompleted = true;
       await _refreshContextPreview();
     }
 
     await _syncAssistantStateToNative();
     _startSyncTimer();
-    notifyListeners();
+    _conversationsNotifier.notify();
+    _runtimeNotifier.notify();
+    _composerNotifier.notify();
   }
 
   void _startSyncTimer() {
     _syncTimer?.cancel();
     if (_user == null) return;
-    _syncTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+    // Rely on WebSocket for live updates; only run a slow fallback resync.
+    _syncTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (_ws.isConnected && isStreaming) return;
       syncFromBackground(quiet: true);
     });
+  }
+
+  static bool _listsIdenticalOrEqual<T>(List<T> a, List<T> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i]) && a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   Future<void> syncFromBackground({bool quiet = false}) async {
@@ -577,18 +677,21 @@ class AppController extends ChangeNotifier {
       final byId = {for (final c in _conversations) c.id: c};
       final merged = list.map((c) {
         final prev = byId[c.id];
-        return prev != null && prev.isRunning ? c.copyWith(isRunning: true) : c;
+        final resolved =
+            prev != null && prev.isRunning ? c.copyWith(isRunning: true) : c;
+        return (prev != null && prev == resolved) ? prev : resolved;
       }).toList();
       merged.sort((a, b) {
         final pinCmp = (b.pinned ? 1 : 0).compareTo(a.pinned ? 1 : 0);
         if (pinCmp != 0) return pinCmp;
         return b.updatedAt.compareTo(a.updatedAt);
       });
-      _conversations = merged;
+      if (!_listsIdenticalOrEqual(_conversations, merged)) {
+        _conversations = merged;
+        _conversationsNotifier.notify();
+      }
       if (_activeConversationId.isNotEmpty) {
         await _syncConversationQuietly(_activeConversationId);
-      } else {
-        notifyListeners();
       }
     } catch (e) {
       if (!quiet) debugPrint('Background sync error: $e');
@@ -600,9 +703,9 @@ class AppController extends ChangeNotifier {
     if (_isRecordingVoice) {
       _isRecordingVoice = false;
       _transcribingVoice = true;
-      notifyListeners();
+      _composerNotifier.notify();
       try {
-        final path = await _dictationRecorder.stop();
+        final path = await _recorder.stop();
         final filePath = path ?? _dictationPath;
         _dictationPath = null;
         if (filePath != null && filePath.isNotEmpty) {
@@ -620,7 +723,7 @@ class AppController extends ChangeNotifier {
                 final prefix = _composerInput.trim().isEmpty
                     ? ''
                     : (_composerInput.endsWith(' ') ? '' : ' ');
-                setComposerInput('$_composerInput$prefix$clean');
+                setComposerInput('$_composerInput$prefix$clean', external: true);
               }
             }
             try {
@@ -632,13 +735,13 @@ class AppController extends ChangeNotifier {
         showToast('Voice transcription failed: $e');
       } finally {
         _transcribingVoice = false;
-        notifyListeners();
+        _composerNotifier.notify();
       }
       return;
     }
 
     try {
-      final hasPerm = await _dictationRecorder.hasPermission();
+      final hasPerm = await _recorder.hasPermission();
       if (!hasPerm) {
         showToast('Microphone permission is required for voice input.');
         return;
@@ -647,7 +750,7 @@ class AppController extends ChangeNotifier {
       final outPath =
           '${tmp.path}/ensemble_dict_${DateTime.now().millisecondsSinceEpoch}.wav';
       _dictationPath = outPath;
-      await _dictationRecorder.start(
+      await _recorder.start(
         const RecordConfig(
           encoder: AudioEncoder.wav,
           sampleRate: 16000,
@@ -659,16 +762,16 @@ class AppController extends ChangeNotifier {
         path: outPath,
       );
       _isRecordingVoice = true;
-      notifyListeners();
+      _composerNotifier.notify();
     } catch (e) {
       _isRecordingVoice = false;
       showToast('Could not start microphone: $e');
-      notifyListeners();
+      _composerNotifier.notify();
     }
   }
 
   Future<void> toggleLiveVoiceCall() async {
-    if (isLiveCallActive || _liveVoiceState?.status == 'connecting') {
+    if (isLiveCallActive || liveVoiceState?.status == 'connecting') {
       await stopLiveVoiceCall();
     } else {
       await startLiveVoiceCall();
@@ -694,11 +797,10 @@ class AppController extends ChangeNotifier {
       return;
     }
 
-    _liveVoiceState = LiveVoiceState(
+    _setLiveVoiceState(LiveVoiceState(
       status: 'connecting',
       conversationId: _activeConversationId,
-    );
-    notifyListeners();
+    ));
 
     final cookie = _api.sessionCookie ?? '';
     final uri = _api.wsUriFor('/ws/realtime', {
@@ -737,14 +839,13 @@ class AppController extends ChangeNotifier {
         },
         onDone: () {
           if (seq == _liveCallSeq && _liveWs == ws) {
-            unawaited(stopLiveVoiceCall(keepError: _liveVoiceState?.status == 'error'));
+            unawaited(stopLiveVoiceCall(keepError: liveVoiceState?.status == 'error'));
           }
         },
         onError: (Object err) {
           if (seq == _liveCallSeq && _liveWs == ws) {
-            _liveVoiceState = (_liveVoiceState ?? const LiveVoiceState(status: 'error'))
-                .copyWith(status: 'error', error: err.toString());
-            notifyListeners();
+            _setLiveVoiceState((liveVoiceState ?? const LiveVoiceState(status: 'error'))
+                .copyWith(status: 'error', error: err.toString()));
             unawaited(stopLiveVoiceCall(keepError: true));
           }
         },
@@ -752,32 +853,30 @@ class AppController extends ChangeNotifier {
       );
     } catch (e) {
       if (seq != _liveCallSeq) return;
-      _liveVoiceState = LiveVoiceState(
+      _setLiveVoiceState(LiveVoiceState(
         status: 'error',
         error: 'Live Voice connection failed: $e',
         conversationId: _activeConversationId,
-      );
-      notifyListeners();
+      ));
     }
   }
 
   void _handleLiveVoiceWsMessage(int seq, Map<String, dynamic> msg) {
-    if (seq != _liveCallSeq || _liveVoiceState == null) return;
+    final current = liveVoiceState;
+    if (seq != _liveCallSeq || current == null) return;
     final type = msg['type']?.toString() ?? '';
-    final current = _liveVoiceState!;
     switch (type) {
       case 'ready':
         final convId = msg['conversationId']?.toString() ?? current.conversationId ?? '';
         if (convId.isNotEmpty && _activeConversationId.isEmpty) {
           openConversation(convId);
         }
-        _liveVoiceState = current.copyWith(
+        _setLiveVoiceState(current.copyWith(
           status: 'listening',
           conversationId: convId,
           model: msg['model']?.toString() ?? '',
           liveModel: msg['liveModel']?.toString() ?? '',
-        );
-        notifyListeners();
+        ));
         unawaited(_startLiveMicCapture());
         return;
 
@@ -786,8 +885,7 @@ class AppController extends ChangeNotifier {
         if (b64 != null && b64.isNotEmpty) {
           _liveEchoTailUntil =
               DateTime.now().add(const Duration(milliseconds: 350));
-          _liveVoiceState = current.copyWith(status: 'speaking');
-          notifyListeners();
+          _setLiveVoiceState(current.copyWith(status: 'speaking'));
           if (Platform.isAndroid && _livePlaybackInitialized) {
             try {
               final bytes = base64Decode(b64);
@@ -798,8 +896,7 @@ class AppController extends ChangeNotifier {
         return;
 
       case 'response_done':
-        _liveVoiceState = current.copyWith(status: 'listening');
-        notifyListeners();
+        _setLiveVoiceState(current.copyWith(status: 'listening'));
         if (_activeConversationId.isNotEmpty) {
           _syncConversationQuietly(_activeConversationId);
         }
@@ -811,44 +908,39 @@ class AppController extends ChangeNotifier {
             _audioChannel.invokeMethod('flushLivePlayback');
           } catch (_) {}
         }
-        _liveVoiceState = current.copyWith(
+        _setLiveVoiceState(current.copyWith(
           status: 'listening',
           assistantTranscript: '',
-        );
-        notifyListeners();
+        ));
         return;
 
       case 'user_transcript':
         final next = msg['text'] is String
             ? msg['text'].toString()
             : '${current.userTranscript}${msg['delta']?.toString() ?? ''}';
-        _liveVoiceState = current.copyWith(userTranscript: next);
-        notifyListeners();
+        _setLiveVoiceState(current.copyWith(userTranscript: next));
         return;
 
       case 'assistant_transcript':
         final next = msg['text'] is String
             ? msg['text'].toString()
             : '${current.assistantTranscript}${msg['delta']?.toString() ?? ''}';
-        _liveVoiceState = current.copyWith(assistantTranscript: next);
-        notifyListeners();
+        _setLiveVoiceState(current.copyWith(assistantTranscript: next));
         return;
 
       case 'agent_status':
-        _liveVoiceState = current.copyWith(
+        _setLiveVoiceState(current.copyWith(
           delegating: msg['status'] == 'delegating',
           delegatingPrompt: msg['prompt']?.toString() ?? '',
-        );
-        notifyListeners();
+        ));
         return;
 
       case 'error':
         if (msg['fatal'] == false) return;
-        _liveVoiceState = current.copyWith(
+        _setLiveVoiceState(current.copyWith(
           status: 'error',
           error: msg['error']?.toString() ?? 'Live Voice error',
-        );
-        notifyListeners();
+        ));
         return;
     }
   }
@@ -871,7 +963,7 @@ class AppController extends ChangeNotifier {
       await _liveMicSub?.cancel();
       _liveMicSub = stream.listen((chunk) {
         final curWs = _liveWs;
-        final state = _liveVoiceState;
+        final state = liveVoiceState;
         if (curWs == null ||
             curWs.readyState != WebSocket.open ||
             state == null ||
@@ -894,8 +986,7 @@ class AppController extends ChangeNotifier {
           final echoSuppressed = inEchoWindow && rms < 0.08;
           final level = echoSuppressed ? 0.0 : rms;
           if ((level - state.micLevel).abs() > 0.05) {
-            _liveVoiceState = state.copyWith(micLevel: level);
-            notifyListeners();
+            _setLiveVoiceState(state.copyWith(micLevel: level));
           }
           if (echoSuppressed) {
             final silent = Uint8List(chunk.length);
@@ -907,17 +998,15 @@ class AppController extends ChangeNotifier {
       });
     } catch (e) {
       debugPrint('Live mic stream error: $e');
-      _liveVoiceState = (_liveVoiceState ?? const LiveVoiceState(status: 'error'))
-          .copyWith(status: 'error', error: 'Mic capture failed: $e');
-      notifyListeners();
+      _setLiveVoiceState((liveVoiceState ?? const LiveVoiceState(status: 'error'))
+          .copyWith(status: 'error', error: 'Mic capture failed: $e'));
     }
   }
 
   void toggleLiveCallMute() {
-    final s = _liveVoiceState;
+    final s = liveVoiceState;
     if (s == null) return;
-    _liveVoiceState = s.copyWith(muted: !s.muted, micLevel: 0);
-    notifyListeners();
+    _setLiveVoiceState(s.copyWith(muted: !s.muted, micLevel: 0));
   }
 
   void interruptLiveCall() {
@@ -930,12 +1019,12 @@ class AppController extends ChangeNotifier {
     if (ws != null && ws.readyState == WebSocket.open) {
       ws.add(jsonEncode({'type': 'interrupt'}));
     }
-    if (_liveVoiceState != null) {
-      _liveVoiceState = _liveVoiceState!.copyWith(
+    final s = liveVoiceState;
+    if (s != null) {
+      _setLiveVoiceState(s.copyWith(
         status: 'listening',
         assistantTranscript: '',
-      );
-      notifyListeners();
+      ));
     }
   }
 
@@ -952,10 +1041,9 @@ class AppController extends ChangeNotifier {
     final shouldFlushAudio = _livePlaybackInitialized;
     _livePlaybackInitialized = false;
 
-    if (!keepError || _liveVoiceState?.status != 'error') {
-      _liveVoiceState = null;
+    if (!keepError || liveVoiceState?.status != 'error') {
+      _setLiveVoiceState(null);
     }
-    notifyListeners();
 
     try {
       await micSub?.cancel();
@@ -980,7 +1068,8 @@ class AppController extends ChangeNotifier {
     _models = await _api.fetchModels();
     await _storage.cacheModels(_models);
     await _syncAssistantStateToNative();
-    notifyListeners();
+    _conversationsNotifier.notify();
+    _runtimeNotifier.notify();
   }
 
   Future<List<UserModelOption>> fetchAllModelsForSettings() {
@@ -993,26 +1082,41 @@ class AppController extends ChangeNotifier {
   }
 
   void toggleTheme() {
-    _darkMode = !_darkMode;
-    _storage.setDarkMode(_darkMode);
+    _setDarkModeValue(!darkMode);
+    _storage.setDarkMode(darkMode);
     _syncAssistantStateToNative();
     _syncWindowThemeToNative();
-    notifyListeners();
   }
 
-  void setSidebarWidth(double width) {
-    _sidebarWidth = width.clamp(200.0, 420.0);
-    _storage.setSidebarWidth(_sidebarWidth);
-    notifyListeners();
+  void setSidebarWidth(double width, {bool persist = false}) {
+    final clamped = width.clamp(200.0, 420.0);
+    if (sidebarWidthNotifier.value != clamped) {
+      sidebarWidthNotifier.value = clamped;
+    }
+    if (persist) {
+      _storage.setSidebarWidth(clamped);
+    }
   }
 
-  void setArtifactWidthPct(double pct) {
-    _artifactWidthPct = pct.clamp(24.0, 78.0);
-    _storage.setArtifactWidthPct(_artifactWidthPct);
-    notifyListeners();
+  void persistSidebarWidth() {
+    _storage.setSidebarWidth(sidebarWidthNotifier.value);
   }
 
-  void setComposerInput(String text) {
+  void setArtifactWidthPct(double pct, {bool persist = false}) {
+    final clamped = pct.clamp(24.0, 78.0);
+    if (artifactWidthPctNotifier.value != clamped) {
+      artifactWidthPctNotifier.value = clamped;
+    }
+    if (persist) {
+      _storage.setArtifactWidthPct(clamped);
+    }
+  }
+
+  void persistArtifactWidthPct() {
+    _storage.setArtifactWidthPct(artifactWidthPctNotifier.value);
+  }
+
+  void setComposerInput(String text, {bool external = false}) {
     _composerInput = text;
     final user = _user;
     if (user != null) {
@@ -1025,13 +1129,40 @@ class AppController extends ChangeNotifier {
       } else {
         _newChatDraft = text;
       }
+      _scheduleDraftSave(user.id);
+    }
+    if (external) {
+      _composerTextRevision++;
+      _composerNotifier.notify();
+    }
+  }
+
+  void _scheduleDraftSave(String userId) {
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = Timer(const Duration(milliseconds: 500), () {
+      _draftSaveTimer = null;
       _storage.saveDrafts(
-        user.id,
+        userId,
         byConversation: _draftsByConversation,
         newChat: _newChatDraft,
       );
+      _conversationsNotifier.notify();
+    });
+  }
+
+  void _flushDraftsNow() {
+    if (_draftSaveTimer != null) {
+      _draftSaveTimer!.cancel();
+      _draftSaveTimer = null;
+      final user = _user;
+      if (user != null) {
+        _storage.saveDrafts(
+          user.id,
+          byConversation: _draftsByConversation,
+          newChat: _newChatDraft,
+        );
+      }
     }
-    notifyListeners();
   }
 
   Future<void> selectModel(UserModelOption model) async {
@@ -1062,11 +1193,12 @@ class AppController extends ChangeNotifier {
         permissionPolicy: _permissionPolicy,
       );
       _upsertConversation(updated);
+      _conversationsNotifier.notify();
     } else {
       await _refreshContextPreview();
     }
     await _syncAssistantStateToNative();
-    notifyListeners();
+    _runtimeNotifier.notify();
   }
 
   Future<void> selectThinkingLevel(ThinkingLevel level) async {
@@ -1082,8 +1214,9 @@ class AppController extends ChangeNotifier {
         thinkingLevel: level,
       );
       _upsertConversation(updated);
+      _conversationsNotifier.notify();
     }
-    notifyListeners();
+    _runtimeNotifier.notify();
   }
 
   Future<void> setPermissionPolicy(PermissionPolicy policy) async {
@@ -1096,8 +1229,9 @@ class AppController extends ChangeNotifier {
         permissionPolicy: _permissionPolicy,
       );
       _upsertConversation(updated);
+      _conversationsNotifier.notify();
     }
-    notifyListeners();
+    _runtimeNotifier.notify();
   }
 
   void setSessionMode(String modeId) {
@@ -1113,8 +1247,12 @@ class AppController extends ChangeNotifier {
     if (_creatingNewChat) return;
     _creatingNewChat = true;
     try {
+      _flushDraftsNow();
+      _streamBatcher.clear();
       _activeConversationId = '';
       _messages = [];
+      _newMessageIds.clear();
+      _initialLoadCompleted = true;
       _artifacts = [];
       _activeArtifactId = null;
       _runtimeState = null;
@@ -1122,11 +1260,16 @@ class AppController extends ChangeNotifier {
       _queuedPrompts = [];
       _pendingAttachments = [];
       _composerInput = _newChatDraft;
+      _composerTextRevision++;
       if (_user != null) {
         await _storage.setActiveConversationId(_user!.id, null);
       }
       await _refreshContextPreview();
-      notifyListeners();
+      _conversationsNotifier.notify();
+      _notifyMessagesChanged();
+      _artifactsNotifier.notify();
+      _runtimeNotifier.notify();
+      _composerNotifier.notify();
     } finally {
       _creatingNewChat = false;
     }
@@ -1134,14 +1277,21 @@ class AppController extends ChangeNotifier {
 
   Future<void> openConversation(String convId) async {
     final seq = ++_openSeq;
+    _flushDraftsNow();
+    _streamBatcher.clear();
     _activeConversationId = convId;
     _activeArtifactId = null;
     _pendingAttachments = [];
+    _newMessageIds.clear();
+    _initialLoadCompleted = false;
     _composerInput = _draftsByConversation[convId] ?? '';
+    _composerTextRevision++;
     if (_user != null) {
       await _storage.setActiveConversationId(_user!.id, convId);
     }
-    notifyListeners();
+    _conversationsNotifier.notify();
+    _artifactsNotifier.notify();
+    _composerNotifier.notify();
 
     _ws.send({'type': 'subscribe', 'conversationId': convId});
 
@@ -1149,7 +1299,8 @@ class AppController extends ChangeNotifier {
       final detail = await _api.fetchConversationDetail(convId);
       if (seq != _openSeq || _activeConversationId != convId) return;
       _upsertConversation(detail.conversation);
-      _messages = _mergeMessagesWithLive(_messages, detail.messages, convId);
+      _messages = mergeMessagesWithLive(_messages, detail.messages, convId);
+      _initialLoadCompleted = true;
       _artifacts = detail.artifacts;
       _runtimeState = detail.runtimeState;
       _contextUsage = detail.contextUsage;
@@ -1161,7 +1312,10 @@ class AppController extends ChangeNotifier {
           (progress != null && progress.step != 'ready' && progress.step != 'error')
               ? progress
               : null;
-      notifyListeners();
+      _conversationsNotifier.notify();
+      _notifyMessagesChanged();
+      _artifactsNotifier.notify();
+      _runtimeNotifier.notify();
     } catch (e) {
       debugPrint('Failed to load conversation: $e');
     }
@@ -1173,7 +1327,7 @@ class AppController extends ChangeNotifier {
       _contextUsage = await _api.fetchContextPreview(
         modelEntryId: _selectedModelId,
       );
-      notifyListeners();
+      _runtimeNotifier.notify();
     } catch (_) {}
   }
 
@@ -1197,7 +1351,7 @@ class AppController extends ChangeNotifier {
       filePath: filePath,
     );
     _pendingAttachments = [..._pendingAttachments, staged];
-    notifyListeners();
+    _composerNotifier.notify();
 
     if (_activeConversationId.isNotEmpty) {
       await _uploadPendingAttachment(_activeConversationId, staged);
@@ -1223,14 +1377,14 @@ class AppController extends ChangeNotifier {
       _pendingAttachments = _pendingAttachments
           .map((p) => p.localId == item.localId ? updated : p)
           .toList();
-      notifyListeners();
+      _composerNotifier.notify();
       return updated;
     } catch (e) {
       final errored = item.copyWith(status: 'error', error: e.toString());
       _pendingAttachments = _pendingAttachments
           .map((p) => p.localId == item.localId ? errored : p)
           .toList();
-      notifyListeners();
+      _composerNotifier.notify();
       return errored;
     }
   }
@@ -1238,7 +1392,7 @@ class AppController extends ChangeNotifier {
   void removePendingAttachment(String localId) {
     _pendingAttachments =
         _pendingAttachments.where((p) => p.localId != localId).toList();
-    notifyListeners();
+    _composerNotifier.notify();
   }
 
   Future<void> sendPrompt(
@@ -1261,12 +1415,14 @@ class AppController extends ChangeNotifier {
       );
       convId = conv.id;
       _activeConversationId = convId;
+      _initialLoadCompleted = true;
       _upsertConversation(conv);
       if (_user != null) {
         await _storage.setActiveConversationId(_user!.id, convId);
       }
       _ws.send({'type': 'subscribe', 'conversationId': convId});
-      notifyListeners();
+      _conversationsNotifier.notify();
+      _runtimeNotifier.notify();
     }
 
     // Upload any staged attachments
@@ -1282,9 +1438,9 @@ class AppController extends ChangeNotifier {
       }
     }
 
-    setComposerInput('');
     _pendingAttachments = [];
-    notifyListeners();
+    setComposerInput('', external: true);
+    _flushDraftsNow();
 
     _ws.ensureConnected();
     _ws.send({
@@ -1326,7 +1482,7 @@ class AppController extends ChangeNotifier {
   Future<void> togglePinConversation(Conversation conv) async {
     final updated = await _api.patchConversation(conv.id, pinned: !conv.pinned);
     _upsertConversation(updated);
-    notifyListeners();
+    _conversationsNotifier.notify();
   }
 
   String shareUrlForToken(String token) => _api.shareUrlForToken(token);
@@ -1346,7 +1502,7 @@ class AppController extends ChangeNotifier {
       oneTime: oneTime,
     );
     _upsertConversation(updated);
-    notifyListeners();
+    _conversationsNotifier.notify();
     return updated;
   }
 
@@ -1358,7 +1514,7 @@ class AppController extends ChangeNotifier {
 
   void upsertConversationFromExternal(Conversation updated) {
     _upsertConversation(updated);
-    notifyListeners();
+    _conversationsNotifier.notify();
   }
 
   Future<void> deleteConversation(String convId) async {
@@ -1371,7 +1527,7 @@ class AppController extends ChangeNotifier {
         await startNewChat();
       }
     } else {
-      notifyListeners();
+      _conversationsNotifier.notify();
     }
   }
 
@@ -1380,7 +1536,7 @@ class AppController extends ChangeNotifier {
     final updated = await _api.endChatSession(_activeConversationId);
     _upsertConversation(updated);
     showToast('Chat container stopped');
-    notifyListeners();
+    _conversationsNotifier.notify();
   }
 
   Future<void> compactActiveConversation() async {
@@ -1389,7 +1545,8 @@ class AppController extends ChangeNotifier {
     _upsertConversation(res.conversation);
     _contextUsage = res.usage;
     showToast('Context compacted');
-    notifyListeners();
+    _conversationsNotifier.notify();
+    _runtimeNotifier.notify();
   }
 
   Future<void> regenerateMessage(ChatMessage assistantMsg) async {
@@ -1404,11 +1561,12 @@ class AppController extends ChangeNotifier {
       }
     }
     if (prevUser == null) return;
+    _streamBatcher.clear();
     _messages = await _api.truncateConversationMessages(
       _activeConversationId,
       assistantMsg.createdAt,
     );
-    notifyListeners();
+    _notifyMessagesChanged();
     _ws.send({
       'type': 'send_prompt',
       'conversationId': _activeConversationId,
@@ -1424,22 +1582,23 @@ class AppController extends ChangeNotifier {
 
   Future<void> editUserMessage(ChatMessage userMsg, String newText) async {
     if (_activeConversationId.isEmpty) return;
+    _streamBatcher.clear();
     _messages = await _api.truncateConversationMessages(
       _activeConversationId,
       userMsg.createdAt,
     );
-    notifyListeners();
+    _notifyMessagesChanged();
     await sendPrompt(newText);
   }
 
   void openArtifact(ArtifactItem artifact) {
     _activeArtifactId = artifact.id;
-    notifyListeners();
+    _artifactsNotifier.notify();
   }
 
   void closeArtifact() {
     _activeArtifactId = null;
-    notifyListeners();
+    _artifactsNotifier.notify();
   }
 
   Future<void> refreshArtifact(String artifactId) async {
@@ -1447,7 +1606,7 @@ class AppController extends ChangeNotifier {
     final fresh =
         await _api.fetchArtifactDetail(_activeConversationId, artifactId);
     _upsertArtifact(fresh);
-    notifyListeners();
+    _artifactsNotifier.notify();
   }
 
   String workspaceDownloadUrl(String conversationId, String path) =>
@@ -1458,11 +1617,9 @@ class AppController extends ChangeNotifier {
 
   void showToast(String message) {
     _toastTimer?.cancel();
-    _toastMessage = message;
-    notifyListeners();
+    toastNotifier.value = message;
     _toastTimer = Timer(const Duration(seconds: 3), () {
-      _toastMessage = null;
-      notifyListeners();
+      toastNotifier.value = null;
     });
   }
 
@@ -1473,9 +1630,11 @@ class AppController extends ChangeNotifier {
         'conversationId': _activeConversationId,
       });
     }
-    // Sync conversation list and active thread on connect/reconnect
-    // so chats started or updated on web appear immediately.
-    unawaited(syncFromBackground(quiet: true));
+    // Sync on reconnect (or if workspace hasn't loaded yet) so missed events
+    // while disconnected are reconciled without redundant initial fetches.
+    if (isReconnect || _conversations.isEmpty) {
+      unawaited(syncFromBackground(quiet: true));
+    }
   }
 
   Future<void> _syncConversationQuietly(String convId) async {
@@ -1483,14 +1642,97 @@ class AppController extends ChangeNotifier {
     try {
       final detail = await _api.fetchConversationDetail(convId);
       if (_activeConversationId != convId) return;
-      _messages = _mergeMessagesWithLive(_messages, detail.messages, convId);
-      _artifacts = detail.artifacts;
-      _runtimeState = detail.runtimeState;
-      if (detail.contextUsage != null) _contextUsage = detail.contextUsage;
-      _upsertConversation(detail.conversation);
-      notifyListeners();
+      _flushPendingStreamUpdates(notify: false);
+
+      final mergedMessages =
+          mergeMessagesWithLive(_messages, detail.messages, convId);
+      final messagesChanged = !_listsIdenticalOrEqual(_messages, mergedMessages);
+      if (messagesChanged) {
+        _messages = mergedMessages;
+        _notifyMessagesChanged();
+      }
+
+      final prevArtById = {for (final a in _artifacts) a.id: a};
+      final mergedArtifacts = detail.artifacts
+          .map((a) {
+            final prev = prevArtById[a.id];
+            return (prev != null && prev == a) ? prev : a;
+          })
+          .toList();
+      if (!_listsIdenticalOrEqual(_artifacts, mergedArtifacts)) {
+        _artifacts = mergedArtifacts;
+        _artifactsNotifier.notify();
+      }
+
+      var runtimeChanged = false;
+      if (_runtimeState != detail.runtimeState) {
+        _runtimeState = detail.runtimeState;
+        runtimeChanged = true;
+      }
+      if (detail.contextUsage != null && _contextUsage != detail.contextUsage) {
+        _contextUsage = detail.contextUsage;
+        runtimeChanged = true;
+      }
+      if (runtimeChanged) {
+        _lastIsStreaming = isStreaming;
+        _runtimeNotifier.notify();
+      }
+
+      final prevConv = activeConversation;
+      if (prevConv != detail.conversation) {
+        _upsertConversation(detail.conversation);
+        _conversationsNotifier.notify();
+      }
     } catch (_) {}
   }
+
+  void _flushPendingStreamUpdates({bool notify = true}) {
+    final updated = _streamBatcher.applyTo(_messages);
+    if (updated != null) {
+      _messages = updated;
+      if (notify) {
+        _notifyMessagesChanged();
+      } else {
+        _syncStreamingFlag();
+      }
+    }
+  }
+
+  void _updateMessageAt(
+    String messageId,
+    ChatMessage Function(ChatMessage current) transform,
+  ) {
+    if (_messages.isEmpty) return;
+    final idx = _messages.last.id == messageId
+        ? _messages.length - 1
+        : _messages.indexWhere((m) => m.id == messageId);
+    if (idx < 0) return;
+    final current = _messages[idx];
+    final updated = transform(current);
+    if (identical(updated, current)) return;
+    final next = List<ChatMessage>.of(_messages);
+    next[idx] = updated;
+    _messages = next;
+  }
+
+  @visibleForTesting
+  void setSessionForTest({
+    required UserPublic user,
+    String activeConversationId = '',
+    List<ChatMessage> messages = const [],
+  }) {
+    _user = user;
+    _initialized = true;
+    _activeConversationId = activeConversationId;
+    _messages = messages;
+    _initialLoadCompleted = true;
+    _authNotifier.notify();
+    _conversationsNotifier.notify();
+    _notifyMessagesChanged();
+  }
+
+  @visibleForTesting
+  void handleWsMessageForTest(Map<String, dynamic> msg) => _handleWsMessage(msg);
 
   void _handleWsMessage(Map<String, dynamic> msg) {
     final type = msg['type']?.toString();
@@ -1498,24 +1740,26 @@ class AppController extends ChangeNotifier {
       case 'conversation_updated':
         final conv =
             Conversation.fromJson(msg['conversation'] as Map<String, dynamic>);
-        if (conv.id == _activeConversationId) {
+        if (conv.id == _activeConversationId &&
+            _permissionPolicy != conv.permissionPolicy) {
           _permissionPolicy = conv.permissionPolicy;
+          _runtimeNotifier.notify();
         }
         _upsertConversation(conv);
-        notifyListeners();
+        _conversationsNotifier.notify();
         return;
 
       case 'conversation_running':
         final convId = msg['conversationId']?.toString() ?? '';
         final running = msg['running'] as bool? ?? false;
-        final known = _conversations.any((c) => c.id == convId);
-        if (!known && convId.isNotEmpty) {
+        final idx = _conversations.indexWhere((c) => c.id == convId);
+        if (idx < 0 && convId.isNotEmpty) {
           unawaited(syncFromBackground(quiet: true));
-        } else {
-          _conversations = _conversations
-              .map((c) => c.id == convId ? c.copyWith(isRunning: running) : c)
-              .toList();
-          notifyListeners();
+        } else if (idx >= 0 && _conversations[idx].isRunning != running) {
+          final next = List<Conversation>.of(_conversations);
+          next[idx] = next[idx].copyWith(isRunning: running);
+          _conversations = next;
+          _conversationsNotifier.notify();
         }
         return;
 
@@ -1523,9 +1767,13 @@ class AppController extends ChangeNotifier {
         final incoming =
             ChatMessage.fromJson(msg['message'] as Map<String, dynamic>);
         if (incoming.conversationId != _activeConversationId) return;
+        _flushPendingStreamUpdates(notify: false);
         final replace = msg['replace'] as bool? ?? false;
         final idx = _messages.indexWhere((m) => m.id == incoming.id);
         if (idx < 0) {
+          if (_initialLoadCompleted) {
+            _newMessageIds.add(incoming.id);
+          }
           _messages = [..._messages, incoming];
         } else {
           final existing = _messages[idx];
@@ -1535,11 +1783,11 @@ class AppController extends ChangeNotifier {
               existing.completenessScore > incoming.completenessScore) {
             return;
           }
-          final next = [..._messages];
+          final next = List<ChatMessage>.of(_messages);
           next[idx] = incoming;
           _messages = next;
         }
-        notifyListeners();
+        _notifyMessagesChanged();
         return;
 
       case 'container_progress':
@@ -1553,18 +1801,18 @@ class AppController extends ChangeNotifier {
           _progressClearTimer = Timer(const Duration(milliseconds: 1100), () {
             if (_containerProgress?.step == 'ready') {
               _containerProgress = null;
-              notifyListeners();
+              _runtimeNotifier.notify();
             }
           });
         }
-        notifyListeners();
+        _runtimeNotifier.notify();
         return;
 
       case 'context_usage':
         if (msg['conversationId']?.toString() == _activeConversationId) {
           _contextUsage = ConversationContextUsage.fromJson(
               msg['usage'] as Map<String, dynamic>);
-          notifyListeners();
+          _runtimeNotifier.notify();
         }
         return;
 
@@ -1577,7 +1825,7 @@ class AppController extends ChangeNotifier {
                   .map(QueuedPromptItem.fromJson)
                   .toList()
               : [];
-          notifyListeners();
+          _runtimeNotifier.notify();
         }
         return;
 
@@ -1598,7 +1846,8 @@ class AppController extends ChangeNotifier {
             _containerProgress = null;
           }
         }
-        notifyListeners();
+        _lastIsStreaming = isStreaming;
+        _runtimeNotifier.notify();
         return;
 
       case 'message_created':
@@ -1606,35 +1855,43 @@ class AppController extends ChangeNotifier {
             ChatMessage.fromJson(msg['message'] as Map<String, dynamic>);
         if (incoming.conversationId != _activeConversationId) return;
         if (!_messages.any((m) => m.id == incoming.id)) {
+          if (_initialLoadCompleted) {
+            _newMessageIds.add(incoming.id);
+          }
           _messages = [..._messages, incoming];
+          _notifyMessagesChanged();
         }
-        notifyListeners();
         return;
 
       case 'artifact_updated':
         if (msg['conversationId']?.toString() != _activeConversationId) return;
+        _flushPendingStreamUpdates(notify: false);
         final art =
             ArtifactItem.fromJson(msg['artifact'] as Map<String, dynamic>);
         _upsertArtifact(art);
         final msgId = msg['messageId']?.toString();
         if (msgId != null && msgId.isNotEmpty) {
-          _messages = _messages.map((m) {
-            if (m.id != msgId) return m;
-            final blocks = [...m.blocks];
-            if (!blocks.any((b) => b.type == 'artifact' && b.artifactId == art.id)) {
-              blocks.add(MessageBlock(
+          var updatedMessage = false;
+          _updateMessageAt(msgId, (m) {
+            if (m.blocks.any((b) => b.type == 'artifact' && b.artifactId == art.id)) {
+              return m;
+            }
+            updatedMessage = true;
+            return m.copyWith(blocks: [
+              ...m.blocks,
+              MessageBlock(
                 id: 'blk_art_${art.id}',
                 type: 'artifact',
                 artifactId: art.id,
-              ));
-            }
-            return m.copyWith(blocks: blocks);
-          }).toList();
+              ),
+            ]);
+          });
+          if (updatedMessage) _notifyMessagesChanged();
         }
         if (msg['focus'] == true) {
           _activeArtifactId = art.id;
         }
-        notifyListeners();
+        _artifactsNotifier.notify();
         return;
 
       case 'turn_delta':
@@ -1642,29 +1899,12 @@ class AppController extends ChangeNotifier {
         final messageId = msg['messageId']?.toString() ?? '';
         final deltaType = msg['deltaType']?.toString() ?? 'text';
         final delta = msg['delta']?.toString() ?? '';
-        _messages = _messages.map((m) {
-          if (m.id != messageId) return m;
-          final blocks = [...m.blocks];
-          final blockType = deltaType == 'thought' ? 'thought' : 'text';
-          if (blocks.isNotEmpty && blocks.last.type == blockType) {
-            blocks[blocks.length - 1] =
-                blocks.last.copyWith(text: blocks.last.text + delta);
-          } else {
-            blocks.add(MessageBlock(
-              id: 'blk_${DateTime.now().microsecondsSinceEpoch}',
-              type: blockType,
-              text: delta,
-            ));
-          }
-          if (deltaType == 'thought') {
-            return m.copyWith(
-              thought: (m.thought ?? '') + delta,
-              blocks: blocks,
-            );
-          }
-          return m.copyWith(content: m.content + delta, blocks: blocks);
-        }).toList();
-        notifyListeners();
+        _streamBatcher.enqueueTextDelta(
+          messageId: messageId,
+          deltaType: deltaType,
+          delta: delta,
+          onFlush: _flushPendingStreamUpdates,
+        );
         return;
 
       case 'tool_call_update':
@@ -1672,65 +1912,47 @@ class AppController extends ChangeNotifier {
         final messageId = msg['messageId']?.toString() ?? '';
         final toolCall =
             ToolCallItem.fromJson(msg['toolCall'] as Map<String, dynamic>);
-        _messages = _messages.map((m) {
-          if (m.id != messageId) return m;
-          final list = [...m.toolCalls];
-          final idx =
-              list.indexWhere((t) => t.toolCallId == toolCall.toolCallId);
-          if (idx >= 0) {
-            list[idx] = toolCall;
-          } else {
-            list.add(toolCall);
-          }
-          final blocks = [...m.blocks];
-          if (!blocks.any(
-              (b) => b.type == 'tool_call' && b.toolCallId == toolCall.toolCallId)) {
-            blocks.add(MessageBlock(
-              id: 'blk_tc_${toolCall.toolCallId}',
-              type: 'tool_call',
-              toolCallId: toolCall.toolCallId,
-            ));
-          }
-          return m.copyWith(toolCalls: list, blocks: blocks);
-        }).toList();
-        notifyListeners();
+        _streamBatcher.enqueueToolCallUpdate(
+          messageId: messageId,
+          toolCall: toolCall,
+          onFlush: _flushPendingStreamUpdates,
+        );
         return;
 
       case 'plan_update':
         if (msg['conversationId']?.toString() != _activeConversationId) return;
+        _flushPendingStreamUpdates(notify: false);
         final messageId = msg['messageId']?.toString() ?? '';
         final rawPlan = msg['plan'] as List? ?? const [];
         final plan = rawPlan
             .whereType<Map<String, dynamic>>()
             .map(PlanEntryItem.fromJson)
             .toList();
-        _messages = _messages
-            .map((m) => m.id == messageId ? m.copyWith(plan: plan) : m)
-            .toList();
-        notifyListeners();
+        _updateMessageAt(messageId, (m) => m.copyWith(plan: plan));
+        _notifyMessagesChanged();
         return;
 
       case 'permission_request':
         if (msg['conversationId']?.toString() != _activeConversationId) return;
+        _flushPendingStreamUpdates(notify: false);
         final messageId = msg['messageId']?.toString() ?? '';
         final perm = PermissionRequestItem.fromJson(
             msg['permission'] as Map<String, dynamic>);
-        _messages = _messages
-            .map((m) => m.id == messageId
-                ? m.copyWith(permissions: [...m.permissions, perm])
-                : m)
-            .toList();
-        notifyListeners();
+        _updateMessageAt(
+          messageId,
+          (m) => m.copyWith(permissions: [...m.permissions, perm]),
+        );
+        _notifyMessagesChanged();
         return;
 
       case 'permission_resolved':
         if (msg['conversationId']?.toString() != _activeConversationId) return;
+        _flushPendingStreamUpdates(notify: false);
         final messageId = msg['messageId']?.toString() ?? '';
         final requestId = msg['requestId']?.toString() ?? '';
         final status = msg['status']?.toString() ?? 'resolved';
         final selectedOptionId = msg['selectedOptionId']?.toString();
-        _messages = _messages.map((m) {
-          if (m.id != messageId) return m;
+        _updateMessageAt(messageId, (m) {
           return m.copyWith(
             permissions: m.permissions
                 .map((p) => p.requestId == requestId
@@ -1739,8 +1961,8 @@ class AppController extends ChangeNotifier {
                     : p)
                 .toList(),
           );
-        }).toList();
-        notifyListeners();
+        });
+        _notifyMessagesChanged();
         return;
 
       case 'acp_trace':
@@ -1748,25 +1970,26 @@ class AppController extends ChangeNotifier {
         final messageId = msg['messageId']?.toString() ?? '';
         final entry =
             AcpTraceEntry.fromJson(msg['entry'] as Map<String, dynamic>);
-        _messages = _messages
-            .map((m) =>
-                m.id == messageId ? m.copyWith(trace: [...m.trace, entry]) : m)
-            .toList();
-        notifyListeners();
+        _streamBatcher.enqueueTraceEntry(
+          messageId: messageId,
+          entry: entry,
+          onFlush: _flushPendingStreamUpdates,
+        );
         return;
 
       case 'turn_complete':
         if (msg['conversationId']?.toString() != _activeConversationId) return;
+        _flushPendingStreamUpdates(notify: false);
         final messageId = msg['messageId']?.toString() ?? '';
-        _messages = _messages.map((m) {
-          if (m.id != messageId) return m;
-          return m.copyWith(
+        _updateMessageAt(
+          messageId,
+          (m) => m.copyWith(
             isStreaming: false,
             stopReason: msg['stopReason']?.toString(),
             error: msg['error']?.toString() ?? m.error,
-          );
-        }).toList();
-        notifyListeners();
+          ),
+        );
+        _notifyMessagesChanged();
         return;
     }
   }
@@ -1798,7 +2021,8 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  List<ChatMessage> _mergeMessagesWithLive(
+  @visibleForTesting
+  static List<ChatMessage> mergeMessagesWithLive(
     List<ChatMessage> prev,
     List<ChatMessage> incoming,
     String conversationId,
@@ -1809,11 +2033,15 @@ class AppController extends ChangeNotifier {
     }
     final merged = incoming.map((m) {
       final existing = prevMap[m.id];
-      if (existing != null &&
-          existing.isStreaming &&
-          m.isStreaming &&
-          existing.completenessScore > m.completenessScore) {
-        return existing;
+      if (existing != null) {
+        if (existing == m) {
+          return existing;
+        }
+        if (existing.isStreaming &&
+            m.isStreaming &&
+            existing.completenessScore > m.completenessScore) {
+          return existing;
+        }
       }
       return m;
     }).toList();
@@ -1830,13 +2058,30 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _flushDraftsNow();
+    _streamBatcher.clear();
     _progressClearTimer?.cancel();
     _toastTimer?.cancel();
     _syncTimer?.cancel();
-    _dictationRecorder.dispose();
+    _draftSaveTimer?.cancel();
+    if (_dictationRecorder != null) {
+      unawaited(_dictationRecorder!.dispose().catchError((_) {}));
+    }
     unawaited(stopLiveVoiceCall());
     _ws.dispose();
     _api.close();
+    _authNotifier.dispose();
+    _assistantNotifier.dispose();
+    _conversationsNotifier.dispose();
+    _messagesNotifier.dispose();
+    _artifactsNotifier.dispose();
+    _runtimeNotifier.dispose();
+    _composerNotifier.dispose();
+    darkModeNotifier.dispose();
+    sidebarWidthNotifier.dispose();
+    artifactWidthPctNotifier.dispose();
+    liveVoiceNotifier.dispose();
+    toastNotifier.dispose();
     super.dispose();
   }
 }

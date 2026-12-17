@@ -7,15 +7,19 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ensemble_client/main.dart';
 import 'package:ensemble_client/models/ensemble_types.dart';
+import 'package:ensemble_client/screens/workspace_screen.dart';
 import 'package:ensemble_client/services/ensemble_api_client.dart';
 import 'package:ensemble_client/services/storage_service.dart';
 import 'package:ensemble_client/state/app_controller.dart';
+import 'package:ensemble_client/state/streaming_update_batcher.dart';
 import 'package:ensemble_client/theme/ensemble_theme.dart';
+import 'package:ensemble_client/widgets/composer.dart';
 import 'package:ensemble_client/widgets/markdown_renderer.dart';
 import 'package:ensemble_client/widgets/message_item.dart';
 import 'package:ensemble_client/widgets/model_picker.dart';
 import 'package:ensemble_client/widgets/share_dialog.dart';
 import 'package:ensemble_client/widgets/sidebar.dart';
+import 'package:ensemble_client/widgets/spring_animations.dart';
 import 'package:ensemble_client/widgets/workspace_panel.dart';
 
 void main() {
@@ -460,5 +464,420 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
       find.ancestor(of: titleFinder, matching: find.byType(InkWell)).first,
     );
     expect(rowAfter.height, equals(rowBefore.height));
+  });
+
+  test('EnsembleTokens and cached ThemeData compare equal and reuse instances', () {
+    expect(EnsembleTokens.dark, equals(EnsembleTokens.dark.copyWith()));
+    expect(EnsembleTokens.dark.hashCode, equals(EnsembleTokens.dark.copyWith().hashCode));
+    expect(EnsembleTokens.light, isNot(equals(EnsembleTokens.dark)));
+
+    final darkA = buildEnsembleTheme(dark: true);
+    final darkB = buildEnsembleTheme(dark: true);
+    final lightA = buildEnsembleTheme(dark: false);
+    final lightB = buildEnsembleTheme(dark: false);
+
+    expect(identical(darkA, darkB), isTrue);
+    expect(identical(lightA, lightB), isTrue);
+    expect(darkA, equals(darkB));
+    expect(lightA, equals(lightB));
+  });
+
+  test('StreamingUpdateBatcher coalesces deltas per frame and updates only target message', () {
+    void Function()? pendingFrame;
+    final batcher = StreamingUpdateBatcher(
+      scheduleFrame: (cb) {
+        pendingFrame = cb;
+      },
+    );
+
+    const untouched = ChatMessage(
+      id: 'm_prev',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'user',
+      content: 'Hello',
+      createdAt: 1000,
+    );
+    const streaming = ChatMessage(
+      id: 'm_cur',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: '',
+      isStreaming: true,
+      createdAt: 1001,
+    );
+
+    var messages = <ChatMessage>[untouched, streaming];
+    var flushes = 0;
+    void onFlush() {
+      flushes++;
+      final next = batcher.applyTo(messages);
+      if (next != null) messages = next;
+    }
+
+    batcher.enqueueTextDelta(
+      messageId: 'm_cur',
+      deltaType: 'thought',
+      delta: 'Plan ',
+      onFlush: onFlush,
+    );
+    batcher.enqueueTextDelta(
+      messageId: 'm_cur',
+      deltaType: 'thought',
+      delta: 'step.',
+      onFlush: onFlush,
+    );
+    batcher.enqueueToolCallUpdate(
+      messageId: 'm_cur',
+      toolCall: const ToolCallItem(
+        toolCallId: 'tc1',
+        title: 'Reading',
+        status: 'in_progress',
+      ),
+      onFlush: onFlush,
+    );
+    batcher.enqueueToolCallUpdate(
+      messageId: 'm_cur',
+      toolCall: const ToolCallItem(
+        toolCallId: 'tc1',
+        title: 'Read done',
+        status: 'completed',
+      ),
+      onFlush: onFlush,
+    );
+    batcher.enqueueTextDelta(
+      messageId: 'm_cur',
+      deltaType: 'text',
+      delta: 'Hi ',
+      onFlush: onFlush,
+    );
+    batcher.enqueueTextDelta(
+      messageId: 'm_cur',
+      deltaType: 'text',
+      delta: 'there!',
+      onFlush: onFlush,
+    );
+    batcher.enqueueTraceEntry(
+      messageId: 'm_cur',
+      entry: const AcpTraceEntry(
+        timestamp: 1,
+        direction: 'in',
+        method: 'delta',
+        summary: 'ok',
+      ),
+      onFlush: onFlush,
+    );
+
+    expect(pendingFrame, isNotNull);
+    expect(flushes, 0);
+
+    pendingFrame!.call();
+    expect(flushes, 1);
+    expect(identical(messages[0], untouched), isTrue);
+    expect(messages[1].thought, 'Plan step.');
+    expect(messages[1].content, 'Hi there!');
+    expect(messages[1].toolCalls.length, 1);
+    expect(messages[1].toolCalls.first.status, 'completed');
+    expect(messages[1].trace.length, 1);
+    expect(messages[1].blocks.map((b) => b.type).toList(), [
+      'thought',
+      'tool_call',
+      'text',
+    ]);
+  });
+
+  test('AppController scopes typing and sidebar resize without global notify', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final ctrl = AppController(storage: storage);
+    addTearDown(ctrl.dispose);
+
+    var msgNotifies = 0;
+    var convNotifies = 0;
+    var composerNotifies = 0;
+    var runtimeNotifies = 0;
+    var widthNotifies = 0;
+
+    ctrl.messagesListenable.addListener(() => msgNotifies++);
+    ctrl.conversationsListenable.addListener(() => convNotifies++);
+    ctrl.composerListenable.addListener(() => composerNotifies++);
+    ctrl.runtimeListenable.addListener(() => runtimeNotifies++);
+    ctrl.sidebarWidthNotifier.addListener(() => widthNotifies++);
+
+    ctrl.setComposerInput('a');
+    ctrl.setComposerInput('ab');
+    ctrl.setComposerInput('abc');
+    expect(ctrl.composerInput, 'abc');
+    expect(msgNotifies, 0);
+    expect(convNotifies, 0);
+    expect(composerNotifies, 0);
+    expect(runtimeNotifies, 0);
+
+    ctrl.setSidebarWidth(310);
+    expect(ctrl.sidebarWidth, 310);
+    expect(widthNotifies, 1);
+    expect(msgNotifies, 0);
+    expect(convNotifies, 0);
+    expect(storage.getSidebarWidth(), 260.0);
+
+    ctrl.persistSidebarWidth();
+    expect(storage.getSidebarWidth(), 310.0);
+  });
+
+  test('MarkdownParseCache caches ASTs and splitStableMarkdownPrefix isolates streaming tail', () {
+    final cache = MarkdownParseCache(maxEntries: 4);
+    final a1 = cache.parse('# Heading\n\nHello **world**');
+    final a2 = cache.parse('# Heading\n\nHello **world**');
+    expect(identical(a1, a2), isTrue);
+    expect(cache.parseCount, 1);
+
+    final prefixBlock = List.filled(6, 'This is a completed paragraph with enough text to pass the prefix threshold.').join('\n\n');
+    final streaming = '$prefixBlock\n\n```dart\nvoid main() {\n  print("ok");\n}\n```\n\nActive streaming tail';
+    final split = splitStableMarkdownPrefix(streaming);
+    expect(split.stablePrefix, isNotEmpty);
+    expect(split.tail, 'Active streaming tail');
+    expect(split.stablePrefix + split.tail, streaming);
+
+    // Must not split inside an unclosed code fence.
+    final unclosedFence = '$prefixBlock\n\n```dart\nfirst line\n\nsecond line still in fence';
+    final splitFence = splitStableMarkdownPrefix(unclosedFence);
+    expect(splitFence.tail, contains('second line still in fence'));
+  });
+
+  testWidgets('MessageItemView skips rebuilds when message is unchanged', (tester) async {
+    MarkdownParseCache.shared.clear();
+    const msg = ChatMessage(
+      id: 'm_cached',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: 'Cached **markdown** reply with `code`',
+      createdAt: 1700000000000,
+    );
+
+    Widget buildHost(List<ArtifactItem> artifacts) {
+      return MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: Scaffold(
+          body: MessageItemView(
+            key: const ValueKey('m_cached'),
+            message: msg,
+            modelIcon: ModelIconKey.gemini,
+            artifacts: artifacts,
+            activeArtifactId: null,
+            tasksEnabled: false,
+            resolveDownloadUrl: (_, p) => p,
+            fetchBytes: (_) async => Uint8List(0),
+            onOpenArtifact: (_) {},
+            onResolvePermission: (_, {optionId, cancelled = false}) {},
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(buildHost(const []));
+    await tester.pumpAndSettle();
+    final parsesAfterFirst = MarkdownParseCache.shared.parseCount;
+    expect(parsesAfterFirst, 1);
+
+    // Pump again with an unrelated artifact list instance and equal message.
+    await tester.pumpWidget(buildHost(const [
+      ArtifactItem(
+        id: 'art_unrelated',
+        conversationId: 'c1',
+        userId: 'u1',
+        title: 'Other',
+        filePath: 'other.txt',
+        type: 'code',
+        content: 'x',
+        version: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      ),
+    ]));
+    await tester.pump();
+    expect(MarkdownParseCache.shared.parseCount, parsesAfterFirst);
+  });
+
+  test('mergeMessagesWithLive preserves existing ChatMessage identity when equal', () {
+    final existing = ChatMessage(
+      id: 'm1',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: 'Same text',
+      blocks: const [MessageBlock(id: 'b1', type: 'text', text: 'Same text')],
+      createdAt: 1700000000000,
+    );
+    final incomingCopy = ChatMessage(
+      id: 'm1',
+      conversationId: 'c1',
+      userId: 'u1',
+      role: 'assistant',
+      content: 'Same text',
+      blocks: const [MessageBlock(id: 'b1', type: 'text', text: 'Same text')],
+      createdAt: 1700000000000,
+    );
+
+    final merged = AppController.mergeMessagesWithLive(
+      [existing],
+      [incomingCopy],
+      'c1',
+    );
+    expect(merged.length, 1);
+    expect(identical(merged.first, existing), isTrue);
+  });
+
+  testWidgets('ComposerBox preserves state and focus across empty-to-docked transition', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final ctrl = AppController(storage: storage);
+    addTearDown(ctrl.dispose);
+
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 't@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c1',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: WorkspaceScreen(controller: ctrl),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final composerFinder = find.byType(ComposerBox);
+    expect(composerFinder, findsOneWidget);
+    final stateBefore = tester.state(composerFinder);
+
+    final textFieldFinder = find.descendant(
+      of: composerFinder,
+      matching: find.byType(TextField),
+    );
+    await tester.tap(textFieldFinder);
+    await tester.pump();
+    await tester.enterText(textFieldFinder, 'First prompt');
+    await tester.pump();
+
+    final editableBefore = tester.widget<EditableText>(
+      find.descendant(of: textFieldFinder, matching: find.byType(EditableText)),
+    );
+    expect(editableBefore.focusNode.hasFocus, isTrue);
+
+    ctrl.handleWsMessageForTest({
+      'type': 'message_created',
+      'conversationId': 'c1',
+      'message': {
+        'id': 'm1',
+        'conversationId': 'c1',
+        'userId': 'u1',
+        'role': 'user',
+        'content': 'First prompt',
+        'createdAt': 1700000000001,
+      },
+    });
+    await tester.pumpAndSettle();
+
+    expect(find.text('First prompt'), findsWidgets);
+    expect(identical(tester.state(composerFinder), stateBefore), isTrue);
+    final editableAfter = tester.widget<EditableText>(
+      find.descendant(of: textFieldFinder, matching: find.byType(EditableText)),
+    );
+    expect(editableAfter.focusNode.hasFocus, isTrue);
+  });
+
+  test('AppController only flags post-load messages for entrance animation', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final ctrl = AppController(storage: storage);
+    addTearDown(ctrl.dispose);
+
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 't@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c1',
+      messages: const [
+        ChatMessage(
+          id: 'm_hist',
+          conversationId: 'c1',
+          userId: 'u1',
+          role: 'user',
+          content: 'Historical message',
+          createdAt: 1000,
+        ),
+      ],
+    );
+
+    expect(ctrl.shouldAnimateMessageEntrance('m_hist'), isFalse);
+
+    ctrl.handleWsMessageForTest({
+      'type': 'message_created',
+      'conversationId': 'c1',
+      'message': {
+        'id': 'm_new',
+        'conversationId': 'c1',
+        'userId': 'u1',
+        'role': 'assistant',
+        'content': 'New reply',
+        'createdAt': 2000,
+      },
+    });
+
+    expect(ctrl.shouldAnimateMessageEntrance('m_new'), isTrue);
+    ctrl.markMessageEntrancePlayed('m_new');
+    expect(ctrl.shouldAnimateMessageEntrance('m_new'), isFalse);
+  });
+
+  testWidgets('SpringTapScale responds immediately on pointer down and Theme uses NoSplash', (tester) async {
+    final theme = buildEnsembleTheme(dark: true);
+    expect(theme.splashFactory, equals(NoSplash.splashFactory));
+
+    var tapped = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: Center(
+            child: SpringTapScale(
+              scaleDown: 0.9,
+              onTap: () => tapped++,
+              child: const SizedBox(width: 80, height: 40, child: Text('Tap')),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final scaleFinder = find.descendant(
+      of: find.byType(SpringTapScale),
+      matching: find.byType(ScaleTransition),
+    );
+    final gesture = await tester.startGesture(tester.getCenter(find.text('Tap')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    final transDown = tester.widget<ScaleTransition>(scaleFinder);
+    expect(transDown.scale.value, lessThan(1.0));
+
+    await gesture.up();
+    await tester.pumpAndSettle();
+    final transUp = tester.widget<ScaleTransition>(scaleFinder);
+    expect(transUp.scale.value, closeTo(1.0, 0.01));
+    expect(tapped, 1);
   });
 }
