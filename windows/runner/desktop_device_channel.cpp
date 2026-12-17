@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <string>
-#include <utility>
 #include <variant>
 #include <vector>
 
@@ -620,18 +619,18 @@ void HandleInputType(
     wchar_t wc = wide[i];
     if (wc == L'\r') {
       if (i + 1 < wide.size() && wide[i + 1] == L'\n') continue;
-      inputs.push_back(MakeKeyInput(VK_RETURN, false));
-      inputs.push_back(MakeKeyInput(VK_RETURN, true));
+      inputs.push_back(MakeKeyInput(static_cast<WORD>(VK_RETURN), false));
+      inputs.push_back(MakeKeyInput(static_cast<WORD>(VK_RETURN), true));
       continue;
     }
     if (wc == L'\n') {
-      inputs.push_back(MakeKeyInput(VK_RETURN, false));
-      inputs.push_back(MakeKeyInput(VK_RETURN, true));
+      inputs.push_back(MakeKeyInput(static_cast<WORD>(VK_RETURN), false));
+      inputs.push_back(MakeKeyInput(static_cast<WORD>(VK_RETURN), true));
       continue;
     }
     if (wc == L'\t') {
-      inputs.push_back(MakeKeyInput(VK_TAB, false));
-      inputs.push_back(MakeKeyInput(VK_TAB, true));
+      inputs.push_back(MakeKeyInput(static_cast<WORD>(VK_TAB), false));
+      inputs.push_back(MakeKeyInput(static_cast<WORD>(VK_TAB), true));
       continue;
     }
 
@@ -668,7 +667,11 @@ void HandleInputKey(
     return;
   }
 
-  std::vector<std::pair<WORD, bool>> mod_keys;
+  struct WinModifierKey {
+    WORD vk;
+    bool extended;
+  };
+  std::vector<WinModifierKey> mod_keys;
   bool ctrl_held = false;
   bool alt_held = false;
   bool shift_held = false;
@@ -678,16 +681,16 @@ void HandleInputKey(
         const auto* mod = std::get_if<std::string>(&item);
         if (!mod) continue;
         if (*mod == "ctrl") {
-          mod_keys.push_back({VK_CONTROL, false});
+          mod_keys.push_back(WinModifierKey{static_cast<WORD>(VK_CONTROL), false});
           ctrl_held = true;
         } else if (*mod == "alt") {
-          mod_keys.push_back({VK_MENU, false});
+          mod_keys.push_back(WinModifierKey{static_cast<WORD>(VK_MENU), false});
           alt_held = true;
         } else if (*mod == "shift") {
-          mod_keys.push_back({VK_SHIFT, false});
+          mod_keys.push_back(WinModifierKey{static_cast<WORD>(VK_SHIFT), false});
           shift_held = true;
         } else if (*mod == "meta") {
-          mod_keys.push_back({VK_LWIN, true});
+          mod_keys.push_back(WinModifierKey{static_cast<WORD>(VK_LWIN), true});
         }
       }
     }
@@ -703,18 +706,18 @@ void HandleInputKey(
 
   std::vector<WORD> auto_mods;
   if ((extra_mod_mask & 0x01) != 0 && !shift_held) {
-    auto_mods.push_back(VK_SHIFT);
+    auto_mods.push_back(static_cast<WORD>(VK_SHIFT));
   }
   if ((extra_mod_mask & 0x02) != 0 && !ctrl_held) {
-    auto_mods.push_back(VK_CONTROL);
+    auto_mods.push_back(static_cast<WORD>(VK_CONTROL));
   }
   if ((extra_mod_mask & 0x04) != 0 && !alt_held) {
-    auto_mods.push_back(VK_MENU);
+    auto_mods.push_back(static_cast<WORD>(VK_MENU));
   }
 
   std::vector<INPUT> inputs;
   for (const auto& m : mod_keys) {
-    inputs.push_back(MakeKeyInput(m.first, false, m.second));
+    inputs.push_back(MakeKeyInput(m.vk, false, m.extended));
   }
   for (WORD am : auto_mods) {
     inputs.push_back(MakeKeyInput(am, false, false));
@@ -725,7 +728,7 @@ void HandleInputKey(
     inputs.push_back(MakeKeyInput(*it, true, false));
   }
   for (auto it = mod_keys.rbegin(); it != mod_keys.rend(); ++it) {
-    inputs.push_back(MakeKeyInput(it->first, true, it->second));
+    inputs.push_back(MakeKeyInput(it->vk, true, it->extended));
   }
 
   UINT sent = ::SendInput(static_cast<UINT>(inputs.size()), inputs.data(),
