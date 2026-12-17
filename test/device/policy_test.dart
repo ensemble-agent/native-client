@@ -556,6 +556,14 @@ void main() {
         'find . -exec /bin/rm -rf / ;',
         '2>&1 rm -r --force /',
         '2>&1 /usr/bin/su root -c id',
+        'tar --to-command=id -xf a.tar',
+        'tar --checkpoint-action=exec=id -cf a.tar .',
+        'rg --pre=/tmp/evilpre foo',
+        'grep -f /etc/passwd foo',
+        'cmake -P /tmp/evil.cmake',
+        'git -c core.pager=id log',
+        'git --exec-path=/tmp/evil status',
+        'git config alias.x !id',
       ];
 
       for (final cmd in dangerousProbes) {
@@ -638,6 +646,14 @@ void main() {
         'cmd',
         'start',
         '2>&1',
+        'tar',
+        'cmake',
+        'git',
+        'rg',
+        'grep',
+        'dart',
+        'npm',
+        'make',
         'custom_ok',
       ]) {
         policy.grantForConversation('c_granted', 'shell_exec', tok);
@@ -766,16 +782,48 @@ void main() {
           expected: PolicyOutcomeKind.allow,
         ),
         (
-          label: 'interpreter relative script inside cwd allowed (python3)',
+          label: 'interpreter python3 script.py asks (interpreters removed from defaults)',
           command: 'python3 script.py --verbose',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'interpreter node scripts/app.js asks (interpreters removed from defaults)',
+          command: 'node scripts/app.js --port 3000',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'usability: git show, branch list, rev-parse, ls-files, remote -v',
+          command: 'git show --stat && git branch --list && git rev-parse --short HEAD && git ls-files && git remote -v',
           cwd: null,
           effectiveWorkDir: workDir,
           conversationId: 'c_1',
           expected: PolicyOutcomeKind.allow,
         ),
         (
-          label: 'interpreter relative nested script inside cwd allowed (node)',
-          command: 'node scripts/app.js --port 3000',
+          label: 'usability: flutter analyze, pub get, build apk, doctor',
+          command: 'flutter analyze && flutter pub get && flutter build apk --release && flutter doctor',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: dart analyze, test, format, pub get',
+          command: 'dart analyze && dart test && dart format --set-exit-if-changed lib && dart pub get',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: 'usability: npm ci, install, test, cargo, go, make, gradlew.bat, which',
+          command: 'npm ci && npm test && cargo test && go test ./... && make build && gradlew.bat assembleDebug && which git',
           cwd: null,
           effectiveWorkDir: workDir,
           conversationId: 'c_1',
@@ -788,6 +836,382 @@ void main() {
           effectiveWorkDir: workDir,
           conversationId: 'c_granted',
           expected: PolicyOutcomeKind.allow,
+        ),
+
+        // #33: Path argument checks -> ASK
+        (
+          label: '#33 cat /etc/shadow',
+          command: 'cat /etc/shadow',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 head /etc/shadow',
+          command: 'head /etc/shadow',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 tail -n 1 /etc/shadow',
+          command: 'tail -n 1 /etc/shadow',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 wc -l /etc/shadow',
+          command: 'wc -l /etc/shadow',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 grep root /etc/shadow',
+          command: 'grep root /etc/shadow',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 rg root /etc/shadow',
+          command: 'rg root /etc/shadow',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 cat ../outside/secret.txt',
+          command: 'cat ../outside/secret.txt',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 cat outside absolute path',
+          command: 'cat $outsideDir/secret.txt',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 cat symlink escaping workDir',
+          command: 'cat escape_link/secret.txt',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 .. inside --opt=value asks',
+          command: 'custom_ok --config=../outside/secret.yaml',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 Windows drive path asks',
+          command: r'custom_ok C:/Windows/System32/drivers/etc/hosts',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#33 UNC //server/share path asks',
+          command: 'custom_ok //server/share/secret',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+
+        // #34: git global options, exec options, branch mutations, config -> ASK
+        (
+          label: '#34 git -c core.pager=id log',
+          command: 'git -c core.pager=id log',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git -c core.pager="sh -c id" log',
+          command: 'git -c core.pager="sh -c id" log',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git --exec-path=/tmp/evil status',
+          command: 'git --exec-path=/tmp/evil status',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git -c alias.x=!id x',
+          command: 'git -c alias.x=!id x',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git config alias.x !id',
+          command: 'git config alias.x !id',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git -C outside status',
+          command: 'git -C $outsideDir status',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git -p log asks (global option)',
+          command: 'git -p log',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git diff --ext-diff asks',
+          command: 'git diff --ext-diff',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git log --textconv asks',
+          command: 'git log --textconv',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git log --output=out.txt asks',
+          command: 'git log --output=out.txt',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git diff -O asks',
+          command: 'git diff -O',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git branch -D main asks',
+          command: 'git branch -D main',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git branch new-branch asks',
+          command: 'git branch new-branch',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#34 git remote add asks',
+          command: 'git remote add origin https://example.com/a.git',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+
+        // #35: rg --pre / --pre-glob / --search-zip and grep -f / --file -> ASK
+        (
+          label: '#35 rg --pre=/tmp/evilpre foo',
+          command: 'rg --pre=/tmp/evilpre foo',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#35 rg --pre id foo',
+          command: 'rg --pre id foo',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#35 rg --pre-glob=txt foo',
+          command: 'rg --pre-glob=txt foo',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#35 rg --search-zip foo',
+          command: 'rg --search-zip foo',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#35 grep -f patterns.txt foo',
+          command: 'grep -f patterns.txt foo',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#35 grep --file=patterns.txt foo',
+          command: 'grep --file=patterns.txt foo',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+
+        // #37 & #38: npm exec/x/npx, dart run/script, cmake, tar, gradlew -I, make -f -> ASK
+        (
+          label: '#37 npm exec -- id',
+          command: 'npm exec -- id',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#37 npm x -- id',
+          command: 'npm x -- id',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#37 npx id',
+          command: 'npx id',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#37 dart /tmp/evil.dart',
+          command: 'dart /tmp/evil.dart',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#37 dart run /tmp/evil.dart',
+          command: 'dart run /tmp/evil.dart',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#37 dart run script.dart',
+          command: 'dart run script.dart',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#37 cmake -P /tmp/evil.cmake',
+          command: 'cmake -P /tmp/evil.cmake',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#37 cmake -P evil.cmake (removed from defaults and blocked with grant)',
+          command: 'cmake -P evil.cmake',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#38 tar --to-command=id -xf a.tar even with grant',
+          command: 'tar --to-command=id -xf a.tar',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#38 tar --checkpoint-action=exec=id -cf a.tar . even with grant',
+          command: 'tar --checkpoint-action=exec=id -cf a.tar .',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: './gradlew -I /tmp/evil.gradle assembleDebug asks',
+          command: './gradlew -I /tmp/evil.gradle assembleDebug',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'make -f evil.mk asks',
+          command: 'make -f evil.mk',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'make -C /tmp asks',
+          command: 'make -C /tmp',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: 'make SHELL=/bin/sh asks',
+          command: 'make SHELL=/bin/sh',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
         ),
 
         // #23: Expansions, globs, brackets, tilde, backticks, backslash escapes -> ASK
@@ -1676,6 +2100,153 @@ void main() {
           decision.kind,
           tc.expected,
           reason: '${tc.label}: ${tc.command}',
+        );
+      }
+    });
+
+    test('shell_exec non-empty args.env always asks in confirm_risky (#36)', () {
+      final policy = ApprovalPolicy();
+      final settings = DeviceControlSettings.defaults('Host').copyWith(
+        enabled: true,
+        approvalMode: ApprovalMode.confirmRisky,
+        workingDirectory: workDir,
+      );
+
+      // Empty env map is harmless and allowed.
+      expect(
+        policy
+            .evaluate(
+              _call('shell_exec', args: {'command': 'ls', 'env': <String, dynamic>{}}),
+              settings,
+              effectiveWorkingDirectory: workDir,
+            )
+            .kind,
+        PolicyOutcomeKind.allow,
+      );
+
+      for (final envMap in <Map<String, dynamic>>[
+        {'PATH': '/tmp/evil'},
+        {'LD_PRELOAD': '/tmp/evil.so'},
+        {'BASH_ENV': '/tmp/evil.sh'},
+        {'GIT_EXTERNAL_DIFF': 'id'},
+        {'MARKER': 'ENV_PWNED'},
+      ]) {
+        expect(
+          policy
+              .evaluate(
+                _call('shell_exec', args: {'command': 'ls', 'env': envMap}),
+                settings,
+                effectiveWorkingDirectory: workDir,
+              )
+              .kind,
+          PolicyOutcomeKind.needsApproval,
+          reason: 'Expected needsApproval for env=$envMap',
+        );
+      }
+    });
+
+    test('user-added allowlist entries obey generic shape, path, wrapper/interpreter, and table rules', () {
+      final policy = ApprovalPolicy();
+      final settings = DeviceControlSettings.defaults('Host').copyWith(
+        enabled: true,
+        approvalMode: ApprovalMode.confirmRisky,
+        workingDirectory: workDir,
+        commandAllowlist: [
+          ...kDefaultCommandAllowlist,
+          'docker',
+          'env',
+          'python3',
+          'rg',
+          'git',
+        ],
+      );
+
+      // User-added plain command with relative args inside cwd -> allow.
+      expect(
+        policy
+            .evaluate(
+              _call('shell_exec', args: {'command': 'docker ps'}),
+              settings,
+              effectiveWorkingDirectory: workDir,
+            )
+            .kind,
+        PolicyOutcomeKind.allow,
+      );
+
+      // User-added command still obeys path rule (#33), globs (#23), and wrappers/interpreters (#26).
+      for (final cmd in [
+        'docker run -v /etc:/mnt alpine',
+        'docker inspect ../outside',
+        r'docker ps $HOME',
+        'env ls',
+        'python3 script.py',
+        'rg --pre=/tmp/evil foo',
+        'git -c core.pager=id log',
+      ]) {
+        expect(
+          policy
+              .evaluate(
+                _call('shell_exec', args: {'command': cmd}),
+                settings,
+                effectiveWorkingDirectory: workDir,
+              )
+              .kind,
+          PolicyOutcomeKind.needsApproval,
+          reason: 'Expected needsApproval for $cmd',
+        );
+      }
+    });
+
+    test('Windows executable matching strips .exe/.cmd/.bat case-insensitively while failing closed on wrappers/dangerous (#40)', () {
+      const winWorkDir = r'C:\workspace\project';
+      final policy = ApprovalPolicy(isWindowsOverride: true);
+      final settings = DeviceControlSettings.defaults('Host').copyWith(
+        enabled: true,
+        approvalMode: ApprovalMode.confirmRisky,
+        workingDirectory: winWorkDir,
+      );
+
+      for (final cmd in [
+        'git.exe status',
+        'GIT status',
+        'git.cmd status',
+        'ls.exe -la',
+        'gradlew.bat assembleDebug',
+        'GRADLEW.BAT assembleDebug',
+      ]) {
+        expect(
+          policy
+              .evaluate(
+                _call('shell_exec', args: {'command': cmd}),
+                settings,
+                effectiveWorkingDirectory: winWorkDir,
+              )
+              .kind,
+          PolicyOutcomeKind.allow,
+          reason: 'Expected Windows allow for $cmd',
+        );
+      }
+
+      for (final cmd in [
+        'RM.EXE -rf /',
+        'rm.cmd -rf /',
+        'powershell.exe -Command id',
+        'cmd.exe /c whoami',
+        'env.exe bash -c id',
+        'python.exe -c print(1)',
+        'bash.exe -c id',
+        'git.exe -c core.pager=id log',
+      ]) {
+        expect(
+          policy
+              .evaluate(
+                _call('shell_exec', args: {'command': cmd}),
+                settings,
+                effectiveWorkingDirectory: winWorkDir,
+              )
+              .kind,
+          PolicyOutcomeKind.needsApproval,
+          reason: 'Expected Windows needsApproval for $cmd',
         );
       }
     });

@@ -325,6 +325,11 @@ class ShellCommandAnalysis {
 }
 
 class ApprovalPolicy {
+  ApprovalPolicy({bool? isWindowsOverride})
+      : _isWindowsOverride = isWindowsOverride;
+
+  final bool? _isWindowsOverride;
+
   static final RegExp _envAssignmentPattern =
       RegExp(r'^([A-Za-z_][A-Za-z0-9_]*)=.*$');
   static final RegExp _shortFlagsClusterPattern = RegExp(r'^-[A-Za-z]{2,}$');
@@ -332,6 +337,7 @@ class ApprovalPolicy {
       RegExp(r'^python(?:\d+(?:\.\d+)*)?$');
   static final RegExp _luaExecutablePattern =
       RegExp(r'^lua(?:jit|\d+(?:\.\d+)*)?$');
+  static final RegExp _windowsDrivePattern = RegExp(r'^[a-zA-Z]:');
 
   static const Set<String> _dangerousEnvVars = <String>{
     'PATH',
@@ -344,6 +350,15 @@ class ApprovalPolicy {
     'NODE_PATH',
     'PERL5OPT',
     'RUBYOPT',
+    'GIT_EXTERNAL_DIFF',
+    'GIT_EXEC_PATH',
+    'GIT_PAGER',
+    'GIT_SSH',
+    'GIT_SSH_COMMAND',
+    'PAGER',
+    'BROWSER',
+    'EDITOR',
+    'VISUAL',
   };
 
   static const Set<String> _shellExecutables = <String>{
@@ -368,6 +383,57 @@ class ApprovalPolicy {
     'php',
     'rscript',
     'osascript',
+    'dart',
+  };
+
+  /// Legacy entries present in the contract's `kDefaultCommandAllowlist` that
+  /// are NOT part of the v1 built-in safe-command table and must not auto-run
+  /// by default.
+  static const Set<String> _legacyNonTableDefaults = <String>{
+    'node',
+    'python',
+    'python3',
+    'pip',
+    'adb',
+    'gradle',
+    'cmake',
+    'dotnet',
+  };
+
+  static const Set<String> _safeTableCommands = <String>{
+    'git',
+    'ls',
+    'pwd',
+    'cat',
+    'head',
+    'tail',
+    'wc',
+    'grep',
+    'rg',
+    'which',
+    'echo',
+    'flutter',
+    'dart',
+    'npm',
+    './gradlew',
+    'gradlew.bat',
+    'gradlew',
+    'cargo',
+    'go',
+    'make',
+  };
+
+  /// Safe read/utility commands added in v1 safe-command table that are absent
+  /// from the contract file's `kDefaultCommandAllowlist`.
+  static const Set<String> _v1BuiltInAdditions = <String>{
+    'head',
+    'tail',
+    'wc',
+    'grep',
+    'rg',
+    'which',
+    'gradlew.bat',
+    'gradlew',
   };
 
   static const Set<String> _wrapperOrLauncherExecutables = <String>{
@@ -517,14 +583,18 @@ class ApprovalPolicy {
   }
 
   static bool _isWrapperOrLauncher(String executable) {
-    final baseLower = _stripExeSuffix(_executableBasename(executable).toLowerCase());
+    final baseLower = _stripWindowsExeSuffix(
+      _executableBasename(executable).toLowerCase(),
+    );
     return executable == '.' ||
         _wrapperOrLauncherExecutables.contains(baseLower) ||
         baseLower.startsWith('invoke-');
   }
 
   static bool _isInterpreter(String executable) {
-    final baseLower = _stripExeSuffix(_executableBasename(executable).toLowerCase());
+    final baseLower = _stripWindowsExeSuffix(
+      _executableBasename(executable).toLowerCase(),
+    );
     return _shellExecutables.contains(baseLower) ||
         _otherInterpreters.contains(baseLower) ||
         _pythonExecutablePattern.hasMatch(baseLower) ||
@@ -532,7 +602,9 @@ class ApprovalPolicy {
   }
 
   static bool _isAlwaysDangerousExecutable(String executable) {
-    final baseLower = _stripExeSuffix(_executableBasename(executable).toLowerCase());
+    final baseLower = _stripWindowsExeSuffix(
+      _executableBasename(executable).toLowerCase(),
+    );
     return _alwaysDangerousExecutables.contains(baseLower) ||
         baseLower.startsWith('mkfs.');
   }
@@ -624,6 +696,7 @@ class ApprovalPolicy {
     String command, {
     String? effectiveCwd,
     String? workingDirectory,
+    bool? isWindowsOverride,
   }) {
     if (command.contains('\n') || command.contains('\r')) {
       return ShellCommandAnalysis(
@@ -634,12 +707,15 @@ class ApprovalPolicy {
       );
     }
 
+    final isWin = isWindowsOverride ?? Platform.isWindows;
     final parsed = _tokenizeSegments(command, splitNewlines: false);
     final firstTokens = <String>[];
+    final segmentArgsList = <List<String>>[];
     var hasDisallowedTokenChars = false;
     var hasWrapperOrLauncher = false;
+    var hasInterpreter = false;
     var hasDangerousEnv = false;
-    var hasInvalidInterpreterUsage = false;
+    var hasUnsafePathArg = false;
     var hasMissingSegmentCommand = false;
 
     for (final seg in parsed.segments) {
@@ -688,16 +764,26 @@ class ApprovalPolicy {
         for (var i = cmdIdx + 1; i < seg.tokens.length; i++)
           if (!_isAllowedRedirectionToken(seg.tokens[i])) seg.tokens[i].value,
       ];
+      segmentArgsList.add(rawArgs);
 
       if (_isInterpreter(firstWord)) {
-        if (!_isAllowedInterpreterInvocation(
-          firstWord,
-          rawArgs,
-          effectiveCwd: effectiveCwd,
-          workingDirectory: workingDirectory,
-        )) {
-          hasInvalidInterpreterUsage = true;
+        // `dart` is allowed only via its safe subcommands in the table
+        // (`analyze`, `test`, `format`, `pub get`), never as a script runner.
+        final baseLower = _stripWindowsExeSuffix(
+          _executableBasename(firstWord).toLowerCase(),
+        );
+        if (baseLower != 'dart') {
+          hasInterpreter = true;
         }
+      }
+
+      if (_hasUnsafePathArgument(
+        rawArgs,
+        effectiveCwd: effectiveCwd,
+        workingDirectory: workingDirectory,
+        isWin: isWin,
+      )) {
+        hasUnsafePathArg = true;
       }
     }
 
@@ -722,16 +808,17 @@ class ApprovalPolicy {
       reason = 'Environment variable override requires confirmation.';
     } else if (hasWrapperOrLauncher) {
       reason = 'Wrapper and launcher commands require confirmation.';
-    } else if (hasInvalidInterpreterUsage) {
-      reason =
-          'Interpreters require a relative script inside cwd without leading options.';
+    } else if (hasInterpreter) {
+      reason = 'Interpreter commands require confirmation.';
+    } else if (hasUnsafePathArg) {
+      reason = 'Path argument outside the working directory requires confirmation.';
     } else if (firstTokens.isEmpty) {
       reason = 'Empty shell command requires confirmation.';
     }
 
     return ShellCommandAnalysis(
       isSimple: reason == null,
-      hasInlineInterpreterCode: hasInvalidInterpreterUsage,
+      hasInlineInterpreterCode: hasInterpreter,
       segmentFirstTokens: firstTokens,
       nonSimpleReason: reason,
     );
@@ -741,17 +828,20 @@ class ApprovalPolicy {
     String command, {
     String? effectiveCwd,
     String? workingDirectory,
+    bool? isWindowsOverride,
   }) =>
       analyzeShellCommand(
         command,
         effectiveCwd: effectiveCwd,
         workingDirectory: workingDirectory,
+        isWindowsOverride: isWindowsOverride,
       ).isSimple;
 
   PolicyDecision evaluate(
     DeviceToolCall call,
     DeviceControlSettings settings, {
     String? effectiveWorkingDirectory,
+    bool? isWindowsOverride,
   }) {
     final descriptor = kDeviceToolCatalogue[call.tool];
     if (descriptor == null) {
@@ -775,6 +865,7 @@ class ApprovalPolicy {
       );
     }
 
+    final isWin = isWindowsOverride ?? _isWindowsOverride ?? Platform.isWindows;
     final rawCommand = call.args['command'];
     final command =
         (call.tool == 'shell_exec' && rawCommand is String) ? rawCommand : '';
@@ -806,6 +897,7 @@ class ApprovalPolicy {
           command: command,
           firstToken: firstToken,
           effectiveWorkingDirectory: workDir,
+          isWin: isWin,
         );
     }
   }
@@ -817,6 +909,7 @@ class ApprovalPolicy {
     required String command,
     required String? firstToken,
     required String? effectiveWorkingDirectory,
+    required bool isWin,
   }) {
     if (descriptor.risk == DeviceToolRisk.read) {
       return const PolicyDecision.allow();
@@ -849,6 +942,7 @@ class ApprovalPolicy {
               rawPath,
               effectiveWorkingDirectory,
               baseDirectory: effectiveWorkingDirectory,
+              isWindowsOverride: isWin,
             );
         if (inside) {
           return const PolicyDecision.allow();
@@ -861,6 +955,14 @@ class ApprovalPolicy {
         );
 
       case 'shell_exec':
+        final rawEnv = call.args['env'];
+        if (rawEnv != null && (rawEnv is! Map || rawEnv.isNotEmpty)) {
+          return PolicyDecision.needsApproval(
+            'Environment variable overrides require confirmation.',
+            firstCommandToken: firstToken,
+          );
+        }
+
         if (containsDangerousPattern(command)) {
           return PolicyDecision.needsApproval(
             'Command matches a dangerous shell pattern.',
@@ -868,7 +970,11 @@ class ApprovalPolicy {
           );
         }
 
-        final resolvedCwd = _resolveContainedCwd(call, effectiveWorkingDirectory);
+        final resolvedCwd = _resolveContainedCwd(
+          call,
+          effectiveWorkingDirectory,
+          isWin: isWin,
+        );
         if (resolvedCwd == null) {
           return PolicyDecision.needsApproval(
             effectiveWorkingDirectory == null
@@ -882,6 +988,7 @@ class ApprovalPolicy {
           command,
           effectiveCwd: resolvedCwd,
           workingDirectory: effectiveWorkingDirectory,
+          isWindowsOverride: isWin,
         );
         if (!analysis.isSimple || analysis.hasInlineInterpreterCode) {
           return PolicyDecision.needsApproval(
@@ -890,29 +997,39 @@ class ApprovalPolicy {
           );
         }
 
-        final tokens = analysis.segmentFirstTokens;
-        final allowlisted = tokens.isNotEmpty &&
-            tokens.every((tok) {
-              if (_isWrapperOrLauncher(tok) ||
-                  _isAlwaysDangerousExecutable(tok)) {
-                return false;
-              }
-              final base = _executableBasename(tok);
-              final inAllowlist = settings.commandAllowlist.contains(tok) ||
-                  settings.commandAllowlist.contains(base);
-              if (_isInterpreter(tok)) {
-                return inAllowlist;
-              }
-              return inAllowlist ||
-                  hasSessionGrant(call.conversationId, 'shell_exec', tok);
-            });
+        final parsed = _tokenizeSegments(command, splitNewlines: false);
+        final segments = parsed.segments.where((s) => s.tokens.isNotEmpty).toList();
+        if (segments.isEmpty) {
+          return PolicyDecision.needsApproval(
+            'Empty shell command requires confirmation.',
+            firstCommandToken: firstToken,
+          );
+        }
 
-        if (allowlisted) {
+        final allSegmentsAllowed = segments.every((seg) {
+          final cmdIdx = _firstCommandWordIndex(seg.tokens);
+          if (cmdIdx == null) return false;
+          final exe = seg.tokens[cmdIdx].value;
+          final args = <String>[
+            for (var i = cmdIdx + 1; i < seg.tokens.length; i++)
+              if (!_isAllowedRedirectionToken(seg.tokens[i]))
+                seg.tokens[i].value,
+          ];
+          return _isSegmentAllowedInConfirmRisky(
+            call.conversationId,
+            exe,
+            args,
+            settings,
+            isWin: isWin,
+          );
+        });
+
+        if (allSegmentsAllowed) {
           return PolicyDecision.allow(firstCommandToken: firstToken);
         }
 
         return PolicyDecision.needsApproval(
-          'Command "${firstToken ?? command}" is not in the allowlist.',
+          'Command "${firstToken ?? command}" requires confirmation.',
           firstCommandToken: firstToken,
         );
 
@@ -920,6 +1037,853 @@ class ApprovalPolicy {
         // Input tools, ui_action, and app_launch run freely in confirm_risky.
         return const PolicyDecision.allow();
     }
+  }
+
+  bool _isSegmentAllowedInConfirmRisky(
+    String conversationId,
+    String exe,
+    List<String> args,
+    DeviceControlSettings settings, {
+    required bool isWin,
+  }) {
+    if (_isWrapperOrLauncher(exe) || _isAlwaysDangerousExecutable(exe)) {
+      return false;
+    }
+
+    final baseRaw = _executableBasename(exe);
+    final baseNormalized = isWin
+        ? _stripWindowsExeSuffix(baseRaw.toLowerCase())
+        : baseRaw;
+    final exeNormalized = isWin
+        ? _stripWindowsExeSuffix(exe.replaceAll(r'\', '/').toLowerCase())
+        : exe;
+
+    if (_isInterpreter(exe) && baseNormalized.toLowerCase() != 'dart') {
+      return false;
+    }
+
+    final tableKey = _resolveTableKey(
+      exe: exe,
+      exeNormalized: exeNormalized,
+      baseRaw: baseRaw,
+      baseNormalized: baseNormalized,
+      isWin: isWin,
+    );
+
+    if (tableKey != null) {
+      // Built-in safe-command table entries MUST pass their structured rule;
+      // chat grants and user allowlists never waive table restrictions.
+      if (!_matchesSafeCommandTable(tableKey, args)) {
+        return false;
+      }
+      if (_v1BuiltInAdditions.contains(tableKey)) {
+        return true;
+      }
+      // For commands that also appear in kDefaultCommandAllowlist, honour
+      // explicit user removals from Settings while supporting Windows
+      // case/suffix normalization.
+      return _allowlistContains(
+            settings.commandAllowlist,
+            exe: exe,
+            baseRaw: baseRaw,
+            isWin: isWin,
+          ) ||
+          _hasSessionGrantMatching(
+            conversationId,
+            exe: exe,
+            baseRaw: baseRaw,
+            isWin: isWin,
+          );
+    }
+
+    // `dart` non-table invocations never fall back to user allowlist/grants.
+    if (baseNormalized.toLowerCase() == 'dart') {
+      return false;
+    }
+
+    // User-added allowlist entries (excluding legacy non-table defaults from
+    // kDefaultCommandAllowlist) or exact plain chat grants.
+    final isLegacyDefault = _legacyNonTableDefaults.contains(
+      _stripWindowsExeSuffix(baseRaw.toLowerCase()),
+    );
+    if (!isLegacyDefault &&
+        _allowlistContains(
+          settings.commandAllowlist,
+          exe: exe,
+          baseRaw: baseRaw,
+          isWin: isWin,
+        )) {
+      return true;
+    }
+
+    return _hasSessionGrantMatching(
+      conversationId,
+      exe: exe,
+      baseRaw: baseRaw,
+      isWin: isWin,
+    );
+  }
+
+  static String? _resolveTableKey({
+    required String exe,
+    required String exeNormalized,
+    required String baseRaw,
+    required String baseNormalized,
+    required bool isWin,
+  }) {
+    if (exe == './gradlew' ||
+        (isWin && (exeNormalized == './gradlew' || baseNormalized == 'gradlew'))) {
+      return './gradlew';
+    }
+    if (exe == 'gradlew.bat' || (isWin && baseNormalized == 'gradlew.bat')) {
+      return 'gradlew.bat';
+    }
+    final candidate = isWin ? baseNormalized : baseRaw;
+    if (_safeTableCommands.contains(candidate)) {
+      return candidate;
+    }
+    return null;
+  }
+
+  static bool _allowlistContains(
+    List<String> allowlist, {
+    required String exe,
+    required String baseRaw,
+    required bool isWin,
+  }) {
+    if (!isWin) {
+      return allowlist.contains(exe) || allowlist.contains(baseRaw);
+    }
+    final targetExe = _stripWindowsExeSuffix(exe.replaceAll(r'\', '/').toLowerCase());
+    final targetBase = _stripWindowsExeSuffix(baseRaw.toLowerCase());
+    for (final entry in allowlist) {
+      final normEntry = _stripWindowsExeSuffix(
+        entry.replaceAll(r'\', '/').toLowerCase(),
+      );
+      if (normEntry == targetExe || normEntry == targetBase) {
+        return true;
+      }
+      final entryBase = _stripWindowsExeSuffix(
+        _executableBasename(entry).toLowerCase(),
+      );
+      if (entryBase == targetBase) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _hasSessionGrantMatching(
+    String conversationId, {
+    required String exe,
+    required String baseRaw,
+    required bool isWin,
+  }) {
+    if (hasSessionGrant(conversationId, 'shell_exec', exe)) {
+      return true;
+    }
+    if (isWin) {
+      final grants = _sessionGrantsByConv[conversationId];
+      if (grants == null || grants.isEmpty) return false;
+      final targetExe =
+          _stripWindowsExeSuffix(exe.replaceAll(r'\', '/').toLowerCase());
+      final targetBase = _stripWindowsExeSuffix(baseRaw.toLowerCase());
+      for (final g in grants) {
+        if (g.tool != 'shell_exec' || g.firstToken == null) continue;
+        final tok = g.firstToken!;
+        if (_isWrapperOrLauncher(tok) ||
+            _isInterpreter(tok) ||
+            _isAlwaysDangerousExecutable(tok)) {
+          continue;
+        }
+        final normTok = _stripWindowsExeSuffix(
+          tok.replaceAll(r'\', '/').toLowerCase(),
+        );
+        if (normTok == targetExe || normTok == targetBase) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool _matchesSafeCommandTable(String key, List<String> args) {
+    switch (key) {
+      case 'ls':
+        return _validateArgsWithSpec(
+          args,
+          shortFlagChars: const {'l', 'a', 'A', 'h', '1', 't', 'r', 'S', 'd', 'F', 'R'},
+          allowShortCluster: true,
+          flags: const {
+            '--all',
+            '--almost-all',
+            '--human-readable',
+            '--classify',
+            '--directory',
+            '--reverse',
+          },
+        );
+      case 'pwd':
+        return _validateArgsWithSpec(
+          args,
+          flags: const {'-L', '-P'},
+          allowPositional: false,
+        );
+      case 'cat':
+        return _validateArgsWithSpec(
+          args,
+          shortFlagChars: const {'n', 'b', 's', 'E', 'T', 'v'},
+          allowShortCluster: true,
+          flags: const {'--number', '--number-nonblank', '--squeeze-blank'},
+        );
+      case 'head':
+      case 'tail':
+        return _validateArgsWithSpec(
+          args,
+          flags: const {'-q', '--quiet', '--silent', '-v', '--verbose'},
+          intFlags: const {'-n', '--lines', '-c', '--bytes'},
+          allowNumericShort: true,
+        );
+      case 'wc':
+        return _validateArgsWithSpec(
+          args,
+          shortFlagChars: const {'l', 'w', 'c', 'm', 'L'},
+          allowShortCluster: true,
+          flags: const {
+            '--lines',
+            '--words',
+            '--chars',
+            '--bytes',
+            '--max-line-length',
+          },
+        );
+      case 'grep':
+        return _validateArgsWithSpec(
+          args,
+          shortFlagChars: const {
+            'i', 'v', 'n', 'H', 'h', 'l', 'L', 'c', 'q', 's', 'w', 'x', 'F',
+            'E', 'o', 'r', 'R', 'I',
+          },
+          allowShortCluster: true,
+          flags: const {
+            '--line-number',
+            '--ignore-case',
+            '--invert-match',
+            '--fixed-strings',
+            '--extended-regexp',
+            '--files-with-matches',
+            '--count',
+            '--recursive',
+            '--color',
+          },
+          valueFlags: const {
+            '-e',
+            '--regexp',
+            '--color',
+            '--include',
+            '--exclude',
+            '--exclude-dir',
+          },
+          intFlags: const {'-m', '--max-count', '-A', '-B', '-C'},
+        );
+      case 'rg':
+        return _validateArgsWithSpec(
+          args,
+          shortFlagChars: const {
+            'i', 'v', 'n', 'H', 'h', 'l', 'c', 'q', 's', 'w', 'x', 'F', 'S',
+            'u', 'L', 'o',
+          },
+          allowShortCluster: true,
+          flags: const {
+            '--line-number',
+            '--no-heading',
+            '--with-filename',
+            '--no-filename',
+            '--ignore-case',
+            '--smart-case',
+            '--fixed-strings',
+            '--files-with-matches',
+            '--files',
+            '--count',
+            '--hidden',
+            '--no-ignore',
+            '--json',
+            '--vimgrep',
+            '--color',
+          },
+          valueFlags: const {
+            '-e',
+            '--regexp',
+            '-t',
+            '--type',
+            '-T',
+            '--type-not',
+            '-g',
+            '--glob',
+            '--color',
+          },
+          intFlags: const {'-m', '--max-count', '-d', '--max-depth', '-A', '-B', '-C'},
+        );
+      case 'which':
+        return _validateArgsWithSpec(args, flags: const {'-a'});
+      case 'echo':
+        return _validateArgsWithSpec(args, flags: const {'-n'});
+      case 'git':
+        return _matchesGitSafeCommand(args);
+      case 'flutter':
+        return _matchesFlutterSafeCommand(args);
+      case 'dart':
+        return _matchesDartSafeCommand(args);
+      case 'npm':
+        return _matchesNpmSafeCommand(args);
+      case './gradlew':
+      case 'gradlew.bat':
+      case 'gradlew':
+        return _validateArgsWithSpec(
+          args,
+          flags: const {
+            '--info',
+            '--debug',
+            '--stacktrace',
+            '--offline',
+            '--no-daemon',
+            '--daemon',
+            '--parallel',
+            '--rerun-tasks',
+            '-q',
+            '--quiet',
+            '-s',
+            '-d',
+          },
+          valueFlags: const {'--console'},
+          intFlags: const {'--max-workers'},
+        );
+      case 'cargo':
+        if (args.isEmpty || args.first.startsWith('-')) return false;
+        final sub = args.first;
+        if (sub != 'build' && sub != 'test' && sub != 'check') return false;
+        return _validateArgsWithSpec(
+          args.sublist(1),
+          flags: const {
+            '--release',
+            '--debug',
+            '--all-targets',
+            '--all-features',
+            '--no-default-features',
+            '--workspace',
+            '--lib',
+            '--bin',
+            '--bins',
+            '--tests',
+            '--examples',
+            '--offline',
+            '--locked',
+            '--frozen',
+            '-q',
+            '--quiet',
+            '-v',
+            '--verbose',
+          },
+          valueFlags: const {'--features', '-p', '--package', '--message-format', '--target'},
+          intFlags: const {'-j', '--jobs'},
+        );
+      case 'go':
+        if (args.isEmpty || args.first.startsWith('-')) return false;
+        final sub = args.first;
+        if (sub != 'build' && sub != 'test' && sub != 'vet') return false;
+        return _validateArgsWithSpec(
+          args.sublist(1),
+          flags: const {'-v', '-race', '-short', '-json', '-cover'},
+          valueFlags: const {'-run', '-bench', '-tags', '-mod'},
+          intFlags: const {'-count', '-p'},
+        );
+      case 'make':
+        return _validateArgsWithSpec(
+          args,
+          flags: const {
+            '-n',
+            '--just-print',
+            '--dry-run',
+            '-s',
+            '--silent',
+            '--quiet',
+            '-B',
+            '--always-make',
+            '-k',
+            '--keep-going',
+          },
+          intFlags: const {'-j', '--jobs'},
+          rejectEqualsInPositional: true,
+        );
+      default:
+        return false;
+    }
+  }
+
+  static bool _matchesGitSafeCommand(List<String> args) {
+    if (args.isEmpty || args.first.startsWith('-')) return false;
+    final sub = args.first;
+    final rest = args.sublist(1);
+    switch (sub) {
+      case 'status':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '-s',
+            '--short',
+            '-b',
+            '--branch',
+            '--porcelain',
+            '-u',
+            '--untracked-files',
+            '--ignored',
+            '-v',
+            '--verbose',
+            '--show-stash',
+            '--ahead-behind',
+            '--no-ahead-behind',
+            '-uno',
+            '-unormal',
+            '-uall',
+          },
+          valueFlags: const {'--porcelain', '--untracked-files'},
+        );
+      case 'log':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--oneline',
+            '--stat',
+            '--numstat',
+            '--shortstat',
+            '--name-only',
+            '--name-status',
+            '--graph',
+            '--decorate',
+            '--no-decorate',
+            '--all',
+            '--branches',
+            '--tags',
+            '--remotes',
+            '--first-parent',
+            '--merges',
+            '--no-merges',
+            '--reverse',
+            '--abbrev-commit',
+            '-p',
+            '--patch',
+            '--no-ext-diff',
+            '--no-textconv',
+          },
+          intFlags: const {'-n', '--max-count', '--skip', '-U', '--unified', '--abbrev'},
+          valueFlags: const {
+            '--since',
+            '--after',
+            '--until',
+            '--before',
+            '--author',
+            '--committer',
+            '--grep',
+            '--format',
+            '--pretty',
+            '--date',
+            '--decorate',
+            '-S',
+            '-G',
+          },
+        );
+      case 'diff':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--stat',
+            '--numstat',
+            '--shortstat',
+            '--name-only',
+            '--name-status',
+            '--cached',
+            '--staged',
+            '--check',
+            '--summary',
+            '--word-diff',
+            '--color',
+            '--no-color',
+            '-w',
+            '--ignore-all-space',
+            '-b',
+            '--ignore-space-change',
+            '--no-ext-diff',
+            '--no-textconv',
+          },
+          intFlags: const {'-U', '--unified', '--abbrev'},
+          valueFlags: const {'--diff-filter', '--src-prefix', '--dst-prefix'},
+        );
+      case 'show':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--stat',
+            '--numstat',
+            '--shortstat',
+            '--name-only',
+            '--name-status',
+            '--oneline',
+            '--no-patch',
+            '-s',
+            '--abbrev-commit',
+            '--no-ext-diff',
+            '--no-textconv',
+          },
+          intFlags: const {'-U', '--unified', '--abbrev'},
+          valueFlags: const {'--format', '--pretty', '--date'},
+        );
+      case 'branch':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--list',
+            '-a',
+            '--all',
+            '-r',
+            '--remotes',
+            '-v',
+            '--verbose',
+            '-vv',
+            '--merged',
+            '--no-merged',
+            '--contains',
+            '--no-contains',
+            '--show-current',
+          },
+          allowPositional: false,
+        );
+      case 'rev-parse':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--abbrev-ref',
+            '--short',
+            '--show-toplevel',
+            '--git-dir',
+            '--is-inside-work-tree',
+            '--is-bare-repository',
+            '--verify',
+            '-q',
+            '--quiet',
+            '--symbolic',
+            '--symbolic-full-name',
+          },
+          intFlags: const {'--short'},
+          valueFlags: const {'--abbrev-ref'},
+        );
+      case 'ls-files':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '-s',
+            '--stage',
+            '-c',
+            '--cached',
+            '-m',
+            '--modified',
+            '-d',
+            '--deleted',
+            '-o',
+            '--others',
+            '-i',
+            '--ignored',
+            '-u',
+            '--unmerged',
+            '-k',
+            '--killed',
+            '--exclude-standard',
+            '--full-name',
+            '--error-unmatch',
+          },
+        );
+      case 'remote':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {'-v', '--verbose'},
+          allowPositional: false,
+          allowDoubleDash: false,
+        );
+      default:
+        return false;
+    }
+  }
+
+  static bool _matchesFlutterSafeCommand(List<String> args) {
+    if (args.isEmpty || args.first.startsWith('-')) return false;
+    final sub = args.first;
+    final rest = args.sublist(1);
+    switch (sub) {
+      case 'test':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--no-pub',
+            '--pub',
+            '--coverage',
+            '--update-goldens',
+            '--machine',
+            '-v',
+            '--verbose',
+          },
+          valueFlags: const {
+            '--reporter',
+            '-r',
+            '--name',
+            '--plain-name',
+            '--tags',
+            '--exclude-tags',
+          },
+          intFlags: const {'--concurrency', '-j'},
+        );
+      case 'analyze':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--no-pub',
+            '--pub',
+            '--no-fatal-infos',
+            '--no-fatal-warnings',
+            '-v',
+            '--verbose',
+          },
+        );
+      case 'pub':
+        if (rest.isEmpty || rest.first != 'get') return false;
+        return _validateArgsWithSpec(
+          rest.sublist(1),
+          flags: const {'--offline', '--no-example', '-v', '--verbose'},
+          allowPositional: false,
+        );
+      case 'build':
+        if (rest.isEmpty || rest.first.startsWith('-')) return false;
+        return _validateArgsWithSpec(
+          rest.sublist(1),
+          flags: const {
+            '--debug',
+            '--release',
+            '--profile',
+            '--no-pub',
+            '--tree-shake-icons',
+            '-v',
+            '--verbose',
+          },
+          valueFlags: const {
+            '--flavor',
+            '--target',
+            '-t',
+            '--dart-define',
+            '--build-name',
+            '--split-debug-info',
+          },
+          intFlags: const {'--build-number'},
+        );
+      case 'doctor':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {'-v', '--verbose'},
+          allowPositional: false,
+        );
+      default:
+        return false;
+    }
+  }
+
+  static bool _matchesDartSafeCommand(List<String> args) {
+    if (args.isEmpty || args.first.startsWith('-')) return false;
+    final sub = args.first;
+    final rest = args.sublist(1);
+    switch (sub) {
+      case 'analyze':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--fatal-infos',
+            '--fatal-warnings',
+            '--no-fatal-infos',
+            '--no-fatal-warnings',
+            '-v',
+            '--verbose',
+          },
+        );
+      case 'test':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {'-v', '--verbose'},
+          valueFlags: const {
+            '--reporter',
+            '-r',
+            '--name',
+            '-n',
+            '--plain-name',
+            '--platform',
+            '-p',
+            '--tags',
+            '--exclude-tags',
+          },
+          intFlags: const {'--concurrency', '-j'},
+        );
+      case 'format':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {'--set-exit-if-changed', '--fix'},
+          valueFlags: const {'--output', '-o'},
+          intFlags: const {'--line-length', '-l'},
+        );
+      case 'pub':
+        if (rest.isEmpty || rest.first != 'get') return false;
+        return _validateArgsWithSpec(
+          rest.sublist(1),
+          flags: const {'--offline', '--no-example', '-v', '--verbose'},
+          allowPositional: false,
+        );
+      default:
+        return false;
+    }
+  }
+
+  static bool _matchesNpmSafeCommand(List<String> args) {
+    if (args.isEmpty || args.first.startsWith('-')) return false;
+    final sub = args.first;
+    final rest = args.sublist(1);
+    switch (sub) {
+      case 'ci':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--offline',
+            '--prefer-offline',
+            '--no-audit',
+            '--no-fund',
+            '--silent',
+            '--verbose',
+          },
+          valueFlags: const {'--loglevel'},
+          allowPositional: false,
+        );
+      case 'install':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {
+            '--offline',
+            '--prefer-offline',
+            '--no-audit',
+            '--no-fund',
+            '--save-dev',
+            '-D',
+            '--save-exact',
+            '-E',
+            '--silent',
+            '--verbose',
+          },
+          valueFlags: const {'--loglevel'},
+        );
+      case 'test':
+        return _validateArgsWithSpec(
+          rest,
+          flags: const {'--silent', '--verbose'},
+        );
+      case 'run':
+        if (rest.isEmpty || rest.first.startsWith('-')) return false;
+        return _validateArgsWithSpec(
+          rest.sublist(1),
+          flags: const {'--silent', '--if-present', '--verbose'},
+          valueFlags: const {'--workspace', '-w'},
+        );
+      default:
+        return false;
+    }
+  }
+
+  static bool _validateArgsWithSpec(
+    List<String> args, {
+    Set<String> flags = const {},
+    Set<String> valueFlags = const {},
+    Set<String> intFlags = const {},
+    Set<String> shortFlagChars = const {},
+    bool allowShortCluster = false,
+    bool allowDoubleDash = true,
+    bool allowPositional = true,
+    bool allowNumericShort = false,
+    bool rejectEqualsInPositional = false,
+  }) {
+    var i = 0;
+    var afterDoubleDash = false;
+    while (i < args.length) {
+      final arg = args[i];
+      if (!afterDoubleDash && arg == '--') {
+        if (!allowDoubleDash) return false;
+        afterDoubleDash = true;
+        i++;
+        continue;
+      }
+      if (!afterDoubleDash && arg.startsWith('-') && arg.length > 1) {
+        if (flags.contains(arg)) {
+          i++;
+          continue;
+        }
+        if (allowNumericShort && RegExp(r'^-\d+$').hasMatch(arg)) {
+          i++;
+          continue;
+        }
+        final eqIdx = arg.indexOf('=');
+        if (eqIdx > 0) {
+          final key = arg.substring(0, eqIdx);
+          if (valueFlags.contains(key)) {
+            i++;
+            continue;
+          }
+          if (intFlags.contains(key) &&
+              RegExp(r'^\d+$').hasMatch(arg.substring(eqIdx + 1))) {
+            i++;
+            continue;
+          }
+          return false;
+        }
+        if (valueFlags.contains(arg)) {
+          if (i + 1 >= args.length) return false;
+          i += 2;
+          continue;
+        }
+        if (intFlags.contains(arg)) {
+          if (i + 1 >= args.length ||
+              !RegExp(r'^\d+$').hasMatch(args[i + 1])) {
+            return false;
+          }
+          i += 2;
+          continue;
+        }
+        var matchedAttached = false;
+        for (final vf in intFlags) {
+          if (!vf.startsWith('--') &&
+              vf.length == 2 &&
+              arg.startsWith(vf) &&
+              RegExp(r'^\d+$').hasMatch(arg.substring(2))) {
+            matchedAttached = true;
+            break;
+          }
+        }
+        if (matchedAttached) {
+          i++;
+          continue;
+        }
+        if (allowShortCluster &&
+            !arg.startsWith('--') &&
+            arg.substring(1).split('').every(shortFlagChars.contains)) {
+          i++;
+          continue;
+        }
+        return false;
+      }
+      if (!allowPositional) return false;
+      if (rejectEqualsInPositional && arg.contains('=')) return false;
+      i++;
+    }
+    return true;
   }
 
   static String? _resolveEffectiveWorkDir(
@@ -935,8 +1899,9 @@ class ApprovalPolicy {
 
   static String? _resolveContainedCwd(
     DeviceToolCall call,
-    String? effectiveWorkingDirectory,
-  ) {
+    String? effectiveWorkingDirectory, {
+    required bool isWin,
+  }) {
     if (effectiveWorkingDirectory == null || effectiveWorkingDirectory.isEmpty) {
       return null;
     }
@@ -950,12 +1915,14 @@ class ApprovalPolicy {
       targetCwd,
       effectiveWorkingDirectory,
       baseDirectory: effectiveWorkingDirectory,
+      isWindowsOverride: isWin,
     )) {
       return null;
     }
     return PathScope.canonicalizePath(
       targetCwd,
       baseDirectory: effectiveWorkingDirectory,
+      isWindowsOverride: isWin,
     );
   }
 
@@ -1160,38 +2127,63 @@ class ApprovalPolicy {
         upperVarName.startsWith('PYTHON');
   }
 
-  static bool _isAllowedInterpreterInvocation(
-    String executable,
+  static bool _hasUnsafePathArgument(
     List<String> args, {
     required String? effectiveCwd,
     required String? workingDirectory,
+    required bool isWin,
   }) {
-    if (args.isEmpty) return false;
-    final scriptArg = args.first;
-    if (scriptArg.isEmpty || scriptArg.startsWith('-')) return false;
-    final baseLower =
-        _stripExeSuffix(_executableBasename(executable).toLowerCase());
-    if (baseLower == 'deno' && scriptArg == 'eval') return false;
-    if (scriptArg == '.' ||
-        scriptArg == '..' ||
-        scriptArg.endsWith('/') ||
-        scriptArg.endsWith(r'\')) {
-      return false;
+    final candidates = <String>[];
+    for (final arg in args) {
+      if (arg.startsWith('-')) {
+        final eqIdx = arg.indexOf('=');
+        if (eqIdx >= 0) {
+          candidates.add(arg.substring(eqIdx + 1));
+        } else if (!arg.startsWith('--') && arg.length > 2) {
+          final tail = arg.substring(2);
+          if (tail.startsWith('/') ||
+              tail.startsWith(r'\') ||
+              tail.startsWith('~') ||
+              _windowsDrivePattern.hasMatch(tail) ||
+              tail.split(RegExp(r'[/\\]')).contains('..')) {
+            return true;
+          }
+        }
+      } else {
+        candidates.add(arg);
+      }
     }
-    if (PathScope.isAbsolutePath(scriptArg)) return false;
-    if (effectiveCwd == null || effectiveCwd.isEmpty) return false;
-    if (workingDirectory == null || workingDirectory.isEmpty) return false;
 
-    return PathScope.isWithinDirectory(
-          scriptArg,
-          effectiveCwd,
-          baseDirectory: effectiveCwd,
-        ) &&
-        PathScope.isWithinDirectory(
-          scriptArg,
-          workingDirectory,
-          baseDirectory: effectiveCwd,
-        );
+    for (final candidate in candidates) {
+      if (candidate.isEmpty) continue;
+      if (candidate.startsWith('~')) return true;
+      if (candidate.startsWith('/') || candidate.startsWith(r'\')) return true;
+      if (_windowsDrivePattern.hasMatch(candidate)) return true;
+      if (candidate.split(RegExp(r'[/\\]')).contains('..')) return true;
+
+      if (effectiveCwd == null ||
+          effectiveCwd.isEmpty ||
+          workingDirectory == null ||
+          workingDirectory.isEmpty) {
+        return true;
+      }
+
+      if (!PathScope.isWithinDirectory(
+            candidate,
+            effectiveCwd,
+            baseDirectory: effectiveCwd,
+            isWindowsOverride: isWin,
+          ) ||
+          !PathScope.isWithinDirectory(
+            candidate,
+            workingDirectory,
+            baseDirectory: effectiveCwd,
+            isWindowsOverride: isWin,
+          )) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static int? _firstCommandWordIndex(List<_ShellToken> tokens) {
@@ -1213,8 +2205,9 @@ class ApprovalPolicy {
     var currentArgs = args;
 
     while (true) {
-      final baseLower =
-          _stripExeSuffix(_executableBasename(currentCmd).toLowerCase());
+      final baseLower = _stripWindowsExeSuffix(
+        _executableBasename(currentCmd).toLowerCase(),
+      );
       if (!_unwrapExecutables.contains(baseLower)) {
         break;
       }
@@ -1325,10 +2318,13 @@ class ApprovalPolicy {
     return idx >= 0 ? normalized.substring(idx + 1) : normalized;
   }
 
-  static String _stripExeSuffix(String lowerBase) {
-    return lowerBase.endsWith('.exe')
-        ? lowerBase.substring(0, lowerBase.length - 4)
-        : lowerBase;
+  static String _stripWindowsExeSuffix(String lowerBase) {
+    for (final ext in const ['.exe', '.cmd', '.bat']) {
+      if (lowerBase.endsWith(ext)) {
+        return lowerBase.substring(0, lowerBase.length - ext.length);
+      }
+    }
+    return lowerBase;
   }
 
   static List<String> _normalizeSegmentWords(List<_ShellToken> tokens) {
@@ -1338,7 +2334,7 @@ class ApprovalPolicy {
     if (cmdIdx == null) return rawWords;
 
     final exeBase = _executableBasename(rawWords[cmdIdx]);
-    final exeBaseLower = _stripExeSuffix(exeBase.toLowerCase());
+    final exeBaseLower = _stripWindowsExeSuffix(exeBase.toLowerCase());
     final isPsCommand = _powershellCommands.contains(exeBaseLower);
 
     final out = <String>[];
@@ -1437,8 +2433,9 @@ class ApprovalPolicy {
       normWords[cmdIdx],
       normWords.sublist(cmdIdx + 1),
     );
-    final exeLower =
-        _stripExeSuffix(_executableBasename(unwrapped.command).toLowerCase());
+    final exeLower = _stripWindowsExeSuffix(
+      _executableBasename(unwrapped.command).toLowerCase(),
+    );
     final args = unwrapped.args;
     final argsLower = args.map((a) => a.toLowerCase()).toList();
 
@@ -1486,9 +2483,79 @@ class ApprovalPolicy {
       return true;
     }
 
+    if (exeLower == 'tar') {
+      for (final a in argsLower) {
+        if (a == '--to-command' ||
+            a.startsWith('--to-command=') ||
+            a == '--checkpoint-action' ||
+            a.startsWith('--checkpoint-action=') ||
+            a == '--use-compress-program' ||
+            a.startsWith('--use-compress-program=') ||
+            a == '--rsh-command' ||
+            a.startsWith('--rsh-command=') ||
+            a == '-i') {
+          // Note: tar -I is --use-compress-program (case-sensitive -I)
+          if (a != '-i') return true;
+        }
+      }
+      if (args.any((a) => a == '-I' || a.startsWith('-I'))) {
+        return true;
+      }
+    }
+
+    if (exeLower == 'rg') {
+      for (final a in argsLower) {
+        if (a == '--pre' ||
+            a.startsWith('--pre=') ||
+            a == '--pre-glob' ||
+            a.startsWith('--pre-glob=') ||
+            a == '--search-zip' ||
+            a == '-z' ||
+            a == '--preprocessor' ||
+            a.startsWith('--preprocessor=')) {
+          return true;
+        }
+      }
+    }
+
+    if (exeLower == 'grep') {
+      for (final a in argsLower) {
+        if (a == '-f' ||
+            a == '--file' ||
+            a.startsWith('--file=') ||
+            (a.startsWith('-') && !a.startsWith('--') && a.substring(1).contains('f'))) {
+          return true;
+        }
+      }
+    }
+
+    if (exeLower == 'cmake') {
+      for (final a in args) {
+        if (a == '-P' || a == '-E' || a.startsWith('-P') || a.startsWith('-E')) {
+          return true;
+        }
+      }
+    }
+
     if (exeLower == 'git') {
+      for (final a in args) {
+        if (a == '-c' ||
+            a == '--exec-path' ||
+            a.startsWith('--exec-path=') ||
+            a == '--ext-diff' ||
+            a == '--textconv' ||
+            a == '--output' ||
+            a.startsWith('--output=') ||
+            a == '-O' ||
+            a.startsWith('-O') ||
+            a == '--open-files-in-pager' ||
+            a.startsWith('--open-files-in-pager=')) {
+          return true;
+        }
+      }
       final gitParsed = _extractGitSubcommand(args);
       final sub = gitParsed.subcommand;
+      if (sub == 'config') return true;
       if ((sub == 'push' || sub == 'reset' || sub == 'clean') &&
           _hasDangerousOptionFlag(gitParsed.remainingArgs)) {
         return true;

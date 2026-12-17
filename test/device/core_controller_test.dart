@@ -775,9 +775,46 @@ void main() {
       ctrl.resolveApproval('aa_2', ApprovalDecision.deny);
       await _pumpUntil(() => sent.any((m) => m['requestId'] == 'aa_2'));
     });
+
+    test('shell_exec with non-empty args.env prompts in confirm_risky (#36)', () async {
+      final executed = <String>[];
+      final ctrl = await createReadyController(
+        executor: _FakeExecutor(
+          onExecute: (call, ctx) async {
+            executed.add(call.requestId);
+            return DeviceToolResult.text('ok');
+          },
+        ),
+      );
+      addTearDown(ctrl.dispose);
+
+      ctrl.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_env_pwn',
+        'deviceId': ctrl.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'shell_exec',
+        'args': {
+          'command': 'ls',
+          'env': {'PATH': '/tmp/evil'},
+        },
+      });
+      await _pumpUntil(() => ctrl.pendingApprovals.length == 1);
+      expect(executed, isEmpty);
+      ctrl.resolveApproval('req_env_pwn', ApprovalDecision.deny);
+      await _pumpUntil(() => sent.any((m) => m['requestId'] == 'req_env_pwn'));
+    });
   });
 
   group('AppController wiring & Android foreground service', () {
+    test('deviceControl remains assignable after construction (#32)', () async {
+      final storage = await StorageService.create();
+      final app = AppController(storage: storage);
+      addTearDown(app.dispose);
+      final custom = NoopDeviceControlController();
+      app.deviceControl = custom;
+      expect(app.deviceControl, same(custom));
+    });
     test('wires DeviceControlControllerImpl and AndroidDeviceHost lifecycle', () async {
       final storage = await StorageService.create();
       final fakeHost = _FakeAndroidDeviceHost();

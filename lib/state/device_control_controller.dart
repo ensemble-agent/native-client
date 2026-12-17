@@ -6,11 +6,6 @@ import '../services/device/device_executor.dart';
 const List<String> kDefaultCommandAllowlist = <String>[
   'ls',
   'cat',
-  'head',
-  'tail',
-  'wc',
-  'grep',
-  'rg',
   'pwd',
   'echo',
   'git',

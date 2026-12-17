@@ -49,9 +49,10 @@ class AppController extends ChangeNotifier {
       },
     );
     if (deviceControl != null) {
-      this.deviceControl = deviceControl;
+      _deviceControl = deviceControl;
       _deviceControlImpl =
           deviceControl is DeviceControlControllerImpl ? deviceControl : null;
+      _ownsDeviceControl = false;
     } else {
       final impl = DeviceControlControllerImpl(
         storage: _storage,
@@ -70,10 +71,11 @@ class AppController extends ChangeNotifier {
           return null;
         },
       );
-      this.deviceControl = impl;
+      _deviceControl = impl;
       _deviceControlImpl = impl;
+      _ownsDeviceControl = true;
     }
-    this.deviceControl.addListener(_syncAndroidForegroundService);
+    _deviceControl.addListener(_syncAndroidForegroundService);
     _androidNotifSub = _androidDeviceHost.notificationActions.listen((action) {
       if (action == 'stop') {
         unawaited(this.deviceControl.stopAll());
@@ -123,8 +125,23 @@ class AppController extends ChangeNotifier {
   final ValueNotifier<LiveVoiceState?> liveVoiceNotifier =
       ValueNotifier<LiveVoiceState?>(null);
   final ValueNotifier<String?> toastNotifier = ValueNotifier<String?>(null);
-  late final DeviceControlController deviceControl;
+  late DeviceControlController _deviceControl;
   DeviceControlControllerImpl? _deviceControlImpl;
+  bool _ownsDeviceControl = false;
+
+  DeviceControlController get deviceControl => _deviceControl;
+  set deviceControl(DeviceControlController value) {
+    if (identical(_deviceControl, value)) return;
+    _deviceControl.removeListener(_syncAndroidForegroundService);
+    if (_ownsDeviceControl) {
+      _deviceControl.dispose();
+    }
+    _deviceControl = value;
+    _deviceControlImpl =
+        value is DeviceControlControllerImpl ? value : null;
+    _ownsDeviceControl = false;
+    _deviceControl.addListener(_syncAndroidForegroundService);
+  }
   final AndroidDeviceHost _androidDeviceHost;
   StreamSubscription<String>? _androidNotifSub;
   bool _androidForegroundRunning = false;
@@ -2174,8 +2191,10 @@ class AppController extends ChangeNotifier {
     _syncTimer?.cancel();
     _draftSaveTimer?.cancel();
     unawaited(_androidNotifSub?.cancel());
-    deviceControl.removeListener(_syncAndroidForegroundService);
-    deviceControl.dispose();
+    _deviceControl.removeListener(_syncAndroidForegroundService);
+    if (_ownsDeviceControl) {
+      _deviceControl.dispose();
+    }
     if (_dictationRecorder != null) {
       unawaited(_dictationRecorder!.dispose().catchError((_) {}));
     }
