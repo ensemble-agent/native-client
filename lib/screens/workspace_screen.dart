@@ -42,6 +42,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   WorkspaceFileRequest? _workspaceFileRequest;
   int _workspaceFileNonce = 0;
 
+  final Set<String> _playedEntranceIds = <String>{};
+  String _lastAutoScrollConvId = '';
+  int _lastAutoScrollMsgCount = 0;
+  ChatMessage? _lastAutoScrollLastMsg;
+  bool _autoScrollScheduled = false;
+
   @override
   void initState() {
     super.initState();
@@ -80,7 +86,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     super.didChangeDependencies();
     if (!_didInitLayout) {
       _didInitLayout = true;
-      final isDesktop = MediaQuery.of(context).size.width >= 768;
+      final isDesktop = MediaQuery.sizeOf(context).width >= 768;
       _sidebarOpen = isDesktop;
       _drawerCtrl.value = isDesktop ? 1.0 : 0.0;
     }
@@ -164,10 +170,47 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   void _onMessagesChanged() {
-    if (_shouldAutoScroll && _scrollCtrl.hasClients) {
+    final convId = ctrl.activeConversationId;
+    final msgs = ctrl.messages;
+    final convChanged = convId != _lastAutoScrollConvId;
+    if (convChanged) {
+      _lastAutoScrollConvId = convId;
+      _shouldAutoScroll = true;
+      _playedEntranceIds.clear();
+      if (_showScrollToBottom) {
+        setState(() => _showScrollToBottom = false);
+      }
+    }
+
+    final lastMsg = msgs.isEmpty ? null : msgs.last;
+    final changed = convChanged ||
+        msgs.length != _lastAutoScrollMsgCount ||
+        !identical(lastMsg, _lastAutoScrollLastMsg);
+    if (!changed) return;
+
+    _lastAutoScrollMsgCount = msgs.length;
+    _lastAutoScrollLastMsg = lastMsg;
+
+    if (_shouldAutoScroll && !_autoScrollScheduled && msgs.isNotEmpty) {
+      _autoScrollScheduled = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scrollCtrl.hasClients && _shouldAutoScroll) {
-          _scrollCtrl.jumpTo(_scrollCtrl.position.maxScrollExtent);
+        _autoScrollScheduled = false;
+        if (!mounted || !_scrollCtrl.hasClients || !_shouldAutoScroll) return;
+        final pos = _scrollCtrl.position;
+        if (pos.pixels < pos.maxScrollExtent) {
+          _scrollCtrl.jumpTo(pos.maxScrollExtent);
+          // Re-check once after jump in case offscreen items changed maxScrollExtent.
+          if (convChanged) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || !_scrollCtrl.hasClients || !_shouldAutoScroll) {
+                return;
+              }
+              final nextPos = _scrollCtrl.position;
+              if (nextPos.pixels < nextPos.maxScrollExtent) {
+                _scrollCtrl.jumpTo(nextPos.maxScrollExtent);
+              }
+            });
+          }
         }
       });
     }

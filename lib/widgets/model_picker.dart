@@ -49,7 +49,7 @@ class ModelPickerTrigger extends StatelessWidget {
   }
 
   void _openPicker(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
+    final width = MediaQuery.sizeOf(context).width;
     if (width < 640) {
       showModalBottomSheet<void>(
         context: context,
@@ -210,8 +210,8 @@ class _DesktopModelPickerPopover extends StatelessWidget {
     return Container(
       width: width,
       constraints: BoxConstraints(
-        maxWidth: MediaQuery.of(context).size.width - 24,
-        maxHeight: MediaQuery.of(context).size.height * 0.72,
+        maxWidth: MediaQuery.sizeOf(context).width - 24,
+        maxHeight: MediaQuery.sizeOf(context).height * 0.72,
       ),
       decoration: BoxDecoration(
         color: t.popover,
