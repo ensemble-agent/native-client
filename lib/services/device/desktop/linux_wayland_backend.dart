@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../device_executor.dart';
 import 'desktop_platform_channel.dart';
 import 'jpeg_utils.dart';
 import 'key_parser.dart';
@@ -72,14 +74,19 @@ class LinuxWaylandBackend {
   final ProcessRunner runProcess;
   final DesktopChannelClient? channel;
 
-  Future<List<WaylandOutputInfo>> listOutputs() async {
+  Future<List<WaylandOutputInfo>> listOutputs({
+    CancellationToken? cancel,
+  }) async {
+    _throwIfCancelled(cancel);
     // Try wlr-randr --json first, then swaymsg -t get_outputs.
     final wlrRandr = await findExecutable('wlr-randr');
+    _throwIfCancelled(cancel);
     if (wlrRandr != null) {
       final res = await runProcess(
         wlrRandr,
         const ['--json'],
         timeout: const Duration(seconds: 3),
+        cancel: cancel,
       );
       if (res.exitCode == 0) {
         final parsed = _parseOutputsJson(utf8.decode(res.stdoutBytes));
@@ -88,11 +95,13 @@ class LinuxWaylandBackend {
     }
 
     final swaymsg = await findExecutable('swaymsg');
+    _throwIfCancelled(cancel);
     if (swaymsg != null) {
       final res = await runProcess(
         swaymsg,
         const ['-t', 'get_outputs', '-r'],
         timeout: const Duration(seconds: 3),
+        cancel: cancel,
       );
       if (res.exitCode == 0) {
         final parsed = _parseOutputsJson(utf8.decode(res.stdoutBytes));
@@ -161,15 +170,20 @@ class LinuxWaylandBackend {
     required int display,
     required int maxWidth,
     required int maxBytes,
+    CancellationToken? cancel,
+    String? opId,
+    void Function()? onNativeInvoke,
   }) async {
+    _throwIfCancelled(cancel);
     final grim = await findExecutable('grim');
+    _throwIfCancelled(cancel);
     if (grim == null) {
       throw StateError(
         'grim is not installed. Install grim for Wayland screen capture.',
       );
     }
 
-    final outputs = await listOutputs();
+    final outputs = await listOutputs(cancel: cancel);
     WaylandOutputInfo? selectedOutput;
     if (outputs.isNotEmpty) {
       if (display < 0 || display >= outputs.length) {
@@ -198,6 +212,7 @@ class LinuxWaylandBackend {
       grim,
       args,
       timeout: const Duration(seconds: 15),
+      cancel: cancel,
     );
     if (res.exitCode != 0) {
       throw StateError(
@@ -225,7 +240,10 @@ class LinuxWaylandBackend {
         jpegBytes,
         maxWidth: maxWidth,
         maxBytes: maxBytes,
+        opId: opId,
+        onNativeInvoke: onNativeInvoke,
       );
+      _throwIfCancelled(cancel);
       if (reencoded != null) {
         jpegBytes = reencoded.bytes;
         dims = (width: reencoded.width, height: reencoded.height);
@@ -250,10 +268,12 @@ class LinuxWaylandBackend {
             ],
             '-',
           ];
+          _throwIfCancelled(cancel);
           res = await runProcess(
             grim,
             scaledArgs,
             timeout: const Duration(seconds: 15),
+            cancel: cancel,
           );
           if (res.exitCode == 0) {
             final scaledDims = readJpegDimensions(res.stdoutBytes);
@@ -288,13 +308,17 @@ class LinuxWaylandBackend {
     Uint8List jpegBytes, {
     required int maxWidth,
     required int maxBytes,
+    String? opId,
+    void Function()? onNativeInvoke,
   }) async {
     final ch = channel;
     if (ch == null) return null;
     try {
+      onNativeInvoke?.call();
       final resp = await ch.invokeMethod<Map<Object?, Object?>>(
         'reencodeJpeg',
         <String, dynamic>{
+          'opId': ?opId,
           'bytes': jpegBytes,
           'maxWidth': maxWidth,
           'maxBytes': maxBytes,
@@ -318,14 +342,17 @@ class LinuxWaylandBackend {
     required double y,
     required String button,
     required int count,
+    CancellationToken? cancel,
   }) async {
+    _throwIfCancelled(cancel);
     final ydotool = await findExecutable('ydotool');
+    _throwIfCancelled(cancel);
     if (ydotool == null) {
       throw StateError(
         'Mouse input on Wayland requires ydotool (and ydotoold running).',
       );
     }
-    await _ydotoolMove(ydotool, x, y);
+    await _ydotoolMove(ydotool, x, y, cancel: cancel);
     final buttonCode = switch (button) {
       'right' => '0xC1',
       'middle' => '0xC2',
@@ -336,7 +363,7 @@ class LinuxWaylandBackend {
       args.addAll(['--repeat', '$count']);
     }
     args.add(buttonCode);
-    await _runChecked(ydotool, args);
+    await _runChecked(ydotool, args, cancel: cancel);
   }
 
   Future<void> inputScroll({
@@ -344,26 +371,33 @@ class LinuxWaylandBackend {
     required double y,
     required double dx,
     required double dy,
+    CancellationToken? cancel,
   }) async {
+    _throwIfCancelled(cancel);
     final ydotool = await findExecutable('ydotool');
+    _throwIfCancelled(cancel);
     if (ydotool == null) {
       throw StateError(
         'Scroll input on Wayland requires ydotool (and ydotoold running).',
       );
     }
-    await _ydotoolMove(ydotool, x, y);
+    await _ydotoolMove(ydotool, x, y, cancel: cancel);
     final wheelY = _scrollSteps(dy);
     final wheelX = _scrollSteps(dx);
     if (wheelY != 0 || wheelX != 0) {
       // ydotool mousemove -w: positive -y scrolls up, positive -x scrolls right.
-      await _runChecked(ydotool, [
-        'mousemove',
-        '-w',
-        '-x',
-        '$wheelX',
-        '-y',
-        '${-wheelY}',
-      ]);
+      await _runChecked(
+        ydotool,
+        [
+          'mousemove',
+          '-w',
+          '-x',
+          '$wheelX',
+          '-y',
+          '${-wheelY}',
+        ],
+        cancel: cancel,
+      );
     }
   }
 
@@ -373,44 +407,82 @@ class LinuxWaylandBackend {
     required double x2,
     required double y2,
     required int durationMs,
+    CancellationToken? cancel,
   }) async {
+    _throwIfCancelled(cancel);
     final ydotool = await findExecutable('ydotool');
+    _throwIfCancelled(cancel);
     if (ydotool == null) {
       throw StateError(
         'Drag input on Wayland requires ydotool (and ydotoold running).',
       );
     }
-    await _ydotoolMove(ydotool, x1, y1);
-    await _runChecked(ydotool, const ['click', '0x40']); // left down
-    const steps = 10;
-    final stepDelayMs = (durationMs / steps).round().clamp(5, 100);
-    for (var i = 1; i <= steps; i++) {
-      final t = i / steps;
-      final cx = x1 + (x2 - x1) * t;
-      final cy = y1 + (y2 - y1) * t;
-      await _ydotoolMove(ydotool, cx, cy);
-      await Future<void>.delayed(Duration(milliseconds: stepDelayMs));
+    await _ydotoolMove(ydotool, x1, y1, cancel: cancel);
+    _throwIfCancelled(cancel);
+
+    var buttonDown = false;
+    try {
+      await _runChecked(
+        ydotool,
+        const ['click', '0x40'], // left down
+        cancel: cancel,
+      );
+      buttonDown = true;
+
+      const steps = 10;
+      final stepDelayMs = (durationMs / steps).round().clamp(5, 100);
+      for (var i = 1; i <= steps; i++) {
+        _throwIfCancelled(cancel);
+        final t = i / steps;
+        final cx = x1 + (x2 - x1) * t;
+        final cy = y1 + (y2 - y1) * t;
+        await _ydotoolMove(ydotool, cx, cy, cancel: cancel);
+        await _delayCancellable(
+          Duration(milliseconds: stepDelayMs),
+          cancel,
+        );
+      }
+    } finally {
+      if (buttonDown) {
+        // Best-effort left button release even on failure, timeout, or cancel.
+        try {
+          await _runChecked(
+            ydotool,
+            const ['click', '0x80'], // left up
+            timeout: const Duration(seconds: 3),
+          );
+        } catch (_) {
+          // Do not mask the original failure or cancellation.
+        }
+      }
     }
-    await _runChecked(ydotool, const ['click', '0x80']); // left up
   }
 
-  Future<void> inputType(String text) async {
+  Future<void> inputType(
+    String text, {
+    CancellationToken? cancel,
+  }) async {
+    _throwIfCancelled(cancel);
     final wtype = await findExecutable('wtype');
+    _throwIfCancelled(cancel);
     if (wtype != null) {
       await _runChecked(
         wtype,
         const ['-'],
         stdinBytes: utf8.encode(text),
+        cancel: cancel,
       );
       return;
     }
 
     final ydotool = await findExecutable('ydotool');
+    _throwIfCancelled(cancel);
     if (ydotool != null) {
       await _runChecked(
         ydotool,
         const ['type', '--file', '-'],
         stdinBytes: utf8.encode(text),
+        cancel: cancel,
       );
       return;
     }
@@ -420,8 +492,13 @@ class LinuxWaylandBackend {
     );
   }
 
-  Future<void> inputKey(ParsedKeyChord chord) async {
+  Future<void> inputKey(
+    ParsedKeyChord chord, {
+    CancellationToken? cancel,
+  }) async {
+    _throwIfCancelled(cancel);
     final wtype = await findExecutable('wtype');
+    _throwIfCancelled(cancel);
     if (wtype != null) {
       final args = <String>[];
       for (final mod in chord.modifiers) {
@@ -431,11 +508,12 @@ class LinuxWaylandBackend {
       for (final mod in chord.modifiers.reversed) {
         args.addAll(['-m', _wtypeModifier(mod)]);
       }
-      await _runChecked(wtype, args);
+      await _runChecked(wtype, args, cancel: cancel);
       return;
     }
 
     final ydotool = await findExecutable('ydotool');
+    _throwIfCancelled(cancel);
     if (ydotool != null) {
       final modCodes = chord.modifiers.map(_evdevModifierCode).toList();
       final evdev = _evdevKey(chord.key);
@@ -452,7 +530,7 @@ class LinuxWaylandBackend {
         if (addShift) '42:0',
         for (final m in modCodes.reversed) '$m:0',
       ];
-      await _runChecked(ydotool, ['key', ...seq]);
+      await _runChecked(ydotool, ['key', ...seq], cancel: cancel);
       return;
     }
 
@@ -461,33 +539,80 @@ class LinuxWaylandBackend {
     );
   }
 
-  Future<void> _ydotoolMove(String ydotool, double x, double y) {
-    return _runChecked(ydotool, [
-      'mousemove',
-      '--absolute',
-      '-x',
-      '${x.round()}',
-      '-y',
-      '${y.round()}',
-    ]);
+  Future<void> _ydotoolMove(
+    String ydotool,
+    double x,
+    double y, {
+    CancellationToken? cancel,
+  }) {
+    return _runChecked(
+      ydotool,
+      [
+        'mousemove',
+        '--absolute',
+        '-x',
+        '${x.round()}',
+        '-y',
+        '${y.round()}',
+      ],
+      cancel: cancel,
+    );
   }
 
   Future<void> _runChecked(
     String exe,
     List<String> args, {
     List<int>? stdinBytes,
+    Duration timeout = const Duration(seconds: 10),
+    CancellationToken? cancel,
   }) async {
+    _throwIfCancelled(cancel);
     final res = await runProcess(
       exe,
       args,
       stdinBytes: stdinBytes,
-      timeout: const Duration(seconds: 10),
+      timeout: timeout,
+      cancel: cancel,
     );
     if (res.exitCode != 0) {
       throw StateError(
         '$exe ${args.join(' ')} failed (exit ${res.exitCode}): ${res.stderr.trim()}',
       );
     }
+  }
+
+  static void _throwIfCancelled(CancellationToken? cancel) {
+    if (cancel?.isCancelled == true) {
+      throw const DesktopCancelledException();
+    }
+  }
+
+  static Future<void> _delayCancellable(
+    Duration duration,
+    CancellationToken? cancel,
+  ) async {
+    if (cancel == null) {
+      await Future<void>.delayed(duration);
+      return;
+    }
+    _throwIfCancelled(cancel);
+    final completer = Completer<void>();
+    final timer = Timer(duration, () {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    });
+    unawaited(cancel.whenCancelled.then((_) {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    }));
+    try {
+      await completer.future;
+    } finally {
+      timer.cancel();
+    }
+    _throwIfCancelled(cancel);
   }
 
   static int _scrollSteps(double delta) {

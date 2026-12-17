@@ -12,12 +12,16 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -73,13 +77,66 @@ XTestApi& get_xtest_api() {
   return api;
 }
 
-std::mutex g_x11_err_mutex;
-bool g_x11_error_occurred = false;
-int x11_temp_error_handler(Display* dpy, XErrorEvent* ev) {
-  (void)dpy;
-  (void)ev;
-  g_x11_error_occurred = true;
-  return 0;
+struct CancelSignal {
+  std::mutex mu;
+  std::condition_variable cv;
+  bool cancelled = false;
+
+  bool is_cancelled() {
+    std::lock_guard<std::mutex> lock(mu);
+    return cancelled;
+  }
+
+  void cancel() {
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      cancelled = true;
+    }
+    cv.notify_all();
+  }
+
+  template <class Rep, class Period>
+  bool wait_for(std::chrono::duration<Rep, Period> dur) {
+    std::unique_lock<std::mutex> lock(mu);
+    return cv.wait_for(lock, dur, [this]() { return cancelled; });
+  }
+};
+
+struct ActiveOpsRegistry {
+  std::mutex mu;
+  std::unordered_map<std::string, std::shared_ptr<CancelSignal>> ops;
+
+  void insert(const std::string& id, const std::shared_ptr<CancelSignal>& sig) {
+    if (id.empty() || !sig) return;
+    std::lock_guard<std::mutex> lock(mu);
+    ops[id] = sig;
+  }
+
+  void erase(const std::string& id) {
+    if (id.empty()) return;
+    std::lock_guard<std::mutex> lock(mu);
+    ops.erase(id);
+  }
+
+  void cancel(const std::string& id) {
+    if (id.empty()) return;
+    std::shared_ptr<CancelSignal> sig;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      auto it = ops.find(id);
+      if (it != ops.end()) {
+        sig = it->second;
+      }
+    }
+    if (sig) {
+      sig->cancel();
+    }
+  }
+};
+
+ActiveOpsRegistry& get_active_ops() {
+  static ActiveOpsRegistry registry;
+  return registry;
 }
 
 int mask_shift(unsigned long mask) {
@@ -117,12 +174,20 @@ uint8_t extract_channel(unsigned long pixel, unsigned long mask) {
 bool encode_pixbuf_to_jpeg(GdkPixbuf* source,
                            int max_width,
                            int max_bytes,
+                           CancelSignal* cancel,
                            std::vector<uint8_t>* out_bytes,
                            int* out_width,
                            int* out_height,
+                           bool* out_cancelled,
                            std::string* out_error) {
+  if (out_cancelled) *out_cancelled = false;
   if (!source) {
     *out_error = "Null GdkPixbuf.";
+    return false;
+  }
+  if (cancel && cancel->is_cancelled()) {
+    if (out_cancelled) *out_cancelled = true;
+    *out_error = "Operation was cancelled.";
     return false;
   }
 
@@ -145,6 +210,11 @@ bool encode_pixbuf_to_jpeg(GdkPixbuf* source,
   double scale_factor = 1.0;
   const int qualities[] = {85, 70, 55, 40, 25};
   for (int scale_attempt = 0; scale_attempt < 4; ++scale_attempt) {
+    if (cancel && cancel->is_cancelled()) {
+      if (out_cancelled) *out_cancelled = true;
+      *out_error = "Operation was cancelled.";
+      return false;
+    }
     int target_w = std::max(1, static_cast<int>(std::llround(base_w * scale_factor)));
     int target_h = std::max(1, static_cast<int>(std::llround(base_h * scale_factor)));
 
@@ -161,6 +231,12 @@ bool encode_pixbuf_to_jpeg(GdkPixbuf* source,
     }
 
     for (int q : qualities) {
+      if (cancel && cancel->is_cancelled()) {
+        g_object_unref(working);
+        if (out_cancelled) *out_cancelled = true;
+        *out_error = "Operation was cancelled.";
+        return false;
+      }
       gchar* buf = nullptr;
       gsize len = 0;
       GError* err = nullptr;
@@ -259,7 +335,8 @@ void send_keysym(Display* dpy,
                  XTestApi& xtest,
                  KeySym sym,
                  bool allow_shift_lookup,
-                 bool shift_already_held) {
+                 bool shift_already_held,
+                 CancelSignal* cancel) {
   if (sym == NoSymbol) return;
   KeyCode kc = XKeysymToKeycode(dpy, sym);
   bool need_shift = false;
@@ -328,7 +405,11 @@ void send_keysym(Display* dpy,
 
   if (remapped_kc != 0 && saved_syms != nullptr) {
     // Allow X11 clients to process MappingNotify + KeyPress/KeyRelease before restoring.
-    g_usleep(50000);
+    if (cancel) {
+      cancel->wait_for(std::chrono::milliseconds(50));
+    } else {
+      g_usleep(50000);
+    }
     KeySym none = NoSymbol;
     XChangeKeyboardMapping(dpy, remapped_kc, 1, &none, 1);
     XSync(dpy, False);
@@ -421,7 +502,13 @@ enum class TaskOp {
 struct DesktopTaskData {
   TaskOp op;
   FlMethodCall* method_call = nullptr;
-  std::vector<MonitorRect> monitors;
+  std::string op_id;
+  std::shared_ptr<CancelSignal> cancel;
+#ifdef GDK_WINDOWING_X11
+  XImage* ximg = nullptr;
+  int target_width = 0;
+  int target_height = 0;
+#endif
 
   int display = 0;
   int max_width = 1600;
@@ -459,6 +546,15 @@ struct DesktopTaskData {
 
 void desktop_task_data_free(gpointer raw) {
   auto* data = static_cast<DesktopTaskData*>(raw);
+  if (!data->op_id.empty()) {
+    get_active_ops().erase(data->op_id);
+  }
+#ifdef GDK_WINDOWING_X11
+  if (data->ximg) {
+    XDestroyImage(data->ximg);
+    data->ximg = nullptr;
+  }
+#endif
   if (data->method_call) {
     g_object_unref(data->method_call);
   }
@@ -467,72 +563,26 @@ void desktop_task_data_free(gpointer raw) {
 
 void run_capture_screen_task(DesktopTaskData* data) {
 #ifdef GDK_WINDOWING_X11
-  Display* dpy = XOpenDisplay(nullptr);
-  if (!dpy) {
+  XImage* ximg = data->ximg;
+  if (!ximg) {
     data->error_code = "execution_failed";
-    data->error_message = "XOpenDisplay failed; cannot capture X11 screen.";
+    data->error_message = "Missing captured XImage.";
     return;
   }
 
-  std::vector<MonitorRect> monitors = data->monitors;
-  if (monitors.empty()) {
-    int scr = DefaultScreen(dpy);
-    monitors.push_back(
-        MonitorRect{0, 0, DisplayWidth(dpy, scr), DisplayHeight(dpy, scr)});
-  }
-
-  if (data->display < 0 ||
-      data->display >= static_cast<int>(monitors.size())) {
-    XCloseDisplay(dpy);
-    data->error_code = "invalid_args";
-    data->error_message = "Display index out of range.";
+  if (data->cancel && data->cancel->is_cancelled()) {
+    XDestroyImage(ximg);
+    data->ximg = nullptr;
+    data->error_code = "cancelled";
+    data->error_message = "Screen capture was cancelled.";
     return;
-  }
-
-  const MonitorRect target = monitors[data->display];
-  if (target.width <= 0 || target.height <= 0) {
-    XCloseDisplay(dpy);
-    data->error_code = "execution_failed";
-    data->error_message = "Monitor has zero dimensions.";
-    return;
-  }
-  data->display_count = static_cast<int>(monitors.size());
-  data->resolved_display = data->display;
-  data->origin_x = static_cast<double>(target.x);
-  data->origin_y = static_cast<double>(target.y);
-  data->native_width = static_cast<double>(target.width);
-  data->native_height = static_cast<double>(target.height);
-
-  XImage* ximg = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(g_x11_err_mutex);
-    g_x11_error_occurred = false;
-    int (*prev_handler)(Display*, XErrorEvent*) =
-        XSetErrorHandler(x11_temp_error_handler);
-    ximg = XGetImage(dpy,
-                     DefaultRootWindow(dpy),
-                     target.x,
-                     target.y,
-                     static_cast<unsigned int>(target.width),
-                     static_cast<unsigned int>(target.height),
-                     AllPlanes,
-                     ZPixmap);
-    XSync(dpy, False);
-    XSetErrorHandler(prev_handler);
-    if (g_x11_error_occurred || !ximg) {
-      if (ximg) XDestroyImage(ximg);
-      XCloseDisplay(dpy);
-      data->error_code = "execution_failed";
-      data->error_message = "XGetImage failed capturing X11 root window.";
-      return;
-    }
   }
 
   GdkPixbuf* pixbuf = gdk_pixbuf_new(
-      GDK_COLORSPACE_RGB, FALSE, 8, target.width, target.height);
+      GDK_COLORSPACE_RGB, FALSE, 8, data->target_width, data->target_height);
   if (!pixbuf) {
     XDestroyImage(ximg);
-    XCloseDisplay(dpy);
+    data->ximg = nullptr;
     data->error_code = "execution_failed";
     data->error_message = "Failed to allocate GdkPixbuf.";
     return;
@@ -549,9 +599,17 @@ void run_capture_screen_task(DesktopTaskData* data) {
     b_mask = 0x000000FFUL;
   }
 
-  for (int row = 0; row < target.height; ++row) {
+  for (int row = 0; row < data->target_height; ++row) {
+    if (data->cancel && data->cancel->is_cancelled()) {
+      g_object_unref(pixbuf);
+      XDestroyImage(ximg);
+      data->ximg = nullptr;
+      data->error_code = "cancelled";
+      data->error_message = "Screen capture was cancelled.";
+      return;
+    }
     guchar* dst = pixels + row * rowstride;
-    for (int col = 0; col < target.width; ++col) {
+    for (int col = 0; col < data->target_width; ++col) {
       unsigned long px = XGetPixel(ximg, col, row);
       dst[col * 3 + 0] = extract_channel(px, r_mask);
       dst[col * 3 + 1] = extract_channel(px, g_mask);
@@ -560,19 +618,22 @@ void run_capture_screen_task(DesktopTaskData* data) {
   }
 
   XDestroyImage(ximg);
-  XCloseDisplay(dpy);
+  data->ximg = nullptr;
 
   std::string err;
+  bool cancelled = false;
   data->ok = encode_pixbuf_to_jpeg(pixbuf,
                                    data->max_width,
                                    data->max_bytes,
+                                   data->cancel.get(),
                                    &data->jpeg_bytes,
                                    &data->out_width,
                                    &data->out_height,
+                                   &cancelled,
                                    &err);
   g_object_unref(pixbuf);
   if (!data->ok) {
-    data->error_code = "execution_failed";
+    data->error_code = cancelled ? "cancelled" : "execution_failed";
     data->error_message = err;
   }
 #else
@@ -582,6 +643,11 @@ void run_capture_screen_task(DesktopTaskData* data) {
 }
 
 void run_reencode_jpeg_task(DesktopTaskData* data) {
+  if (data->cancel && data->cancel->is_cancelled()) {
+    data->error_code = "cancelled";
+    data->error_message = "JPEG re-encode was cancelled.";
+    return;
+  }
   if (data->input_bytes.empty()) {
     data->error_code = "invalid_args";
     data->error_message = "Empty JPEG buffer.";
@@ -603,22 +669,31 @@ void run_reencode_jpeg_task(DesktopTaskData* data) {
   }
 
   std::string enc_err;
+  bool cancelled = false;
   data->ok = encode_pixbuf_to_jpeg(pixbuf,
                                    data->max_width,
                                    data->max_bytes,
+                                   data->cancel.get(),
                                    &data->jpeg_bytes,
                                    &data->out_width,
                                    &data->out_height,
+                                   &cancelled,
                                    &enc_err);
   g_object_unref(pixbuf);
   if (!data->ok) {
-    data->error_code = "execution_failed";
+    data->error_code = cancelled ? "cancelled" : "execution_failed";
     data->error_message = enc_err;
   }
 }
 
 void run_xtest_input_task(DesktopTaskData* data) {
 #ifdef GDK_WINDOWING_X11
+  if (data->cancel && data->cancel->is_cancelled()) {
+    data->error_code = "cancelled";
+    data->error_message = "Input operation was cancelled.";
+    return;
+  }
+
   XTestApi& xtest = get_xtest_api();
   if (!xtest.loaded()) {
     data->error_code = "xtest_missing";
@@ -652,6 +727,13 @@ void run_xtest_input_task(DesktopTaskData* data) {
       if (data->button == "middle") btn = 2;
       if (data->button == "right") btn = 3;
       for (int i = 0; i < data->count; ++i) {
+        if (data->cancel && data->cancel->is_cancelled()) {
+          XFlush(dpy);
+          XCloseDisplay(dpy);
+          data->error_code = "cancelled";
+          data->error_message = "Click was cancelled.";
+          return;
+        }
         xtest.fake_button_event(dpy, btn, True, CurrentTime);
         xtest.fake_button_event(dpy, btn, False, CurrentTime);
       }
@@ -706,7 +788,20 @@ void run_xtest_input_task(DesktopTaskData* data) {
       const int steps = 12;
       int sleep_us = std::max(1000, (duration_ms * 1000) / steps);
       for (int i = 1; i <= steps; ++i) {
-        g_usleep(static_cast<gulong>(sleep_us));
+        bool aborted = false;
+        if (data->cancel) {
+          aborted = data->cancel->wait_for(std::chrono::microseconds(sleep_us));
+        } else {
+          g_usleep(static_cast<gulong>(sleep_us));
+        }
+        if (aborted) {
+          xtest.fake_button_event(dpy, 1, False, CurrentTime);
+          XFlush(dpy);
+          XCloseDisplay(dpy);
+          data->error_code = "cancelled";
+          data->error_message = "Drag was cancelled.";
+          return;
+        }
         double t = static_cast<double>(i) / steps;
         int cx = static_cast<int>(
             std::llround(data->x + (data->x2 - data->x) * t));
@@ -723,6 +818,13 @@ void run_xtest_input_task(DesktopTaskData* data) {
     case TaskOp::kInputType: {
       const char* p = data->text.c_str();
       while (*p != '\0') {
+        if (data->cancel && data->cancel->is_cancelled()) {
+          XFlush(dpy);
+          XCloseDisplay(dpy);
+          data->error_code = "cancelled";
+          data->error_message = "Text input was cancelled.";
+          return;
+        }
         gunichar cp = g_utf8_get_char(p);
         p = g_utf8_next_char(p);
         if (cp == '\r') continue;
@@ -736,7 +838,7 @@ void run_xtest_input_task(DesktopTaskData* data) {
         } else {
           sym = static_cast<KeySym>(0x01000000UL | cp);
         }
-        send_keysym(dpy, xtest, sym, true, false);
+        send_keysym(dpy, xtest, sym, true, false, data->cancel.get());
       }
       XFlush(dpy);
       data->ok = true;
@@ -767,7 +869,7 @@ void run_xtest_input_task(DesktopTaskData* data) {
         data->error_message = "Unsupported X11 key: " + data->key;
         return;
       }
-      send_keysym(dpy, xtest, ksym, true, shift_held);
+      send_keysym(dpy, xtest, ksym, true, shift_held, data->cancel.get());
       for (auto it = held_mods.rbegin(); it != held_mods.rend(); ++it) {
         xtest.fake_key_event(dpy, *it, False, CurrentTime);
       }
@@ -926,15 +1028,103 @@ void desktop_device_method_call_cb(FlMethodChannel* channel,
     return;
   }
 
+  if (std::strcmp(method, "cancelOperation") == 0) {
+    std::string op_id;
+    get_string_arg(args, "opId", &op_id);
+    get_active_ops().cancel(op_id);
+    g_autoptr(FlMethodResponse) response =
+        FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+    fl_method_call_respond(method_call, response, nullptr);
+    return;
+  }
+
   auto* data = new DesktopTaskData();
   data->method_call = FL_METHOD_CALL(g_object_ref(method_call));
+  get_string_arg(args, "opId", &data->op_id);
+  data->cancel = std::make_shared<CancelSignal>();
+  if (!data->op_id.empty()) {
+    get_active_ops().insert(data->op_id, data->cancel);
+  }
 
   if (std::strcmp(method, "captureScreen") == 0) {
     data->op = TaskOp::kCaptureScreen;
-    data->monitors = collect_x11_monitors_on_main_thread();
     get_int_arg(args, "display", &data->display);
     get_int_arg(args, "maxWidth", &data->max_width);
     get_int_arg(args, "maxBytes", &data->max_bytes);
+#ifdef GDK_WINDOWING_X11
+    GdkDisplay* gdk_dpy = gdk_display_get_default();
+    if (!gdk_dpy || !GDK_IS_X11_DISPLAY(gdk_dpy)) {
+      desktop_task_data_free(data);
+      g_autoptr(FlMethodResponse) response =
+          FL_METHOD_RESPONSE(fl_method_error_response_new(
+              "execution_failed",
+              "No X11 display available; cannot capture X11 screen.",
+              nullptr));
+      fl_method_call_respond(method_call, response, nullptr);
+      return;
+    }
+
+    Display* xdpy = gdk_x11_display_get_xdisplay(gdk_dpy);
+    std::vector<MonitorRect> monitors = collect_x11_monitors_on_main_thread();
+    if (monitors.empty()) {
+      int scr = DefaultScreen(xdpy);
+      monitors.push_back(
+          MonitorRect{0, 0, DisplayWidth(xdpy, scr), DisplayHeight(xdpy, scr)});
+    }
+    if (data->display < 0 ||
+        data->display >= static_cast<int>(monitors.size())) {
+      desktop_task_data_free(data);
+      g_autoptr(FlMethodResponse) response =
+          FL_METHOD_RESPONSE(fl_method_error_response_new(
+              "invalid_args", "Display index out of range.", nullptr));
+      fl_method_call_respond(method_call, response, nullptr);
+      return;
+    }
+
+    const MonitorRect target = monitors[data->display];
+    if (target.width <= 0 || target.height <= 0) {
+      desktop_task_data_free(data);
+      g_autoptr(FlMethodResponse) response =
+          FL_METHOD_RESPONSE(fl_method_error_response_new(
+              "execution_failed", "Monitor has zero dimensions.", nullptr));
+      fl_method_call_respond(method_call, response, nullptr);
+      return;
+    }
+
+    // Perform XGetImage on the GTK main thread inside GDK's error trap so we
+    // never swap process-global XSetErrorHandler from a worker thread.
+    gdk_x11_display_error_trap_push(gdk_dpy);
+    XImage* ximg = XGetImage(xdpy,
+                             DefaultRootWindow(xdpy),
+                             target.x,
+                             target.y,
+                             static_cast<unsigned int>(target.width),
+                             static_cast<unsigned int>(target.height),
+                             AllPlanes,
+                             ZPixmap);
+    gint x_err = gdk_x11_display_error_trap_pop(gdk_dpy);
+    if (x_err != 0 || !ximg) {
+      if (ximg) XDestroyImage(ximg);
+      desktop_task_data_free(data);
+      g_autoptr(FlMethodResponse) response =
+          FL_METHOD_RESPONSE(fl_method_error_response_new(
+              "execution_failed",
+              "XGetImage failed capturing X11 root window.",
+              nullptr));
+      fl_method_call_respond(method_call, response, nullptr);
+      return;
+    }
+
+    data->ximg = ximg;
+    data->target_width = target.width;
+    data->target_height = target.height;
+    data->display_count = static_cast<int>(monitors.size());
+    data->resolved_display = data->display;
+    data->origin_x = static_cast<double>(target.x);
+    data->origin_y = static_cast<double>(target.y);
+    data->native_width = static_cast<double>(target.width);
+    data->native_height = static_cast<double>(target.height);
+#endif
   } else if (std::strcmp(method, "reencodeJpeg") == 0) {
     data->op = TaskOp::kReencodeJpeg;
     get_int_arg(args, "maxWidth", &data->max_width);

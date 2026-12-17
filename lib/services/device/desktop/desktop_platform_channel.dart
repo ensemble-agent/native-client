@@ -1,5 +1,18 @@
 import 'package:flutter/services.dart';
 
+import '../device_executor.dart';
+
+/// Thrown when an in-flight desktop operation or spawned helper process is
+/// aborted due to cancellation.
+class DesktopCancelledException implements Exception {
+  const DesktopCancelledException([this.message = 'Tool call was cancelled.']);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// Abstraction over the native desktop runner method channel
 /// (`dev.ensemble.ensemble_client/desktop_device`) so unit tests can inject
 /// a fake implementation.
@@ -39,6 +52,7 @@ typedef ProcessRunner = Future<ProcessRunResult> Function(
   List<String> arguments, {
   List<int>? stdinBytes,
   Duration? timeout,
+  CancellationToken? cancel,
 });
 
 /// Desktop host OS variants handled by `DesktopGuiExecutor`.

@@ -48,11 +48,81 @@ class MainFlutterWindow: NSWindow {
   #endif
 }
 
+private final class NativeOpToken {
+  private let lock = NSLock()
+  private var cancelled = false
+  private var process: Process?
+  private var waitSemaphore: DispatchSemaphore?
+
+  var isCancelled: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return cancelled
+  }
+
+  func setProcess(_ proc: Process?) {
+    lock.lock()
+    process = proc
+    let shouldTerminate = cancelled
+    lock.unlock()
+    if shouldTerminate {
+      proc?.terminate()
+    }
+  }
+
+  func setWaitSemaphore(_ sem: DispatchSemaphore?) {
+    lock.lock()
+    waitSemaphore = sem
+    let shouldSignal = cancelled
+    lock.unlock()
+    if shouldSignal {
+      sem?.signal()
+    }
+  }
+
+  func cancel() {
+    lock.lock()
+    cancelled = true
+    let proc = process
+    let sem = waitSemaphore
+    lock.unlock()
+    proc?.terminate()
+    sem?.signal()
+  }
+}
+
 private final class DesktopDeviceChannelHandler {
   private let workerQueue = DispatchQueue(
     label: "dev.ensemble.ensemble_client.desktop_device",
     qos: .userInitiated
   )
+  private let opsLock = NSLock()
+  private var activeOps = [String: NativeOpToken]()
+
+  private func registerOp(args: [String: Any]) -> (opId: String?, token: NativeOpToken) {
+    let token = NativeOpToken()
+    guard let opId = args["opId"] as? String, !opId.isEmpty else {
+      return (nil, token)
+    }
+    opsLock.lock()
+    activeOps[opId] = token
+    opsLock.unlock()
+    return (opId, token)
+  }
+
+  private func unregisterOp(_ opId: String?) {
+    guard let opId = opId, !opId.isEmpty else { return }
+    opsLock.lock()
+    activeOps.removeValue(forKey: opId)
+    opsLock.unlock()
+  }
+
+  private func cancelOp(_ opId: String) {
+    opsLock.lock()
+    let token = activeOps[opId]
+    opsLock.unlock()
+    token?.cancel()
+  }
 
   func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
@@ -88,48 +158,68 @@ private final class DesktopDeviceChannelHandler {
       }
       result(nil)
 
+    case "cancelOperation":
+      let args = call.arguments as? [String: Any]
+      if let opId = args?["opId"] as? String, !opId.isEmpty {
+        cancelOp(opId)
+      }
+      result(nil)
+
     case "captureScreen":
       let args = call.arguments as? [String: Any] ?? [:]
       let display = (args["display"] as? NSNumber)?.intValue ?? 0
       let maxWidth = (args["maxWidth"] as? NSNumber)?.intValue ?? 1600
       let maxBytes = (args["maxBytes"] as? NSNumber)?.intValue ?? 1572864
+      let (opId, token) = registerOp(args: args)
       workerQueue.async {
+        defer { self.unregisterOp(opId) }
         self.captureScreen(
           display: display,
           maxWidth: maxWidth,
           maxBytes: maxBytes,
+          token: token,
           result: result
         )
       }
 
     case "inputClick":
       let args = call.arguments as? [String: Any] ?? [:]
+      let (opId, token) = registerOp(args: args)
       workerQueue.async {
-        self.inputClick(args: args, result: result)
+        defer { self.unregisterOp(opId) }
+        self.inputClick(args: args, token: token, result: result)
       }
 
     case "inputType":
       let args = call.arguments as? [String: Any] ?? [:]
+      let (opId, token) = registerOp(args: args)
       workerQueue.async {
-        self.inputType(args: args, result: result)
+        defer { self.unregisterOp(opId) }
+        self.inputType(args: args, token: token, result: result)
       }
 
     case "inputKey":
       let args = call.arguments as? [String: Any] ?? [:]
+      let (opId, token) = registerOp(args: args)
       workerQueue.async {
-        self.inputKey(args: args, result: result)
+        defer { self.unregisterOp(opId) }
+        self.inputKey(args: args, token: token, result: result)
       }
 
     case "inputScroll":
       let args = call.arguments as? [String: Any] ?? [:]
+      let (opId, token) = registerOp(args: args)
       workerQueue.async {
-        self.inputScroll(args: args, result: result)
+        defer { self.unregisterOp(opId) }
+        self.inputScroll(args: args, token: token, result: result)
       }
 
     case "inputDrag":
       let args = call.arguments as? [String: Any] ?? [:]
+      let (opId, token) = registerOp(args: args)
       workerQueue.async {
-        self.inputDrag(args: args, result: result)
+        defer { self.unregisterOp(opId) }
+        self.inputDrag(args: args, token: token, result: result)
       }
 
     default:
@@ -179,8 +269,13 @@ private final class DesktopDeviceChannelHandler {
     display: Int,
     maxWidth: Int,
     maxBytes: Int,
+    token: NativeOpToken,
     result: @escaping FlutterResult
   ) {
+    if token.isCancelled {
+      replyError(result, code: "cancelled", message: "Screen capture was cancelled.")
+      return
+    }
     guard CGPreflightScreenCaptureAccess() else {
       replyError(
         result,
@@ -229,6 +324,14 @@ private final class DesktopDeviceChannelHandler {
       exitSemaphore.signal()
     }
 
+    token.setProcess(process)
+    defer { token.setProcess(nil) }
+
+    if token.isCancelled {
+      replyError(result, code: "cancelled", message: "Screen capture was cancelled.")
+      return
+    }
+
     do {
       try process.run()
     } catch {
@@ -240,17 +343,30 @@ private final class DesktopDeviceChannelHandler {
       return
     }
 
+    if token.isCancelled {
+      process.terminate()
+    }
+
     if exitSemaphore.wait(timeout: .now() + .seconds(15)) == .timedOut {
       process.terminate()
       _ = exitSemaphore.wait(timeout: .now() + .seconds(2))
-      replyError(
-        result,
-        code: "timeout",
-        message: "screencapture timed out."
-      )
+      if token.isCancelled {
+        replyError(result, code: "cancelled", message: "Screen capture was cancelled.")
+      } else {
+        replyError(
+          result,
+          code: "timeout",
+          message: "screencapture timed out."
+        )
+      }
       return
     }
     _ = stderrGroup.wait(timeout: .now() + .seconds(2))
+
+    if token.isCancelled {
+      replyError(result, code: "cancelled", message: "Screen capture was cancelled.")
+      return
+    }
 
     guard process.terminationStatus == 0 else {
       let errMsg = String(data: errData, encoding: .utf8)?
@@ -289,8 +405,13 @@ private final class DesktopDeviceChannelHandler {
         cgImage: cgImage,
         initialWidth: targetW,
         initialHeight: targetH,
-        maxBytes: maxBytes
+        maxBytes: maxBytes,
+        token: token
       ) else {
+        if token.isCancelled {
+          replyError(result, code: "cancelled", message: "Screen capture was cancelled.")
+          return
+        }
         replyError(
           result,
           code: "execution_failed",
@@ -320,13 +441,15 @@ private final class DesktopDeviceChannelHandler {
     cgImage: CGImage,
     initialWidth: Int,
     initialHeight: Int,
-    maxBytes: Int
+    maxBytes: Int,
+    token: NativeOpToken
   ) -> (data: Data, width: Int, height: Int)? {
     var scaleFactor = 1.0
     let qualities: [CGFloat] = [0.85, 0.70, 0.55, 0.40, 0.25]
     let colorSpace = CGColorSpaceCreateDeviceRGB()
 
     for _ in 0..<4 {
+      if token.isCancelled { return nil }
       let targetW = max(1, Int((Double(initialWidth) * scaleFactor).rounded()))
       let targetH = max(1, Int((Double(initialHeight) * scaleFactor).rounded()))
       guard let ctx = CGContext(
@@ -345,6 +468,7 @@ private final class DesktopDeviceChannelHandler {
       guard let scaled = ctx.makeImage() else { return nil }
 
       for q in qualities {
+        if token.isCancelled { return nil }
         let encoded = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(
           encoded,
@@ -385,7 +509,11 @@ private final class DesktopDeviceChannelHandler {
     return false
   }
 
-  private func inputClick(args: [String: Any], result: @escaping FlutterResult) {
+  private func inputClick(args: [String: Any], token: NativeOpToken, result: @escaping FlutterResult) {
+    if token.isCancelled {
+      replyError(result, code: "cancelled", message: "Click was cancelled.")
+      return
+    }
     guard ensureAccessibility(result: result) else { return }
     guard let x = (args["x"] as? NSNumber)?.doubleValue,
           let y = (args["y"] as? NSNumber)?.doubleValue
@@ -428,6 +556,10 @@ private final class DesktopDeviceChannelHandler {
     moveEv.post(tap: .cghidEventTap)
 
     for clickState in 1...count {
+      if token.isCancelled {
+        replyError(result, code: "cancelled", message: "Click was cancelled.")
+        return
+      }
       guard let down = CGEvent(
         mouseEventSource: source,
         mouseType: downType,
@@ -451,7 +583,11 @@ private final class DesktopDeviceChannelHandler {
     reply(result, nil)
   }
 
-  private func inputScroll(args: [String: Any], result: @escaping FlutterResult) {
+  private func inputScroll(args: [String: Any], token: NativeOpToken, result: @escaping FlutterResult) {
+    if token.isCancelled {
+      replyError(result, code: "cancelled", message: "Scroll was cancelled.")
+      return
+    }
     guard ensureAccessibility(result: result) else { return }
     guard let x = (args["x"] as? NSNumber)?.doubleValue,
           let y = (args["y"] as? NSNumber)?.doubleValue,
@@ -505,7 +641,11 @@ private final class DesktopDeviceChannelHandler {
     reply(result, nil)
   }
 
-  private func inputDrag(args: [String: Any], result: @escaping FlutterResult) {
+  private func inputDrag(args: [String: Any], token: NativeOpToken, result: @escaping FlutterResult) {
+    if token.isCancelled {
+      replyError(result, code: "cancelled", message: "Drag was cancelled.")
+      return
+    }
     guard ensureAccessibility(result: result) else { return }
     guard let x1 = (args["x1"] as? NSNumber)?.doubleValue,
           let y1 = (args["y1"] as? NSNumber)?.doubleValue,
@@ -536,18 +676,44 @@ private final class DesktopDeviceChannelHandler {
     moveEv.post(tap: .cghidEventTap)
     downEv.post(tap: .cghidEventTap)
 
+    var completed = false
+    var lastPoint = startPoint
+    let waitSem = DispatchSemaphore(value: 0)
+    token.setWaitSemaphore(waitSem)
+    defer {
+      token.setWaitSemaphore(nil)
+      if !completed {
+        CGEvent(
+          mouseEventSource: source,
+          mouseType: .leftMouseUp,
+          mouseCursorPosition: lastPoint,
+          mouseButton: .left
+        )?.post(tap: .cghidEventTap)
+      }
+    }
+
     let steps = 12
     let stepDelaySec = Double(durationMs) / 1000.0 / Double(steps)
     for i in 1...steps {
-      Thread.sleep(forTimeInterval: stepDelaySec)
+      _ = waitSem.wait(timeout: .now() + stepDelaySec)
+      if token.isCancelled {
+        replyError(result, code: "cancelled", message: "Drag was cancelled.")
+        return
+      }
       let t = Double(i) / Double(steps)
       let cur = CGPoint(x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t)
+      lastPoint = cur
       CGEvent(
         mouseEventSource: source,
         mouseType: .leftMouseDragged,
         mouseCursorPosition: cur,
         mouseButton: .left
       )?.post(tap: .cghidEventTap)
+    }
+
+    if token.isCancelled {
+      replyError(result, code: "cancelled", message: "Drag was cancelled.")
+      return
     }
 
     guard let upEv = CGEvent(
@@ -560,11 +726,16 @@ private final class DesktopDeviceChannelHandler {
       return
     }
     upEv.post(tap: .cghidEventTap)
+    completed = true
 
     reply(result, nil)
   }
 
-  private func inputType(args: [String: Any], result: @escaping FlutterResult) {
+  private func inputType(args: [String: Any], token: NativeOpToken, result: @escaping FlutterResult) {
+    if token.isCancelled {
+      replyError(result, code: "cancelled", message: "Text input was cancelled.")
+      return
+    }
     guard ensureAccessibility(result: result) else { return }
     guard let text = args["text"] as? String else {
       replyError(result, code: "invalid_args", message: "Missing text argument.")
@@ -596,6 +767,10 @@ private final class DesktopDeviceChannelHandler {
 
     var idx = 0
     while idx < units.count {
+      if token.isCancelled {
+        replyError(result, code: "cancelled", message: "Text input was cancelled.")
+        return
+      }
       let u = units[idx]
       if u == 0x000D { // \r
         flushChunk()
@@ -624,7 +799,11 @@ private final class DesktopDeviceChannelHandler {
     reply(result, nil)
   }
 
-  private func inputKey(args: [String: Any], result: @escaping FlutterResult) {
+  private func inputKey(args: [String: Any], token: NativeOpToken, result: @escaping FlutterResult) {
+    if token.isCancelled {
+      replyError(result, code: "cancelled", message: "Key input was cancelled.")
+      return
+    }
     guard ensureAccessibility(result: result) else { return }
     guard let key = args["key"] as? String else {
       replyError(result, code: "invalid_args", message: "Missing key argument.")

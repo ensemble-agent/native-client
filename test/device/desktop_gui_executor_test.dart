@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:ensemble_client/models/device_protocol.dart';
 import 'package:ensemble_client/services/device/desktop/coordinate_mapper.dart';
@@ -433,6 +435,7 @@ void main() {
       expect(clickRes.ok, isTrue);
       expect(channel.calls.last.method, 'inputClick');
       expect(channel.calls.last.args, {
+        'opId': isA<String>().having((s) => s.isNotEmpty, 'non-empty', isTrue),
         'x': 2120.0, // 1920 + 100 * 2.0
         'y': 400.0, // 0 + 200 * 2.0
         'button': 'right',
@@ -452,6 +455,7 @@ void main() {
       expect(dragRes.ok, isTrue);
       expect(channel.calls.last.method, 'inputDrag');
       expect(channel.calls.last.args, {
+        'opId': isA<String>().having((s) => s.isNotEmpty, 'non-empty', isTrue),
         'x1': 1940.0,
         'y1': 40.0,
         'x2': 2020.0,
@@ -472,6 +476,7 @@ void main() {
       expect(scrollRes.ok, isTrue);
       expect(channel.calls.last.method, 'inputScroll');
       expect(channel.calls.last.args, {
+        'opId': isA<String>().having((s) => s.isNotEmpty, 'non-empty', isTrue),
         'x': 2020.0,
         'y': 100.0,
         'dx': 0.0,
@@ -495,7 +500,7 @@ void main() {
           }
           return null;
         },
-        processRunner: (exe, args, {stdinBytes, timeout}) async {
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
           invocations.add((exe: exe, args: args, stdin: stdinBytes));
           if (exe.endsWith('grim')) {
             return ProcessRunResult(
@@ -669,7 +674,7 @@ void main() {
         environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
         executableLookup: (exe) async =>
             exe == 'ydotool' ? '/usr/bin/ydotool' : null,
-        processRunner: (exe, args, {stdinBytes, timeout}) async {
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
           calls.add([exe, ...args]);
           return ProcessRunResult(
             exitCode: 0,
@@ -709,5 +714,282 @@ void main() {
         ['/usr/bin/ydotool', 'key', '29:1', '42:1', '13:1', '13:0', '42:0', '29:0'],
       );
     });
+
+    test('Wayland input_drag always releases left mouse button on failure', () async {
+      final calls = <List<String>>[];
+      var moveCount = 0;
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            exe == 'ydotool' ? '/usr/bin/ydotool' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          calls.add([exe, ...args]);
+          if (args.isNotEmpty && args.first == 'mousemove') {
+            moveCount++;
+            if (moveCount == 3) {
+              return ProcessRunResult(
+                exitCode: 1,
+                stdoutBytes: Uint8List(0),
+                stderr: 'ydotoold socket error',
+              );
+            }
+          }
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final res = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'drag-fail',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 10, 'y1': 20, 'x2': 100, 'y2': 200, 'durationMs': 100},
+        ),
+        _testContext(),
+      );
+      expect(res.ok, isFalse);
+      expect(res.error?.code, DeviceErrorCode.executionFailed);
+      expect(calls, contains(equals(['/usr/bin/ydotool', 'click', '0x40'])));
+      expect(calls.last, ['/usr/bin/ydotool', 'click', '0x80']);
+    });
+
+    test('Wayland input_drag aborts steps and releases button on cancel and timeout', () async {
+      final cancelCalls = <List<String>>[];
+      final cancelToken = CancellationToken();
+      var stepMoves = 0;
+      final cancelExec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            exe == 'ydotool' ? '/usr/bin/ydotool' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          cancelCalls.add([exe, ...args]);
+          if (args.isNotEmpty && args.first == 'mousemove') {
+            stepMoves++;
+            if (stepMoves == 3) {
+              cancelToken.cancel();
+            }
+          }
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final cancelRes = await cancelExec.execute(
+        const DeviceToolCall(
+          requestId: 'drag-cancel',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 0, 'y1': 0, 'x2': 100, 'y2': 100, 'durationMs': 1000},
+        ),
+        _testContext(cancel: cancelToken),
+      );
+      expect(cancelRes.ok, isFalse);
+      expect(cancelRes.error?.code, DeviceErrorCode.cancelled);
+      expect(stepMoves, lessThan(11));
+      expect(cancelCalls, contains(equals(['/usr/bin/ydotool', 'click', '0x40'])));
+      expect(cancelCalls.last, ['/usr/bin/ydotool', 'click', '0x80']);
+
+      final timeoutCalls = <List<String>>[];
+      final timeoutExec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            exe == 'ydotool' ? '/usr/bin/ydotool' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          timeoutCalls.add([exe, ...args]);
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final timeoutRes = await timeoutExec.execute(
+        const DeviceToolCall(
+          requestId: 'drag-timeout',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 0, 'y1': 0, 'x2': 100, 'y2': 100, 'durationMs': 1000},
+          timeoutMs: 40,
+        ),
+        _testContext(),
+      );
+      expect(timeoutRes.ok, isFalse);
+      expect(timeoutRes.error?.code, DeviceErrorCode.timeout);
+      expect(timeoutCalls, contains(equals(['/usr/bin/ydotool', 'click', '0x40'])));
+      expect(timeoutCalls.last, ['/usr/bin/ydotool', 'click', '0x80']);
+    });
+
+    test('X11 xtest_missing xdotool input_drag releases button on cancellation', () async {
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, _) async {
+          if (method == 'inputDrag') {
+            throw PlatformException(
+              code: 'xtest_missing',
+              message: 'No XTEST extension',
+            );
+          }
+          return null;
+        };
+      final xdotoolCalls = <List<String>>[];
+      final cancelToken = CancellationToken();
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'DISPLAY': ':0'},
+        channelClient: channel,
+        executableLookup: (exe) async =>
+            exe == 'xdotool' ? '/usr/bin/xdotool' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          xdotoolCalls.add([exe, ...args]);
+          if (args.contains('mousedown')) {
+            await cancel?.whenCancelled;
+            throw const DesktopCancelledException();
+          }
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final fut = exec.execute(
+        const DeviceToolCall(
+          requestId: 'x11-drag-cancel',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 10, 'y1': 20, 'x2': 100, 'y2': 200, 'durationMs': 500},
+        ),
+        _testContext(cancel: cancelToken),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      cancelToken.cancel();
+      final res = await fut;
+      expect(res.ok, isFalse);
+      expect(res.error?.code, DeviceErrorCode.cancelled);
+      expect(xdotoolCalls.last, ['/usr/bin/xdotool', 'mouseup', '1']);
+    });
+
+    test('native cancelOperation is invoked with matching opId on cancel and timeout', () async {
+      final channel = _FakeDesktopChannel();
+      final pending = <String, Completer<Object?>>{};
+      channel.handler = (method, args) {
+        final map = args as Map<Object?, Object?>?;
+        final opId = map?['opId'] as String?;
+        if (method == 'cancelOperation' && opId != null) {
+          pending[opId]?.completeError(
+            PlatformException(code: 'cancelled', message: 'Aborted'),
+          );
+          return Future<Object?>.value(null);
+        }
+        if (opId != null) {
+          final c = Completer<Object?>();
+          pending[opId] = c;
+          return c.future;
+        }
+        return Future<Object?>.value(null);
+      };
+
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.windows,
+        channelClient: channel,
+      );
+
+      final cancelToken = CancellationToken();
+      final cancelFuture = exec.execute(
+        const DeviceToolCall(
+          requestId: 'native-cancel',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 0, 'y1': 0, 'x2': 50, 'y2': 50, 'durationMs': 1000},
+        ),
+        _testContext(cancel: cancelToken),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      cancelToken.cancel();
+      final cancelRes = await cancelFuture;
+      expect(cancelRes.ok, isFalse);
+      expect(cancelRes.error?.code, DeviceErrorCode.cancelled);
+
+      final dragCall =
+          channel.calls.firstWhere((c) => c.method == 'inputDrag');
+      final cancelCall =
+          channel.calls.firstWhere((c) => c.method == 'cancelOperation');
+      expect(
+        (cancelCall.args as Map)['opId'],
+        (dragCall.args as Map)['opId'],
+      );
+
+      final timeoutRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'native-timeout',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 0, 'y1': 0, 'x2': 50, 'y2': 50, 'durationMs': 1000},
+          timeoutMs: 30,
+        ),
+        _testContext(),
+      );
+      expect(timeoutRes.ok, isFalse);
+      expect(timeoutRes.error?.code, DeviceErrorCode.timeout);
+      expect(
+        channel.calls.where((c) => c.method == 'cancelOperation').length,
+        2,
+      );
+    });
+
+    test(
+      'defaultRunProcess kills spawned process on cancellation',
+      () async {
+        final tmpDir = Directory.systemTemp.createTempSync('desktop_cancel_');
+        addTearDown(() => tmpDir.deleteSync(recursive: true));
+        final pidFile = File('${tmpDir.path}/child.pid');
+
+        final cancelToken = CancellationToken();
+        final runFuture = DesktopGuiExecutor.defaultRunProcess(
+          '/bin/sh',
+          ['-c', 'echo \$\$ > "${pidFile.path}"; exec sleep 30'],
+          timeout: const Duration(seconds: 10),
+          cancel: cancelToken,
+        );
+
+        // Wait until child has written its PID.
+        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        while ((!pidFile.existsSync() ||
+                pidFile.readAsStringSync().trim().isEmpty) &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(pidFile.existsSync(), isTrue);
+        final pid = int.parse(pidFile.readAsStringSync().trim());
+        expect(Process.runSync('kill', ['-0', '$pid']).exitCode, 0);
+
+        cancelToken.cancel();
+        await expectLater(
+          runFuture,
+          throwsA(isA<DesktopCancelledException>()),
+        );
+
+        // Process must no longer be alive.
+        expect(Process.runSync('kill', ['-0', '$pid']).exitCode, isNot(0));
+      },
+      skip: Platform.isWindows,
+    );
   });
 }

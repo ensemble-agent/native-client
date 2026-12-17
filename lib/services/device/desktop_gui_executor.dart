@@ -29,7 +29,7 @@ class DesktopGuiExecutor implements DeviceExecutor {
         _channel = channelClient ?? MethodChannelDesktopClient(),
         _envLookup = environmentLookup ?? (() => Platform.environment),
         _findExecutable = executableLookup ?? _defaultFindExecutable,
-        _runProcess = processRunner ?? _defaultRunProcess,
+        _runProcess = processRunner ?? defaultRunProcess,
         _coordinates = coordinateMapper ?? CoordinateMapper();
 
   final DesktopHostPlatform _platform;
@@ -38,6 +38,7 @@ class DesktopGuiExecutor implements DeviceExecutor {
   final ExecutableLookup _findExecutable;
   final ProcessRunner _runProcess;
   final CoordinateMapper _coordinates;
+  int _opSeq = 0;
 
   static const Set<String> _desktopTools = {
     'screen_capture',
@@ -124,14 +125,98 @@ class DesktopGuiExecutor implements DeviceExecutor {
       );
     }
 
+    final opCancel = CancellationToken();
+    final opId =
+        '${call.requestId.isEmpty ? 'op' : call.requestId}#${++_opSeq}';
+    var finished = false;
+    var timedOut = false;
+    var invokedNativeOp = false;
+    Timer? timeoutTimer;
+    Timer? graceTimer;
+    final abortCompleter = Completer<DeviceToolResult>();
+
+    void triggerCancel({required bool fromTimeout}) {
+      if (finished) return;
+      if (fromTimeout) {
+        timedOut = true;
+      }
+      if (!opCancel.isCancelled) {
+        opCancel.cancel();
+        if (invokedNativeOp) {
+          unawaited(_notifyNativeCancel(opId));
+        }
+      }
+      if (!abortCompleter.isCompleted && graceTimer == null) {
+        graceTimer = Timer(const Duration(milliseconds: 250), () {
+          if (!finished && !abortCompleter.isCompleted) {
+            final isTimeout = timedOut && !ctx.cancel.isCancelled;
+            abortCompleter.complete(
+              DeviceToolResult.error(
+                isTimeout
+                    ? DeviceErrorCode.timeout
+                    : DeviceErrorCode.cancelled,
+                isTimeout
+                    ? 'Desktop tool timed out after ${call.timeoutMs}ms.'
+                    : 'Tool call was cancelled.',
+              ),
+            );
+          }
+        });
+      }
+    }
+
+    unawaited(ctx.cancel.whenCancelled.then((_) {
+      triggerCancel(fromTimeout: false);
+    }));
+
+    if (call.timeoutMs > 0) {
+      timeoutTimer = Timer(Duration(milliseconds: call.timeoutMs), () {
+        triggerCancel(fromTimeout: true);
+      });
+    }
+
+    void markNativeInvoked() {
+      invokedNativeOp = true;
+    }
+
     try {
       final Future<DeviceToolResult> runFuture = switch (call.tool) {
-        'screen_capture' => _executeScreenCapture(call.args, ctx),
-        'input_click' => _executeInputClick(call.args, ctx),
-        'input_type' => _executeInputType(call.args, ctx),
-        'input_key' => _executeInputKey(call.args, ctx),
-        'input_scroll' => _executeInputScroll(call.args, ctx),
-        'input_drag' => _executeInputDrag(call.args, ctx),
+        'screen_capture' => _executeScreenCapture(
+            call.args,
+            opCancel: opCancel,
+            opId: opId,
+            onNativeInvoke: markNativeInvoked,
+          ),
+        'input_click' => _executeInputClick(
+            call.args,
+            opCancel: opCancel,
+            opId: opId,
+            onNativeInvoke: markNativeInvoked,
+          ),
+        'input_type' => _executeInputType(
+            call.args,
+            opCancel: opCancel,
+            opId: opId,
+            onNativeInvoke: markNativeInvoked,
+          ),
+        'input_key' => _executeInputKey(
+            call.args,
+            opCancel: opCancel,
+            opId: opId,
+            onNativeInvoke: markNativeInvoked,
+          ),
+        'input_scroll' => _executeInputScroll(
+            call.args,
+            opCancel: opCancel,
+            opId: opId,
+            onNativeInvoke: markNativeInvoked,
+          ),
+        'input_drag' => _executeInputDrag(
+            call.args,
+            opCancel: opCancel,
+            opId: opId,
+            onNativeInvoke: markNativeInvoked,
+          ),
         _ => Future.value(
             DeviceToolResult.error(
               DeviceErrorCode.notSupported,
@@ -140,20 +225,18 @@ class DesktopGuiExecutor implements DeviceExecutor {
           ),
       };
 
-      final Future<DeviceToolResult> guarded = Future.any<DeviceToolResult>([
+      return await Future.any<DeviceToolResult>([
         runFuture,
-        ctx.cancel.whenCancelled.then(
-          (_) => DeviceToolResult.error(
-            DeviceErrorCode.cancelled,
-            'Tool call was cancelled.',
-          ),
-        ),
+        abortCompleter.future,
       ]);
-
-      if (call.timeoutMs > 0) {
-        return await guarded.timeout(Duration(milliseconds: call.timeoutMs));
+    } on DesktopCancelledException catch (e) {
+      if (timedOut && !ctx.cancel.isCancelled) {
+        return DeviceToolResult.error(
+          DeviceErrorCode.timeout,
+          'Desktop tool timed out after ${call.timeoutMs}ms.',
+        );
       }
-      return await guarded;
+      return DeviceToolResult.error(DeviceErrorCode.cancelled, e.message);
     } on _InvalidToolArgsException catch (e) {
       return DeviceToolResult.error(DeviceErrorCode.invalidArgs, e.message);
     } on FormatException catch (e) {
@@ -169,6 +252,12 @@ class DesktopGuiExecutor implements DeviceExecutor {
         e.message ?? 'Desktop tool timed out after ${call.timeoutMs}ms.',
       );
     } on PlatformException catch (e) {
+      if (e.code == 'cancelled' && timedOut && !ctx.cancel.isCancelled) {
+        return DeviceToolResult.error(
+          DeviceErrorCode.timeout,
+          'Desktop tool timed out after ${call.timeoutMs}ms.',
+        );
+      }
       final code = switch (e.code) {
         'invalid_args' => DeviceErrorCode.invalidArgs,
         'not_supported' => DeviceErrorCode.notSupported,
@@ -192,6 +281,22 @@ class DesktopGuiExecutor implements DeviceExecutor {
         DeviceErrorCode.executionFailed,
         e.toString(),
       );
+    } finally {
+      finished = true;
+      timeoutTimer?.cancel();
+      graceTimer?.cancel();
+    }
+  }
+
+  Future<void> _notifyNativeCancel(String opId) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'cancelOperation',
+        <String, dynamic>{'opId': opId},
+      );
+    } catch (_) {
+      // Ignore MissingPluginException/PlatformException when channel is absent
+      // or the operation already completed.
     }
   }
 
@@ -357,9 +462,11 @@ class DesktopGuiExecutor implements DeviceExecutor {
       detectLinuxSession(_envLookup()) == LinuxSessionType.wayland;
 
   Future<DeviceToolResult> _executeScreenCapture(
-    Map<String, dynamic> args,
-    ExecutionContext ctx,
-  ) async {
+    Map<String, dynamic> args, {
+    required CancellationToken opCancel,
+    required String opId,
+    required void Function() onNativeInvoke,
+  }) async {
     final display = _readOptionalInt(args, 'display') ?? 0;
     if (display < 0) {
       throw const _InvalidToolArgsException('display must be >= 0.');
@@ -380,6 +487,9 @@ class DesktopGuiExecutor implements DeviceExecutor {
         display: display,
         maxWidth: maxWidth,
         maxBytes: kMaxScreenCaptureJpegBytes,
+        cancel: opCancel,
+        opId: opId,
+        onNativeInvoke: onNativeInvoke,
       );
       final transform = DisplayCaptureTransform(
         display: cap.display,
@@ -407,9 +517,11 @@ class DesktopGuiExecutor implements DeviceExecutor {
       );
     }
 
+    onNativeInvoke();
     final resp = await _channel.invokeMethod<Map<Object?, Object?>>(
       'captureScreen',
       <String, dynamic>{
+        'opId': opId,
         'display': display,
         'maxWidth': maxWidth,
         'maxBytes': kMaxScreenCaptureJpegBytes,
@@ -472,9 +584,11 @@ class DesktopGuiExecutor implements DeviceExecutor {
   }
 
   Future<DeviceToolResult> _executeInputClick(
-    Map<String, dynamic> args,
-    ExecutionContext ctx,
-  ) async {
+    Map<String, dynamic> args, {
+    required CancellationToken opCancel,
+    required String opId,
+    required void Function() onNativeInvoke,
+  }) async {
     final x = _readRequiredNum(args, 'x').toDouble();
     final y = _readRequiredNum(args, 'y').toDouble();
     final rawButton = args['button'];
@@ -501,43 +615,53 @@ class DesktopGuiExecutor implements DeviceExecutor {
         y: mapped.y,
         button: button,
         count: count,
+        cancel: opCancel,
       );
       return DeviceToolResult.text('ok');
     }
 
+    onNativeInvoke();
     await _invokeLinuxInputWithXdotoolFallback(
       'inputClick',
       <String, dynamic>{
+        'opId': opId,
         'x': mapped.x,
         'y': mapped.y,
         'button': button,
         'count': count,
       },
+      cancel: opCancel,
       xdotoolFallback: (xdotool) async {
         final btn = switch (button) {
           'right' => '3',
           'middle' => '2',
           _ => '1',
         };
-        await _runXdotool(xdotool, [
-          'mousemove',
-          '--sync',
-          '${mapped.x.round()}',
-          '${mapped.y.round()}',
-          'click',
-          '--repeat',
-          '$count',
-          btn,
-        ]);
+        await _runXdotool(
+          xdotool,
+          [
+            'mousemove',
+            '--sync',
+            '${mapped.x.round()}',
+            '${mapped.y.round()}',
+            'click',
+            '--repeat',
+            '$count',
+            btn,
+          ],
+          cancel: opCancel,
+        );
       },
     );
     return DeviceToolResult.text('ok');
   }
 
   Future<DeviceToolResult> _executeInputType(
-    Map<String, dynamic> args,
-    ExecutionContext ctx,
-  ) async {
+    Map<String, dynamic> args, {
+    required CancellationToken opCancel,
+    required String opId,
+    required void Function() onNativeInvoke,
+  }) async {
     final text = args['text'];
     if (text is! String) {
       throw const _InvalidToolArgsException('text must be a string.');
@@ -551,23 +675,30 @@ class DesktopGuiExecutor implements DeviceExecutor {
         findExecutable: _findExecutable,
         runProcess: _runProcess,
       );
-      await wayland.inputType(text);
+      await wayland.inputType(text, cancel: opCancel);
       return DeviceToolResult.text('ok');
     }
 
+    onNativeInvoke();
     await _invokeLinuxInputWithXdotoolFallback(
       'inputType',
-      <String, dynamic>{'text': text},
-      xdotoolFallback: (xdotool) =>
-          _runXdotool(xdotool, ['type', '--clearmodifiers', '--', text]),
+      <String, dynamic>{'opId': opId, 'text': text},
+      cancel: opCancel,
+      xdotoolFallback: (xdotool) => _runXdotool(
+        xdotool,
+        ['type', '--clearmodifiers', '--', text],
+        cancel: opCancel,
+      ),
     );
     return DeviceToolResult.text('ok');
   }
 
   Future<DeviceToolResult> _executeInputKey(
-    Map<String, dynamic> args,
-    ExecutionContext ctx,
-  ) async {
+    Map<String, dynamic> args, {
+    required CancellationToken opCancel,
+    required String opId,
+    required void Function() onNativeInvoke,
+  }) async {
     final rawKeys = args['keys'];
     if (rawKeys is! String || rawKeys.isEmpty) {
       throw const _InvalidToolArgsException('keys must be a non-empty string.');
@@ -579,23 +710,33 @@ class DesktopGuiExecutor implements DeviceExecutor {
         findExecutable: _findExecutable,
         runProcess: _runProcess,
       );
-      await wayland.inputKey(chord);
+      await wayland.inputKey(chord, cancel: opCancel);
       return DeviceToolResult.text('ok');
     }
 
+    onNativeInvoke();
     await _invokeLinuxInputWithXdotoolFallback(
       'inputKey',
-      chord.toChannelArgs(),
-      xdotoolFallback: (xdotool) =>
-          _runXdotool(xdotool, ['key', _toXdotoolChord(chord)]),
+      <String, dynamic>{
+        'opId': opId,
+        ...chord.toChannelArgs(),
+      },
+      cancel: opCancel,
+      xdotoolFallback: (xdotool) => _runXdotool(
+        xdotool,
+        ['key', _toXdotoolChord(chord)],
+        cancel: opCancel,
+      ),
     );
     return DeviceToolResult.text('ok');
   }
 
   Future<DeviceToolResult> _executeInputScroll(
-    Map<String, dynamic> args,
-    ExecutionContext ctx,
-  ) async {
+    Map<String, dynamic> args, {
+    required CancellationToken opCancel,
+    required String opId,
+    required void Function() onNativeInvoke,
+  }) async {
     final x = _readRequiredNum(args, 'x').toDouble();
     final y = _readRequiredNum(args, 'y').toDouble();
     final dx = _readRequiredNum(args, 'dx').toDouble();
@@ -612,44 +753,60 @@ class DesktopGuiExecutor implements DeviceExecutor {
         y: mapped.y,
         dx: dx,
         dy: dy,
+        cancel: opCancel,
       );
       return DeviceToolResult.text('ok');
     }
 
+    onNativeInvoke();
     await _invokeLinuxInputWithXdotoolFallback(
       'inputScroll',
       <String, dynamic>{
+        'opId': opId,
         'x': mapped.x,
         'y': mapped.y,
         'dx': dx,
         'dy': dy,
       },
+      cancel: opCancel,
       xdotoolFallback: (xdotool) async {
-        await _runXdotool(xdotool, [
-          'mousemove',
-          '--sync',
-          '${mapped.x.round()}',
-          '${mapped.y.round()}',
-        ]);
+        await _runXdotool(
+          xdotool,
+          [
+            'mousemove',
+            '--sync',
+            '${mapped.x.round()}',
+            '${mapped.y.round()}',
+          ],
+          cancel: opCancel,
+        );
         final vSteps = _discreteScrollSteps(dy);
         if (vSteps != 0) {
           final btn = vSteps > 0 ? '5' : '4';
-          await _runXdotool(xdotool, [
-            'click',
-            '--repeat',
-            '${vSteps.abs()}',
-            btn,
-          ]);
+          await _runXdotool(
+            xdotool,
+            [
+              'click',
+              '--repeat',
+              '${vSteps.abs()}',
+              btn,
+            ],
+            cancel: opCancel,
+          );
         }
         final hSteps = _discreteScrollSteps(dx);
         if (hSteps != 0) {
           final btn = hSteps > 0 ? '7' : '6';
-          await _runXdotool(xdotool, [
-            'click',
-            '--repeat',
-            '${hSteps.abs()}',
-            btn,
-          ]);
+          await _runXdotool(
+            xdotool,
+            [
+              'click',
+              '--repeat',
+              '${hSteps.abs()}',
+              btn,
+            ],
+            cancel: opCancel,
+          );
         }
       },
     );
@@ -657,9 +814,11 @@ class DesktopGuiExecutor implements DeviceExecutor {
   }
 
   Future<DeviceToolResult> _executeInputDrag(
-    Map<String, dynamic> args,
-    ExecutionContext ctx,
-  ) async {
+    Map<String, dynamic> args, {
+    required CancellationToken opCancel,
+    required String opId,
+    required void Function() onNativeInvoke,
+  }) async {
     final x1 = _readRequiredNum(args, 'x1').toDouble();
     final y1 = _readRequiredNum(args, 'y1').toDouble();
     final x2 = _readRequiredNum(args, 'x2').toDouble();
@@ -683,34 +842,56 @@ class DesktopGuiExecutor implements DeviceExecutor {
         x2: p2.x,
         y2: p2.y,
         durationMs: durationMs,
+        cancel: opCancel,
       );
       return DeviceToolResult.text('ok');
     }
 
+    onNativeInvoke();
     await _invokeLinuxInputWithXdotoolFallback(
       'inputDrag',
       <String, dynamic>{
+        'opId': opId,
         'x1': p1.x,
         'y1': p1.y,
         'x2': p2.x,
         'y2': p2.y,
         'durationMs': durationMs,
       },
+      cancel: opCancel,
       xdotoolFallback: (xdotool) async {
-        await _runXdotool(xdotool, [
-          'mousemove',
-          '--sync',
-          '${p1.x.round()}',
-          '${p1.y.round()}',
-          'mousedown',
-          '1',
-          'mousemove',
-          '--sync',
-          '${p2.x.round()}',
-          '${p2.y.round()}',
-          'mouseup',
-          '1',
-        ]);
+        var completed = false;
+        try {
+          await _runXdotool(
+            xdotool,
+            [
+              'mousemove',
+              '--sync',
+              '${p1.x.round()}',
+              '${p1.y.round()}',
+              'mousedown',
+              '1',
+              'mousemove',
+              '--sync',
+              '${p2.x.round()}',
+              '${p2.y.round()}',
+              'mouseup',
+              '1',
+            ],
+            cancel: opCancel,
+          );
+          completed = true;
+        } finally {
+          if (!completed) {
+            try {
+              await _runXdotool(
+                xdotool,
+                const ['mouseup', '1'],
+                timeout: const Duration(seconds: 2),
+              );
+            } catch (_) {}
+          }
+        }
       },
     );
     return DeviceToolResult.text('ok');
@@ -719,12 +900,16 @@ class DesktopGuiExecutor implements DeviceExecutor {
   Future<void> _invokeLinuxInputWithXdotoolFallback(
     String method,
     Map<String, dynamic> args, {
+    required CancellationToken cancel,
     required Future<void> Function(String xdotool) xdotoolFallback,
   }) async {
     try {
       await _channel.invokeMethod<void>(method, args);
     } on PlatformException catch (e) {
       if (_platform == DesktopHostPlatform.linux && e.code == 'xtest_missing') {
+        if (cancel.isCancelled) {
+          throw const DesktopCancelledException();
+        }
         final xdotool = await _findExecutable('xdotool');
         if (xdotool != null) {
           await xdotoolFallback(xdotool);
@@ -735,11 +920,17 @@ class DesktopGuiExecutor implements DeviceExecutor {
     }
   }
 
-  Future<void> _runXdotool(String xdotool, List<String> args) async {
+  Future<void> _runXdotool(
+    String xdotool,
+    List<String> args, {
+    Duration timeout = const Duration(seconds: 10),
+    CancellationToken? cancel,
+  }) async {
     final res = await _runProcess(
       xdotool,
       args,
-      timeout: const Duration(seconds: 10),
+      timeout: timeout,
+      cancel: cancel,
     );
     if (res.exitCode != 0) {
       throw StateError(
@@ -862,43 +1053,87 @@ class DesktopGuiExecutor implements DeviceExecutor {
     }
   }
 
-  static Future<ProcessRunResult> _defaultRunProcess(
+  static Future<ProcessRunResult> defaultRunProcess(
     String executable,
     List<String> arguments, {
     List<int>? stdinBytes,
     Duration? timeout,
+    CancellationToken? cancel,
   }) async {
+    if (cancel?.isCancelled == true) {
+      throw const DesktopCancelledException();
+    }
+
     final process = await Process.start(executable, arguments);
+    var completed = false;
+    var cancelled = false;
+    var timedOut = false;
+
+    if (cancel != null) {
+      unawaited(cancel.whenCancelled.then((_) {
+        if (!completed) {
+          cancelled = true;
+          process.kill(ProcessSignal.sigkill);
+        }
+      }));
+    }
+
     final stdoutFuture = process.stdout.fold<List<int>>(
       <int>[],
       (acc, chunk) => acc..addAll(chunk),
     );
     final stderrFuture = process.stderr.transform(utf8.decoder).join();
-    if (stdinBytes != null) {
-      process.stdin.add(stdinBytes);
+
+    try {
+      if (stdinBytes != null) {
+        process.stdin.add(stdinBytes);
+      }
+      await process.stdin.close();
+    } catch (_) {
+      // Child process may exit or be killed while stdin is closing.
     }
-    await process.stdin.close();
 
-    final exitFuture = process.exitCode;
-    final exitCode = timeout != null
-        ? await exitFuture.timeout(
-            timeout,
-            onTimeout: () {
-              process.kill(ProcessSignal.sigkill);
-              throw TimeoutException(
-                'Process "$executable" timed out after ${timeout.inMilliseconds}ms.',
-              );
-            },
-          )
-        : await exitFuture;
+    Timer? timer;
+    if (timeout != null) {
+      timer = Timer(timeout, () {
+        if (!completed) {
+          timedOut = true;
+          process.kill(ProcessSignal.sigkill);
+        }
+      });
+    }
 
-    final stdoutBytes = Uint8List.fromList(await stdoutFuture);
-    final stderrStr = await stderrFuture;
-    return ProcessRunResult(
-      exitCode: exitCode,
-      stdoutBytes: stdoutBytes,
-      stderr: stderrStr,
-    );
+    try {
+      final exitCode = await process.exitCode;
+      completed = true;
+      timer?.cancel();
+      if (cancelled) {
+        await Future.wait([
+          stdoutFuture.catchError((_) => <int>[]),
+          stderrFuture.catchError((_) => ''),
+        ]);
+        throw const DesktopCancelledException();
+      }
+      if (timedOut) {
+        await Future.wait([
+          stdoutFuture.catchError((_) => <int>[]),
+          stderrFuture.catchError((_) => ''),
+        ]);
+        throw TimeoutException(
+          'Process "$executable" timed out after ${timeout!.inMilliseconds}ms.',
+        );
+      }
+      final stdoutBytes = Uint8List.fromList(await stdoutFuture);
+      final stderrStr = await stderrFuture;
+      return ProcessRunResult(
+        exitCode: exitCode,
+        stdoutBytes: stdoutBytes,
+        stderr: stderrStr,
+      );
+    } finally {
+      completed = true;
+      timer?.cancel();
+    }
   }
 }
 
