@@ -40,6 +40,9 @@ class ComposerBox extends StatefulWidget {
     required this.onCompactContext,
     required this.onToggleVoiceInput,
     required this.onToggleLiveCall,
+    this.canShareDevice = false,
+    this.isDeviceShared = false,
+    this.onToggleShareDevice,
   });
 
   final String input;
@@ -74,6 +77,9 @@ class ComposerBox extends StatefulWidget {
   final Future<void> Function() onCompactContext;
   final VoidCallback onToggleVoiceInput;
   final VoidCallback onToggleLiveCall;
+  final bool canShareDevice;
+  final bool isDeviceShared;
+  final VoidCallback? onToggleShareDevice;
 
   @override
   State<ComposerBox> createState() => _ComposerBoxState();
@@ -279,77 +285,101 @@ class _ComposerBoxState extends State<ComposerBox> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              if (widget.fileUploadsEnabled) ...[
-                EnsembleThemedDropdown<_AttachChoice>(
-                  minWidth: 220,
-                  maxWidth: 260,
-                  onSelected: _handleAttachChoice,
-                  options: [
-                    if (Platform.isAndroid || Platform.isMacOS) ...[
-                      const ThemedSelectOption(
-                        value: _AttachChoice.photoGallery,
-                        label: 'Choose Photo',
-                        description: 'Pick an image from your library',
-                        icon: LucideIcons.image,
-                      ),
-                      if (Platform.isAndroid)
-                        const ThemedSelectOption(
-                          value: _AttachChoice.takePhoto,
-                          label: 'Take Photo',
-                          description: 'Capture with camera',
-                          icon: LucideIcons.camera,
-                        ),
-                    ],
-                    const ThemedSelectOption(
-                      value: _AttachChoice.pickFile,
-                      label: 'Choose File',
-                      description: 'Attach code, documents, or PDFs',
-                      icon: LucideIcons.filePlus,
-                    ),
-                  ],
-                  triggerBuilder: (_, toggle, isOpen) => Tooltip(
-                    message: 'Attach photo or file',
-                    child: InkWell(
-                      mouseCursor: SystemMouseCursors.click,
-                      onTap: toggle,
-                      borderRadius: BorderRadius.circular(999),
-                      child: Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          color: isOpen ? t.surfaceHover : Colors.transparent,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          LucideIcons.paperclip,
-                          size: 16.5,
-                          color: t.textSecondary,
-                        ),
-                      ),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        if (widget.fileUploadsEnabled) ...[
+                          EnsembleThemedDropdown<_AttachChoice>(
+                            minWidth: 220,
+                            maxWidth: 260,
+                            onSelected: _handleAttachChoice,
+                            options: [
+                              if (Platform.isAndroid || Platform.isMacOS) ...[
+                                const ThemedSelectOption(
+                                  value: _AttachChoice.photoGallery,
+                                  label: 'Choose Photo',
+                                  description: 'Pick an image from your library',
+                                  icon: LucideIcons.image,
+                                ),
+                                if (Platform.isAndroid)
+                                  const ThemedSelectOption(
+                                    value: _AttachChoice.takePhoto,
+                                    label: 'Take Photo',
+                                    description: 'Capture with camera',
+                                    icon: LucideIcons.camera,
+                                  ),
+                              ],
+                              const ThemedSelectOption(
+                                value: _AttachChoice.pickFile,
+                                label: 'Choose File',
+                                description: 'Attach code, documents, or PDFs',
+                                icon: LucideIcons.filePlus,
+                              ),
+                            ],
+                            triggerBuilder: (_, toggle, isOpen) => Tooltip(
+                              message: 'Attach photo or file',
+                              child: InkWell(
+                                mouseCursor: SystemMouseCursors.click,
+                                onTap: toggle,
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  width: 32,
+                                  height: 32,
+                                  decoration: BoxDecoration(
+                                    color: isOpen
+                                        ? t.surfaceHover
+                                        : Colors.transparent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    LucideIcons.paperclip,
+                                    size: 16.5,
+                                    color: t.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        if (!usesAgentPermModes)
+                          _PermissionPillMenu(
+                            value: clampPermissionPolicy(
+                              widget.permissionPolicy,
+                              widget.maxPermissionPolicy,
+                            ),
+                            maxAllowed: widget.maxPermissionPolicy,
+                            onSelected: widget.onChangePermissionPolicy,
+                          ),
+                        if (modes != null && modes.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          _ModePillMenu(
+                            modes: modes,
+                            currentModeId:
+                                widget.runtimeState!.modes!.currentModeId,
+                            usesPermIcons: usesAgentPermModes,
+                            onSelected: widget.onChangeMode,
+                          ),
+                        ],
+                        if (widget.canShareDevice) ...[
+                          const SizedBox(width: 6),
+                          _ShareDevicePill(
+                            attached: widget.isDeviceShared,
+                            onTap: widget.onToggleShareDevice,
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
-              ],
-              if (!usesAgentPermModes)
-                _PermissionPillMenu(
-                  value: clampPermissionPolicy(
-                    widget.permissionPolicy,
-                    widget.maxPermissionPolicy,
-                  ),
-                  maxAllowed: widget.maxPermissionPolicy,
-                  onSelected: widget.onChangePermissionPolicy,
-                ),
-              if (modes != null && modes.isNotEmpty) ...[
-                const SizedBox(width: 6),
-                _ModePillMenu(
-                  modes: modes,
-                  currentModeId: widget.runtimeState!.modes!.currentModeId,
-                  usesPermIcons: usesAgentPermModes,
-                  onSelected: widget.onChangeMode,
-                ),
-              ],
-              const Spacer(),
+              ),
+              const SizedBox(width: 6),
               ValueListenableBuilder<TextEditingValue>(
                 valueListenable: _textCtrl,
                 builder: (context, textVal, _) {
@@ -682,6 +712,74 @@ class _PendingAttachmentChip extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _ShareDevicePill extends StatelessWidget {
+  const _ShareDevicePill({
+    required this.attached,
+    required this.onTap,
+  });
+
+  final bool attached;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final accentFg =
+        t.isDark ? EnsembleTokens.mint : const Color(0xFF047857);
+    final fg = attached ? accentFg : t.textSecondary;
+
+    return Tooltip(
+      message: attached
+          ? 'Sharing this device with the active chat — click to detach'
+          : 'Share this device so the assistant can run local tools in this chat',
+      child: InkWell(
+        mouseCursor: SystemMouseCursors.click,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          height: 32,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: attached
+                ? EnsembleTokens.mint.withValues(alpha: 0.14)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: attached
+                  ? EnsembleTokens.mint.withValues(alpha: 0.55)
+                  : t.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Icon(
+                Platform.isAndroid
+                    ? LucideIcons.smartphone
+                    : LucideIcons.monitor,
+                size: 13.5,
+                color: fg,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                'Share this device',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: attached ? FontWeight.w600 : FontWeight.w500,
+                  height: 1.0,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

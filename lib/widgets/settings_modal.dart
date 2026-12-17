@@ -1,12 +1,18 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../models/device_protocol.dart';
 import '../models/ensemble_types.dart';
+import '../services/device/device_executor.dart';
 import '../state/app_controller.dart';
+import '../state/device_control_controller.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
+import 'device_activity_log.dart';
 import 'share_dialog.dart';
 import 'shared_chat_view.dart';
 import 'smooth_scroll.dart';
@@ -25,7 +31,7 @@ class _SettingsModalState extends State<SettingsModal> {
   static const _assistantChannel =
       MethodChannel('dev.ensemble.ensemble_client/assistant');
 
-  int _tab = 0; // 0 = General, 1 = Models, 2 = Shared Links, 3 = Assistant
+  int _tab = 0; // 0 = General, 1 = Models, 2 = Shared Links, 3 = Remote Control, 4 = Assistant
   int _slideDir = 1;
   List<UserModelOption>? _allModels;
   bool _loadingModels = false;
@@ -36,23 +42,56 @@ class _SettingsModalState extends State<SettingsModal> {
   final SmoothScrollController _generalScrollCtrl = SmoothScrollController();
   final SmoothScrollController _modelsScrollCtrl = SmoothScrollController();
   final SmoothScrollController _sharesScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _remoteScrollCtrl = SmoothScrollController();
   final SmoothScrollController _assistantScrollCtrl = SmoothScrollController();
+  final TextEditingController _deviceNameCtrl = TextEditingController();
+  final FocusNode _deviceNameFocus = FocusNode();
+  final TextEditingController _allowlistInputCtrl = TextEditingController();
+  bool _deviceNameDirty = false;
 
   @override
   void dispose() {
     _generalScrollCtrl.dispose();
     _modelsScrollCtrl.dispose();
     _sharesScrollCtrl.dispose();
+    _remoteScrollCtrl.dispose();
     _assistantScrollCtrl.dispose();
+    _deviceNameCtrl.dispose();
+    _deviceNameFocus.removeListener(_onDeviceNameFocusChange);
+    _deviceNameFocus.dispose();
+    _allowlistInputCtrl.dispose();
     super.dispose();
   }
 
   @override
   void initState() {
     super.initState();
+    _deviceNameCtrl.text =
+        widget.controller.deviceControl.settings.deviceName;
+    _deviceNameFocus.addListener(_onDeviceNameFocusChange);
     _loadAllModels();
     _loadSharedLinks();
     _checkAndroidAssistantStatus();
+  }
+
+  void _onDeviceNameFocusChange() {
+    if (!_deviceNameFocus.hasFocus && _deviceNameDirty) {
+      _commitDeviceName();
+    }
+  }
+
+  Future<void> _commitDeviceName() async {
+    final dc = widget.controller.deviceControl;
+    final trimmed = _deviceNameCtrl.text.trim();
+    if (trimmed.isEmpty) {
+      _deviceNameCtrl.text = dc.settings.deviceName;
+      if (mounted) setState(() => _deviceNameDirty = false);
+      return;
+    }
+    if (trimmed != dc.settings.deviceName) {
+      await dc.updateSettings(dc.settings.copyWith(deviceName: trimmed));
+    }
+    if (mounted) setState(() => _deviceNameDirty = false);
   }
 
   Future<void> _loadSharedLinks() async {
@@ -71,6 +110,7 @@ class _SettingsModalState extends State<SettingsModal> {
     try {
       final list = await widget.controller.fetchAllModelsForSettings();
       if (mounted) setState(() => _allModels = list);
+    } catch (_) {
     } finally {
       if (mounted) setState(() => _loadingModels = false);
     }
@@ -104,6 +144,7 @@ class _SettingsModalState extends State<SettingsModal> {
       (label: 'Models', icon: LucideIcons.cpu),
       if (widget.controller.chatSharingEnabled)
         (label: 'Shared', icon: LucideIcons.share2),
+      (label: 'Remote Control', icon: LucideIcons.monitorSmartphone),
       if (Platform.isAndroid) (label: 'Assistant', icon: LucideIcons.sparkles),
     ];
     final clampedTab = _tab.clamp(0, tabs.length - 1);
@@ -306,7 +347,9 @@ class _SettingsModalState extends State<SettingsModal> {
                         ? _buildModelsTab(t)
                         : selectedLabel == 'Shared'
                             ? _buildSharesTab(t)
-                            : _buildAssistantTab(t),
+                            : selectedLabel == 'Remote Control'
+                                ? _buildRemoteControlTab(t)
+                                : _buildAssistantTab(t),
               ),
             ),
           ),
@@ -341,6 +384,7 @@ class _SettingsModalState extends State<SettingsModal> {
     if (selectedLabel == 'Shared') {
       return _loadingShares ? 'settings-shares-loading' : 'settings-shares';
     }
+    if (selectedLabel == 'Remote Control') return 'settings-remote-control';
     return 'settings-assistant';
   }
 
@@ -914,6 +958,884 @@ class _SettingsModalState extends State<SettingsModal> {
     );
   }
 
+  String _approvalModeLabel(ApprovalMode mode) {
+    switch (mode) {
+      case ApprovalMode.confirmRisky:
+        return 'Confirm risky';
+      case ApprovalMode.approveAll:
+        return 'Approve every action';
+      case ApprovalMode.fullTrust:
+        return 'Full trust while enabled';
+    }
+  }
+
+  String _approvalModeDescription(ApprovalMode mode) {
+    switch (mode) {
+      case ApprovalMode.confirmRisky:
+        return 'Confirm dangerous shell, deletes, installs, and outside-workspace writes';
+      case ApprovalMode.approveAll:
+        return 'Ask before every tool call except basic device info';
+      case ApprovalMode.fullTrust:
+        return 'Run enabled tools without prompting; banner Stop still applies';
+    }
+  }
+
+  String _capabilityLabel(DeviceCapability cap) {
+    switch (cap) {
+      case DeviceCapability.shell:
+        return 'Run commands';
+      case DeviceCapability.files:
+        return 'Files';
+      case DeviceCapability.screen:
+        return 'Screen';
+      case DeviceCapability.input:
+        return 'Input';
+      case DeviceCapability.uiTree:
+        return 'Accessibility UI tree';
+      case DeviceCapability.apps:
+        return 'Apps';
+      case DeviceCapability.info:
+        return 'Device info';
+    }
+  }
+
+  Future<void> _pickWorkingDirectory(DeviceControlController dc) async {
+    final path = await getDirectoryPath(
+      initialDirectory: dc.settings.workingDirectory,
+      confirmButtonText: 'Select',
+    );
+    if (path != null && path.isNotEmpty) {
+      await dc.updateSettings(dc.settings.copyWith(workingDirectory: path));
+    }
+  }
+
+  Future<void> _addAllowlistCommand(DeviceControlController dc) async {
+    final raw = _allowlistInputCtrl.text.trim();
+    if (raw.isEmpty) return;
+    final token = raw.split(RegExp(r'\s+')).first;
+    if (token.isEmpty) return;
+    _allowlistInputCtrl.clear();
+    if (dc.settings.commandAllowlist.contains(token)) return;
+    await dc.updateSettings(
+      dc.settings.copyWith(
+        commandAllowlist: [...dc.settings.commandAllowlist, token],
+      ),
+    );
+  }
+
+  Widget _buildRemoteControlTab(EnsembleTokens t) {
+    final ctrl = widget.controller;
+    final dc = ctrl.deviceControl;
+    return ListenableBuilder(
+      key: const ValueKey('settings-remote-control'),
+      listenable: dc,
+      builder: (context, _) {
+        final s = dc.settings;
+        if (!_deviceNameFocus.hasFocus &&
+            !_deviceNameDirty &&
+            _deviceNameCtrl.text != s.deviceName) {
+          _deviceNameCtrl.text = s.deviceName;
+        }
+
+        final isAndroid =
+            Platform.isAndroid || dc.platform == DevicePlatform.android;
+        final caps = s.capabilityEnabled;
+        final capStatus = dc.capabilityStatus;
+
+        final hasError =
+            dc.registrationError != null && dc.registrationError!.isNotEmpty;
+        final statusText = !s.enabled
+            ? 'Disabled'
+            : hasError
+                ? dc.registrationError!
+                : dc.registered
+                    ? 'Registered (${dc.attachedConversationIds.length} attached)'
+                    : 'Not registered';
+        final statusColor = !s.enabled
+            ? t.textMuted
+            : hasError
+                ? (t.isDark ? const Color(0xFFFB7185) : const Color(0xFFE11D48))
+                : dc.registered
+                    ? EnsembleTokens.mint
+                    : const Color(0xFFF59E0B);
+
+        bool isUnsupported(DeviceCapability cap) =>
+            capStatus[cap]?.state == CapabilityState.unsupported;
+
+        final inputUnsupported =
+            isUnsupported(DeviceCapability.input) &&
+            (capStatus[DeviceCapability.uiTree]?.state ==
+                    CapabilityState.unsupported ||
+                !capStatus.containsKey(DeviceCapability.uiTree));
+        final inputEnabled =
+            (caps[DeviceCapability.input] ?? true) ||
+            (caps[DeviceCapability.uiTree] ?? true);
+
+        final capSwitches = <({
+          String keyId,
+          IconData icon,
+          String title,
+          String subtitle,
+          bool value,
+          bool unsupported,
+          ValueChanged<bool> onChanged,
+        })>[
+          (
+            keyId: 'shell',
+            icon: LucideIcons.terminal,
+            title: 'Run commands',
+            subtitle: 'Execute shell commands on this device',
+            value: caps[DeviceCapability.shell] ?? true,
+            unsupported: isUnsupported(DeviceCapability.shell),
+            onChanged: (v) {
+              final next = Map<DeviceCapability, bool>.from(caps)
+                ..[DeviceCapability.shell] = v;
+              dc.updateSettings(s.copyWith(capabilityEnabled: next));
+            },
+          ),
+          (
+            keyId: 'files',
+            icon: LucideIcons.folderOpen,
+            title: 'Files',
+            subtitle: 'List, read, write, delete, and download files',
+            value: caps[DeviceCapability.files] ?? true,
+            unsupported: isUnsupported(DeviceCapability.files),
+            onChanged: (v) {
+              final next = Map<DeviceCapability, bool>.from(caps)
+                ..[DeviceCapability.files] = v;
+              dc.updateSettings(s.copyWith(capabilityEnabled: next));
+            },
+          ),
+          (
+            keyId: 'screen',
+            icon: LucideIcons.monitor,
+            title: 'Screen',
+            subtitle: 'Capture screenshots of your display',
+            value: caps[DeviceCapability.screen] ?? true,
+            unsupported: isUnsupported(DeviceCapability.screen),
+            onChanged: (v) {
+              final next = Map<DeviceCapability, bool>.from(caps)
+                ..[DeviceCapability.screen] = v;
+              dc.updateSettings(s.copyWith(capabilityEnabled: next));
+            },
+          ),
+          (
+            keyId: 'input',
+            icon: LucideIcons.mousePointerClick,
+            title: 'Input / Accessibility',
+            subtitle: 'Simulate pointer/keyboard input and read UI elements',
+            value: inputEnabled,
+            unsupported: inputUnsupported,
+            onChanged: (v) {
+              final next = Map<DeviceCapability, bool>.from(caps)
+                ..[DeviceCapability.input] = v
+                ..[DeviceCapability.uiTree] = v;
+              dc.updateSettings(s.copyWith(capabilityEnabled: next));
+            },
+          ),
+          (
+            keyId: 'apps',
+            icon: LucideIcons.appWindow,
+            title: 'Apps',
+            subtitle: 'Launch apps or install packages',
+            value: caps[DeviceCapability.apps] ?? true,
+            unsupported: isUnsupported(DeviceCapability.apps),
+            onChanged: (v) {
+              final next = Map<DeviceCapability, bool>.from(caps)
+                ..[DeviceCapability.apps] = v;
+              dc.updateSettings(s.copyWith(capabilityEnabled: next));
+            },
+          ),
+        ];
+
+        final allowlistDiffers = !listEquals(
+          s.commandAllowlist,
+          kDefaultCommandAllowlist,
+        );
+
+        return ListView(
+          controller: _remoteScrollCtrl,
+          padding: const EdgeInsets.all(20),
+          children: [
+            _SettingsSectionLabel(label: 'REMOTE DEVICE CONTROL'),
+            const SizedBox(height: 8),
+            _SettingsCard(
+              children: [
+                _SettingsRow(
+                  icon: isAndroid
+                      ? LucideIcons.smartphone
+                      : LucideIcons.laptop,
+                  title: 'Allow this device to be controlled',
+                  subtitle:
+                      'Off by default. Only chats you share with can call tools.',
+                  trailing: _EnsembleSwitch(
+                    key: const ValueKey('remote-master-switch'),
+                    value: s.enabled,
+                    onChanged: (v) =>
+                        dc.updateSettings(s.copyWith(enabled: v)),
+                  ),
+                ),
+                Divider(height: 20, color: t.border),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        LucideIcons.radio,
+                        size: 15,
+                        color: t.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      'Registration',
+                      style: TextStyle(fontSize: 13, color: t.textSecondary),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        statusText,
+                        textAlign: TextAlign.end,
+                        style: TextStyle(
+                          fontFamily: 'JetBrainsMono',
+                          fontSize: 12,
+                          color: statusColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (!dc.supported) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Device execution backend is inactive in this session.',
+                    style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                  ),
+                ],
+                Divider(height: 20, color: t.border),
+                Text(
+                  'Device name',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: t.text,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _deviceNameCtrl,
+                        focusNode: _deviceNameFocus,
+                        onChanged: (_) {
+                          final dirty = _deviceNameCtrl.text.trim() !=
+                              s.deviceName;
+                          if (dirty != _deviceNameDirty) {
+                            setState(() => _deviceNameDirty = dirty);
+                          }
+                        },
+                        onSubmitted: (_) => _commitDeviceName(),
+                        style: TextStyle(fontSize: 13, color: t.text),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          filled: true,
+                          fillColor: t.popover,
+                          hintText: 'My workstation',
+                          hintStyle: TextStyle(color: t.textMuted),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: t.border),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: t.text),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_deviceNameDirty) ...[
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: _commitDeviceName,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: t.text,
+                          foregroundColor: t.bg,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        child: const Text(
+                          'Save',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            _SettingsSectionLabel(label: 'APPROVAL & WORKSPACE'),
+            const SizedBox(height: 8),
+            _SettingsCard(
+              children: [
+                _SettingsRow(
+                  icon: LucideIcons.shieldCheck,
+                  title: 'Approval mode',
+                  subtitle: _approvalModeDescription(s.approvalMode),
+                  trailing: EnsembleThemedDropdown<ApprovalMode>(
+                    selectedValue: s.approvalMode,
+                    minWidth: 240,
+                    maxWidth: 300,
+                    targetAnchor: Alignment.bottomRight,
+                    followerAnchor: Alignment.topRight,
+                    offset: const Offset(0, 6),
+                    options: [
+                      for (final mode in ApprovalMode.values)
+                        ThemedSelectOption<ApprovalMode>(
+                          value: mode,
+                          label: _approvalModeLabel(mode),
+                          description: _approvalModeDescription(mode),
+                          icon: mode == ApprovalMode.fullTrust
+                              ? LucideIcons.zap
+                              : mode == ApprovalMode.approveAll
+                                  ? LucideIcons.shieldAlert
+                                  : LucideIcons.shieldCheck,
+                        ),
+                    ],
+                    onSelected: (picked) =>
+                        dc.updateSettings(s.copyWith(approvalMode: picked)),
+                    triggerBuilder: (_, toggle, _) => InkWell(
+                      mouseCursor: SystemMouseCursors.click,
+                      onTap: toggle,
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: t.popover,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: t.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _approvalModeLabel(s.approvalMode),
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: t.text,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Icon(
+                              LucideIcons.chevronDown,
+                              size: 13,
+                              color: t.textMuted,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (!isAndroid) ...[
+                  Divider(height: 20, color: t.border),
+                  Row(
+                    children: [
+                      Icon(
+                        LucideIcons.folder,
+                        size: 17,
+                        color: t.textSecondary,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Working directory',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
+                                color: t.text,
+                              ),
+                            ),
+                            Text(
+                              s.workingDirectory ?? 'Default (user home)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: s.workingDirectory != null
+                                    ? 'JetBrainsMono'
+                                    : null,
+                                fontSize: 11.5,
+                                color: t.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (s.workingDirectory != null) ...[
+                        InkWell(
+                          mouseCursor: SystemMouseCursors.click,
+                          onTap: () => dc.updateSettings(
+                            s.copyWith(clearWorkingDirectory: true),
+                          ),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: t.popover,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: t.border),
+                            ),
+                            child: Icon(
+                              LucideIcons.x,
+                              size: 13.5,
+                              color: t.textSecondary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      OutlinedButton(
+                        onPressed: () => _pickWorkingDirectory(dc),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: t.text,
+                          side: BorderSide(color: t.border),
+                          backgroundColor: t.popover,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                        ),
+                        child: const Text(
+                          'Choose',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 18),
+            _SettingsSectionLabel(label: 'CAPABILITIES'),
+            const SizedBox(height: 8),
+            _SettingsCard(
+              children: [
+                for (var i = 0; i < capSwitches.length; i++) ...[
+                  if (i > 0) Divider(height: 18, color: t.border),
+                  Opacity(
+                    opacity: capSwitches[i].unsupported ? 0.5 : 1.0,
+                    child: _SettingsRow(
+                      icon: capSwitches[i].icon,
+                      title: capSwitches[i].title,
+                      subtitle: capSwitches[i].unsupported
+                          ? 'Unsupported on this device'
+                          : capSwitches[i].subtitle,
+                      trailing: _EnsembleSwitch(
+                        key: ValueKey('cap-switch-${capSwitches[i].keyId}'),
+                        value: !capSwitches[i].unsupported &&
+                            capSwitches[i].value,
+                        onChanged: capSwitches[i].unsupported
+                            ? null
+                            : capSwitches[i].onChanged,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 18),
+            _SettingsSectionLabel(label: 'COMMAND ALLOWLIST'),
+            const SizedBox(height: 8),
+            _SettingsCard(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Commands allowed without prompting in Confirm risky mode.',
+                        style: TextStyle(fontSize: 12, color: t.textSecondary),
+                      ),
+                    ),
+                    if (allowlistDiffers)
+                      TextButton(
+                        onPressed: () => dc.updateSettings(
+                          s.copyWith(
+                            commandAllowlist: List<String>.from(
+                              kDefaultCommandAllowlist,
+                            ),
+                          ),
+                        ),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Text(
+                          'Reset',
+                          style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final cmd in s.commandAllowlist)
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(9, 4, 5, 4),
+                        decoration: BoxDecoration(
+                          color: t.popover,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: t.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              cmd,
+                              style: TextStyle(
+                                fontFamily: 'JetBrainsMono',
+                                fontSize: 11.5,
+                                color: t.text,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              mouseCursor: SystemMouseCursors.click,
+                              onTap: () {
+                                final next = s.commandAllowlist
+                                    .where((c) => c != cmd)
+                                    .toList();
+                                dc.updateSettings(
+                                  s.copyWith(commandAllowlist: next),
+                                );
+                              },
+                              borderRadius: BorderRadius.circular(999),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  LucideIcons.x,
+                                  size: 11,
+                                  color: t.textMuted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _allowlistInputCtrl,
+                        onSubmitted: (_) => _addAllowlistCommand(dc),
+                        style: TextStyle(
+                          fontFamily: 'JetBrainsMono',
+                          fontSize: 12.5,
+                          color: t.text,
+                        ),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          filled: true,
+                          fillColor: t.popover,
+                          hintText: 'Add command (e.g. pytest)',
+                          hintStyle: TextStyle(
+                            fontFamily: 'Inter',
+                            fontSize: 12,
+                            color: t.textMuted,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 9,
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: t.border),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: t.text),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: () => _addAllowlistCommand(dc),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: t.text,
+                        side: BorderSide(color: t.border),
+                        backgroundColor: t.popover,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      icon: const Icon(LucideIcons.plus, size: 13.5),
+                      label: const Text(
+                        'Add',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                const _SettingsSectionLabel(label: 'PERMISSIONS & STATUS'),
+                const Spacer(),
+                InkWell(
+                  mouseCursor: SystemMouseCursors.click,
+                  onTap: dc.refreshCapabilities,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          LucideIcons.refreshCw,
+                          size: 12,
+                          color: t.textSecondary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Refresh',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            _SettingsCard(
+              children: [
+                if (capStatus.isEmpty)
+                  Row(
+                    children: [
+                      Icon(
+                        LucideIcons.shield,
+                        size: 16,
+                        color: t.textMuted,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'No permission status entries reported yet.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  for (var i = 0;
+                      i <
+                          DeviceCapability.values
+                              .where(capStatus.containsKey)
+                              .length;
+                      i++) ...[
+                    if (i > 0) Divider(height: 18, color: t.border),
+                    Builder(
+                      builder: (_) {
+                        final cap = DeviceCapability.values
+                            .where(capStatus.containsKey)
+                            .elementAt(i);
+                        final st = capStatus[cap]!;
+                        final isGranted = st.state == CapabilityState.granted;
+                        final isMissing = st.state == CapabilityState.missing;
+                        final badgeColor = isGranted
+                            ? EnsembleTokens.mint
+                            : isMissing
+                                ? const Color(0xFFF59E0B)
+                                : t.textMuted;
+                        final badgeLabel = isGranted
+                            ? 'Granted'
+                            : isMissing
+                                ? 'Missing'
+                                : 'Unsupported';
+
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _capabilityLabel(cap),
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                      color: t.text,
+                                    ),
+                                  ),
+                                  if (st.hint != null && st.hint!.isNotEmpty)
+                                    Text(
+                                      st.hint!,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: t.textMuted,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            _SettingsShareBadge(
+                              label: badgeLabel,
+                              tint: isGranted || isMissing ? badgeColor : null,
+                            ),
+                            if (isMissing) ...[
+                              const SizedBox(width: 8),
+                              FilledButton(
+                                onPressed: () => dc.requestCapability(cap),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: t.text,
+                                  foregroundColor: t.bg,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Grant',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
+                    ),
+                  ],
+              ],
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => showDeviceActivityLogDialog(
+                      context,
+                      controller: dc,
+                      conversations: ctrl.conversations,
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: t.text,
+                      side: BorderSide(color: t.border),
+                      backgroundColor: t.surface,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(LucideIcons.activity, size: 15),
+                    label: const Text(
+                      'Activity log',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => dc.stopAll(),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFE11D48),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(LucideIcons.square, size: 14),
+                    label: const Text(
+                      'Stop all',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildAssistantTab(EnsembleTokens t) {
     return ListView(
       key: const ValueKey('settings-assistant'),
@@ -1149,12 +2071,13 @@ class _KeyValueRow extends StatelessWidget {
 
 class _EnsembleSwitch extends StatelessWidget {
   const _EnsembleSwitch({
+    super.key,
     required this.value,
     required this.onChanged,
   });
 
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
 
   @override
   Widget build(BuildContext context) =>
