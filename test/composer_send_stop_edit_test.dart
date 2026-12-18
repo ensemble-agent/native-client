@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ensemble_client/models/ensemble_types.dart';
+import 'package:ensemble_client/screens/workspace_screen.dart';
 import 'package:ensemble_client/services/ensemble_api_client.dart';
 import 'package:ensemble_client/services/storage_service.dart';
 import 'package:ensemble_client/state/app_controller.dart';
@@ -54,6 +55,16 @@ class _FakeConversationApiClient extends EnsembleApiClient {
   Future<ConversationDetailResponse> fetchConversationDetail(String id) async {
     if (nextDetail != null) return nextDetail!;
     throw StateError('No fake detail for $id');
+  }
+
+  @override
+  Future<ChatAttachment> uploadAttachment({
+    required String conversationId,
+    required String filename,
+    required String mimeType,
+    required Uint8List bytes,
+  }) {
+    return Completer<ChatAttachment>().future;
   }
 }
 
@@ -234,6 +245,143 @@ void main() {
       await tester.pump();
 
       expect(sends, ['Hello world', 'Second prompt']);
+    });
+
+    testWidgets('WorkspaceScreen wires isSending to ComposerBox and unlocks after cross-chat early return', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final api = _FakeConversationApiClient()
+        ..createCompleter = Completer<Conversation>()
+        ..nextDetail = const ConversationDetailResponse(
+          conversation: Conversation(
+            id: 'c2',
+            userId: 'u1',
+            title: 'Existing chat',
+            modelEntryId: 'm1',
+            permissionPolicy: PermissionPolicy.ask,
+            containerStatus: 'none',
+            createdAt: 1,
+            updatedAt: 2,
+          ),
+          messages: [],
+          artifacts: [],
+          runtimeState: null,
+        );
+      final ctrl = AppController(storage: storage, apiClient: api);
+      addTearDown(ctrl.dispose);
+
+      final sent = <Map<String, dynamic>>[];
+      ctrl.wsSendObserverForTest = sent.add;
+      ctrl.setSessionForTest(
+        user: _testUser,
+        activeConversationId: '',
+      );
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c2',
+          'userId': 'u1',
+          'title': 'Existing chat',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'ask',
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 2,
+        },
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          home: WorkspaceScreen(controller: ctrl),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final composerFinder = find.byType(ComposerBox);
+      expect(tester.widget<ComposerBox>(composerFinder).isSending, isFalse);
+
+      final textFieldFinder = find.descendant(
+        of: composerFinder,
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(textFieldFinder, 'New chat prompt');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('composer-send-button')));
+      await tester.pump();
+
+      expect(ctrl.isSendingPrompt, isTrue);
+      expect(tester.widget<ComposerBox>(composerFinder).isSending, isTrue);
+
+      // Switch to c2 while createConversation is still in flight.
+      await ctrl.openConversation('c2');
+      await tester.pump();
+      expect(tester.widget<ComposerBox>(composerFinder).isSending, isTrue);
+
+      // Completing createConversation hits the early return (_openSeq != startOpenSeq)
+      // and must flip isSending back to false on WorkspaceScreen's ComposerBox.
+      api.createCompleter!.complete(
+        const Conversation(
+          id: 'c_aborted',
+          userId: 'u1',
+          title: 'Aborted chat',
+          modelEntryId: 'm1',
+          permissionPolicy: PermissionPolicy.ask,
+          containerStatus: 'none',
+          createdAt: 1,
+          updatedAt: 1,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(ctrl.isSendingPrompt, isFalse);
+      expect(tester.widget<ComposerBox>(composerFinder).isSending, isFalse);
+      expect(ctrl.activeConversationId, 'c2');
+      expect(sent.where((m) => m['type'] == 'send_prompt'), isEmpty);
+
+      // Sending in c2 works cleanly afterwards.
+      await tester.enterText(textFieldFinder, 'Prompt in c2');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('composer-send-button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        sent.where((m) => m['type'] == 'send_prompt' && m['conversationId'] == 'c2').length,
+        1,
+      );
+    });
+
+    test('sendPrompt early returns for empty text or uploading attachment bump revision to unlock composer', () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final ctrl = AppController(
+        storage: storage,
+        apiClient: _FakeConversationApiClient(),
+      );
+      addTearDown(ctrl.dispose);
+
+      ctrl.setSessionForTest(user: _testUser, activeConversationId: 'c1');
+
+      final revBeforeEmpty = ctrl.composerTextRevision;
+      await ctrl.sendPrompt('   ');
+      expect(ctrl.isSendingPrompt, isFalse);
+      expect(ctrl.composerTextRevision, greaterThan(revBeforeEmpty));
+
+      // Trigger an in-flight upload (stays 'uploading') and verify sendPrompt unlocks.
+      unawaited(
+        ctrl.stageAttachmentBytes(
+          name: 'doc.txt',
+          bytes: Uint8List.fromList([1, 2, 3]),
+          mimeType: 'text/plain',
+        ),
+      );
+      expect(ctrl.pendingAttachments.single.status, 'uploading');
+      final revBeforeUpload = ctrl.composerTextRevision;
+      await ctrl.sendPrompt('Hello with uploading file');
+      expect(ctrl.isSendingPrompt, isFalse);
+      expect(ctrl.composerTextRevision, greaterThan(revBeforeUpload));
     });
   });
 
@@ -459,6 +607,368 @@ void main() {
       expect(ctrl.messages.single.isStreaming, isFalse);
       expect(ctrl.messages.single.stopReason, 'cancelled');
       expect(ctrl.messages.single.error, isNull);
+    });
+
+    test('stale conversation_updated with isRunning:true after Stop keeps conversation stopped (#82)', () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final ctrl = AppController(
+        storage: storage,
+        apiClient: _FakeConversationApiClient(),
+      );
+      addTearDown(ctrl.dispose);
+
+      ctrl.setSessionForTest(
+        user: _testUser,
+        activeConversationId: 'c1',
+      );
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'Original title',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'ask',
+          'containerStatus': 'starting',
+          'isRunning': true,
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+
+      ctrl.cancelTurn();
+      expect(ctrl.activeConversation?.isRunning, isFalse);
+
+      // Stale conversation_updated before server ack.
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'Updated title',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'ask',
+          'containerStatus': 'starting',
+          'isRunning': true,
+          'createdAt': 1,
+          'updatedAt': 2,
+        },
+      });
+      expect(ctrl.activeConversation?.isRunning, isFalse);
+      expect(ctrl.activeConversation?.title, 'Updated title');
+
+      // Even after conversation_running: false ack, stale conversation_updated stays stopped.
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_running',
+        'conversationId': 'c1',
+        'running': false,
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'Updated title 2',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'ask',
+          'containerStatus': 'stopped',
+          'isRunning': true,
+          'createdAt': 1,
+          'updatedAt': 3,
+        },
+      });
+      expect(ctrl.activeConversation?.isRunning, isFalse);
+      expect(ctrl.activeConversation?.title, 'Updated title 2');
+    });
+
+    test('new turn from another client clears _userStoppedConversations (#83)', () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final ctrl = AppController(
+        storage: storage,
+        apiClient: _FakeConversationApiClient(),
+      );
+      addTearDown(ctrl.dispose);
+
+      ctrl.setSessionForTest(
+        user: _testUser,
+        activeConversationId: 'c1',
+        messages: const [
+          ChatMessage(
+            id: 'u_old',
+            conversationId: 'c1',
+            userId: 'u1',
+            role: 'user',
+            content: 'Old prompt',
+            createdAt: 90,
+          ),
+          ChatMessage(
+            id: 'a_old',
+            conversationId: 'c1',
+            userId: 'u1',
+            role: 'assistant',
+            content: '',
+            isStreaming: true,
+            createdAt: 100,
+          ),
+        ],
+      );
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'Shared chat',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'ask',
+          'containerStatus': 'starting',
+          'isRunning': true,
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+
+      ctrl.cancelTurn();
+      expect(ctrl.activeConversation?.isRunning, isFalse);
+
+      // Re-emitted existing user message must NOT clear the stop guard.
+      ctrl.handleWsMessageForTest({
+        'type': 'message_created',
+        'message': {
+          'id': 'u_old',
+          'conversationId': 'c1',
+          'userId': 'u1',
+          'role': 'user',
+          'content': 'Old prompt',
+          'createdAt': 90,
+        },
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'container_progress',
+        'conversationId': 'c1',
+        'progress': {
+          'step': 'container',
+          'progress': 50,
+          'label': 'Stale setup',
+        },
+      });
+      expect(ctrl.containerProgress, isNull);
+
+      // Brand-new user message from web client clears the stop guard immediately.
+      ctrl.handleWsMessageForTest({
+        'type': 'message_created',
+        'message': {
+          'id': 'u_web_2',
+          'conversationId': 'c1',
+          'userId': 'u1',
+          'role': 'user',
+          'content': 'Prompt from web',
+          'createdAt': 200,
+        },
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_running',
+        'conversationId': 'c1',
+        'running': true,
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'container_progress',
+        'conversationId': 'c1',
+        'progress': {
+          'step': 'container',
+          'progress': 25,
+          'label': 'Setting up workspace...',
+        },
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'message_created',
+        'message': {
+          'id': 'a_web_2',
+          'conversationId': 'c1',
+          'userId': 'u1',
+          'role': 'assistant',
+          'content': '',
+          'isStreaming': true,
+          'createdAt': 210,
+        },
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'turn_delta',
+        'conversationId': 'c1',
+        'messageId': 'a_web_2',
+        'deltaType': 'text',
+        'delta': 'Hello from web turn',
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'turn_complete',
+        'conversationId': 'c1',
+        'messageId': 'a_web_2',
+        'stopReason': 'end_turn',
+      });
+
+      expect(ctrl.activeConversation?.isRunning, isTrue);
+      expect(ctrl.containerProgress, isNull);
+      expect(
+        ctrl.messages.firstWhere((m) => m.id == 'a_web_2').content,
+        'Hello from web turn',
+      );
+
+      // Stop again, verify PR #55 stop sequence ack allows post-ack regenerate
+      // (conversation_running: true with no new user message) to clear stop guard.
+      ctrl.cancelTurn();
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_running',
+        'conversationId': 'c1',
+        'running': true,
+      });
+      // Stale pre-ack running:true is ignored.
+      expect(ctrl.activeConversation?.isRunning, isFalse);
+
+      // PR #55 stop sequence.
+      ctrl.handleWsMessageForTest({
+        'type': 'container_progress',
+        'conversationId': 'c1',
+        'progress': {'step': 'stopped', 'progress': 0, 'label': 'Stopped'},
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'session_state',
+        'state': {
+          'conversationId': 'c1',
+          'status': 'idle',
+          'containerStatus': 'stopped',
+          'containerName': 'ens-c1',
+          'progress': null,
+          'notice': null,
+          'error': null,
+        },
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'turn_complete',
+        'conversationId': 'c1',
+        'messageId': 'a_web_2',
+        'stopReason': 'cancelled',
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_running',
+        'conversationId': 'c1',
+        'running': false,
+      });
+
+      // Regenerate from another client emits conversation_running: true post-ack.
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_running',
+        'conversationId': 'c1',
+        'running': true,
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'container_progress',
+        'conversationId': 'c1',
+        'progress': {
+          'step': 'container',
+          'progress': 30,
+          'label': 'Starting again...',
+        },
+      });
+      expect(ctrl.activeConversation?.isRunning, isTrue);
+      expect(ctrl.containerProgress?.label, 'Starting again...');
+    });
+
+    test('new user message via message_snapshot clears stop guard (#83)', () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final ctrl = AppController(
+        storage: storage,
+        apiClient: _FakeConversationApiClient(),
+      );
+      addTearDown(ctrl.dispose);
+
+      ctrl.setSessionForTest(user: _testUser, activeConversationId: 'c1');
+      ctrl.cancelTurn();
+
+      ctrl.handleWsMessageForTest({
+        'type': 'message_snapshot',
+        'message': {
+          'id': 'u_snap_new',
+          'conversationId': 'c1',
+          'userId': 'u1',
+          'role': 'user',
+          'content': 'New snapshot prompt',
+          'createdAt': 300,
+        },
+      });
+      ctrl.handleWsMessageForTest({
+        'type': 'container_progress',
+        'conversationId': 'c1',
+        'progress': {
+          'step': 'container',
+          'progress': 15,
+          'label': 'Preparing...',
+        },
+      });
+      expect(ctrl.containerProgress?.label, 'Preparing...');
+    });
+
+    test('openConversation and session_state filter stopped/cancelled/canceled progress steps', () async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final api = _FakeConversationApiClient();
+      final ctrl = AppController(storage: storage, apiClient: api);
+      addTearDown(ctrl.dispose);
+
+      ctrl.setSessionForTest(user: _testUser, activeConversationId: 'c1');
+
+      for (final step in ['stopped', 'cancelled', 'canceled']) {
+        api.nextDetail = ConversationDetailResponse(
+          conversation: const Conversation(
+            id: 'c1',
+            userId: 'u1',
+            title: 'Chat',
+            modelEntryId: 'm1',
+            permissionPolicy: PermissionPolicy.ask,
+            containerStatus: 'stopped',
+            createdAt: 1,
+            updatedAt: 2,
+          ),
+          messages: const [],
+          artifacts: const [],
+          runtimeState: SessionRuntimeState(
+            conversationId: 'c1',
+            status: 'starting',
+            containerStatus: 'stopped',
+            progress: ContainerProgress(step: step, progress: 0, label: 'Stopped'),
+          ),
+        );
+        await ctrl.openConversation('c1');
+        expect(ctrl.containerProgress, isNull, reason: 'openConversation step=$step');
+
+        // Seed an active setup banner, then confirm session_state with terminal step clears it.
+        ctrl.handleWsMessageForTest({
+          'type': 'container_progress',
+          'conversationId': 'c1',
+          'progress': {
+            'step': 'container',
+            'progress': 40,
+            'label': 'Setting up workspace...',
+          },
+        });
+        expect(ctrl.containerProgress, isNotNull);
+
+        ctrl.handleWsMessageForTest({
+          'type': 'session_state',
+          'state': {
+            'conversationId': 'c1',
+            'status': 'starting',
+            'containerStatus': 'stopped',
+            'progress': {'step': step, 'progress': 0, 'label': 'Stopped'},
+          },
+        });
+        expect(ctrl.containerProgress, isNull, reason: 'session_state step=$step');
+      }
     });
 
     testWidgets('ContainerProgressBanner collapses when progress and notice clear', (tester) async {

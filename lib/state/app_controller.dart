@@ -196,6 +196,12 @@ class AppController extends ChangeNotifier {
   bool _creatingNewChat = false;
   bool _sendingPrompt = false;
   final Set<String> _userStoppedConversations = <String>{};
+  final Set<String> _userStoppedAcknowledged = <String>{};
+
+  void _clearUserStopped(String convId) {
+    _userStoppedConversations.remove(convId);
+    _userStoppedAcknowledged.remove(convId);
+  }
 
   @visibleForTesting
   void Function(Map<String, dynamic> payload)? wsSendObserverForTest;
@@ -666,6 +672,7 @@ class AppController extends ChangeNotifier {
     _containerProgress = null;
     _sendingPrompt = false;
     _userStoppedConversations.clear();
+    _userStoppedAcknowledged.clear();
     _composerInput = '';
     _composerTextRevision++;
     _pendingAttachments = [];
@@ -1647,10 +1654,7 @@ class AppController extends ChangeNotifier {
       _selectedModelId = detail.conversation.modelEntryId;
       _thinkingLevel = detail.conversation.thinkingLevel;
       final progress = detail.runtimeState?.progress;
-      _containerProgress =
-          (progress != null && progress.step != 'ready' && progress.step != 'error')
-              ? progress
-              : null;
+      _containerProgress = _isActiveSetupProgress(progress) ? progress : null;
       _notifyIfAlive(_conversationsNotifier);
       _notifyMessagesChanged();
       _notifyIfAlive(_artifactsNotifier);
@@ -1740,13 +1744,24 @@ class AppController extends ChangeNotifier {
     String rawText, {
     String deliveryMode = 'steer',
   }) async {
-    if (_sendingPrompt) return;
+    if (_sendingPrompt) {
+      _notifyIfAlive(_composerNotifier);
+      return;
+    }
     final text = rawText.trim();
     final hasAttachments = _pendingAttachments.any(
       (p) => p.status == 'staged' || p.status == 'ready',
     );
-    if (text.isEmpty && !hasAttachments) return;
-    if (_pendingAttachments.any((p) => p.status == 'uploading')) return;
+    if (text.isEmpty && !hasAttachments) {
+      _composerTextRevision++;
+      _notifyIfAlive(_composerNotifier);
+      return;
+    }
+    if (_pendingAttachments.any((p) => p.status == 'uploading')) {
+      _composerTextRevision++;
+      _notifyIfAlive(_composerNotifier);
+      return;
+    }
 
     _sendingPrompt = true;
     final startedInNewChat = _activeConversationId.isEmpty;
@@ -1810,7 +1825,7 @@ class AppController extends ChangeNotifier {
         clearComposer: _openSeq == startOpenSeq,
       );
 
-      _userStoppedConversations.remove(convId);
+      _clearUserStopped(convId);
       _ws.ensureConnected();
       _sendWs({
         'type': 'send_prompt',
@@ -1833,6 +1848,21 @@ class AppController extends ChangeNotifier {
       _sendingPrompt = false;
       _notifyIfAlive(_composerNotifier);
     }
+  }
+
+  static bool _isStoppedProgressStep(String step) {
+    final normalized = step.trim().toLowerCase();
+    return normalized == 'stopped' ||
+        normalized == 'cancelled' ||
+        normalized == 'canceled';
+  }
+
+  static bool _isActiveSetupProgress(ContainerProgress? progress) {
+    if (progress == null) return false;
+    final normalized = progress.step.trim().toLowerCase();
+    return normalized != 'ready' &&
+        normalized != 'error' &&
+        !_isStoppedProgressStep(normalized);
   }
 
   static bool _isCancelledStopReason(String? reason) {
@@ -1930,6 +1960,7 @@ class AppController extends ChangeNotifier {
     final convId = _activeConversationId;
     if (convId.isEmpty) return;
     _userStoppedConversations.add(convId);
+    _userStoppedAcknowledged.remove(convId);
     _clearSetupStateForConversation(convId);
     _flushPendingStreamUpdates(notify: false);
     var messagesChanged = false;
@@ -2035,7 +2066,7 @@ class AppController extends ChangeNotifier {
     if (_disposed) return;
     await _api.deleteConversation(convId);
     if (_disposed) return;
-    _userStoppedConversations.remove(convId);
+    _clearUserStopped(convId);
     _conversations = _conversations.where((c) => c.id != convId).toList();
     if (_activeConversationId == convId) {
       if (_conversations.isNotEmpty) {
@@ -2081,7 +2112,7 @@ class AppController extends ChangeNotifier {
     }
     if (prevUser == null) return;
     _streamBatcher.clear();
-    _userStoppedConversations.remove(_activeConversationId);
+    _clearUserStopped(_activeConversationId);
     _messages = await _api.truncateConversationMessages(
       _activeConversationId,
       assistantMsg.createdAt,
@@ -2104,7 +2135,7 @@ class AppController extends ChangeNotifier {
   Future<void> editUserMessage(ChatMessage userMsg, String newText) async {
     if (_activeConversationId.isEmpty) return;
     _streamBatcher.clear();
-    _userStoppedConversations.remove(_activeConversationId);
+    _clearUserStopped(_activeConversationId);
     _messages = await _api.truncateConversationMessages(
       _activeConversationId,
       userMsg.createdAt,
@@ -2333,9 +2364,13 @@ class AppController extends ChangeNotifier {
             _notifyIfAlive(_runtimeNotifier);
           }
         }
+        final userStopped = _userStoppedConversations.contains(conv.id);
+        final effectiveConv = (userStopped && nextConv.isRunning)
+            ? nextConv.copyWith(isRunning: false)
+            : nextConv;
         _upsertConversation(
-          nextConv,
-          allowClearRunning: _userStoppedConversations.contains(conv.id),
+          effectiveConv,
+          allowClearRunning: userStopped,
         );
         _notifyIfAlive(_conversationsNotifier);
         return;
@@ -2343,8 +2378,14 @@ class AppController extends ChangeNotifier {
       case 'conversation_running':
         final convId = msg['conversationId']?.toString() ?? '';
         final running = msg['running'] as bool? ?? false;
-        if (running && _userStoppedConversations.contains(convId)) {
-          return;
+        if (running) {
+          if (_userStoppedAcknowledged.contains(convId)) {
+            _clearUserStopped(convId);
+          } else if (_userStoppedConversations.contains(convId)) {
+            return;
+          }
+        } else if (_userStoppedConversations.contains(convId)) {
+          _userStoppedAcknowledged.add(convId);
         }
         if (!running &&
             convId == _activeConversationId &&
@@ -2373,6 +2414,9 @@ class AppController extends ChangeNotifier {
         _flushPendingStreamUpdates(notify: false);
         final replace = msg['replace'] as bool? ?? false;
         final idx = _messages.indexWhere((m) => m.id == incoming.id);
+        if (incoming.role == 'user' && idx < 0 && _initialLoadCompleted) {
+          _clearUserStopped(incoming.conversationId);
+        }
         if (_userStoppedConversations.contains(incoming.conversationId)) {
           final existingMsg = idx >= 0 ? _messages[idx] : null;
           final isLatestOrNew = idx < 0 ||
@@ -2419,9 +2463,7 @@ class AppController extends ChangeNotifier {
         _progressClearTimer?.cancel();
         final progress =
             ContainerProgress.fromJson(msg['progress'] as Map<String, dynamic>);
-        if (progress.step == 'cancelled' ||
-            progress.step == 'canceled' ||
-            progress.step == 'stopped') {
+        if (_isStoppedProgressStep(progress.step)) {
           _containerProgress = null;
           _runtimeNotifier.notify();
           return;
@@ -2476,11 +2518,10 @@ class AppController extends ChangeNotifier {
           _progressClearTimer?.cancel();
           _progressClearTimer = null;
           _containerProgress = null;
-        } else if (state.progress != null &&
-            state.progress!.step != 'ready' &&
-            state.progress!.step != 'error') {
+        } else if (_isActiveSetupProgress(state.progress)) {
           _containerProgress = state.progress;
-        } else if (state.status == 'ready' ||
+        } else if (_isStoppedProgressStep(state.progress?.step ?? '') ||
+            state.status == 'ready' ||
             state.status == 'streaming' ||
             state.status == 'idle' ||
             state.status == 'cancelled' ||
@@ -2500,6 +2541,10 @@ class AppController extends ChangeNotifier {
         var incoming =
             ChatMessage.fromJson(msg['message'] as Map<String, dynamic>);
         if (incoming.conversationId != _activeConversationId) return;
+        final isNewMessage = !_messages.any((m) => m.id == incoming.id);
+        if (incoming.role == 'user' && isNewMessage) {
+          _clearUserStopped(incoming.conversationId);
+        }
         if (_userStoppedConversations.contains(incoming.conversationId) &&
             (incoming.isStreaming ||
                 _isCancelledStopReason(incoming.stopReason) ||

@@ -642,6 +642,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     input: ctrl.composerInput,
                     inputRevision: ctrl.composerTextRevision,
                     isStreaming: ctrl.isStreaming,
+                    isSending: ctrl.isSendingPrompt,
                     fileUploadsEnabled:
                         ctrl.authStatus?.fileUploadsEnabled ?? true,
                     voiceInputEnabled:
