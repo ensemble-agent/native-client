@@ -173,8 +173,27 @@ class _ComposerBoxState extends State<ComposerBox> {
     final hasUploading =
         widget.pendingAttachments.any((p) => p.status == 'uploading');
 
-    final modes = widget.runtimeState?.modes?.availableModes;
-    final usesAgentPermModes = isAgentPermissionModeList(modes);
+    final modesState = widget.runtimeState?.modes;
+    final modes = modesState?.availableModes;
+    final clampedPermissionPolicy = clampPermissionPolicy(
+      widget.permissionPolicy,
+      widget.maxPermissionPolicy,
+    );
+    final showPermissionPolicyControl = shouldShowPermissionPolicyControl(
+      modes,
+      modesState?.currentModeId,
+      clampedPermissionPolicy,
+    );
+    final usesAgentPermModes =
+        isAgentPermissionModeList(modes) && !showPermissionPolicyControl;
+    final allowedModes = modes
+        ?.where(
+          (m) => isPermissionPolicyAllowed(
+            derivePermissionPolicyForMode(m.id, PermissionPolicy.ask),
+            widget.maxPermissionPolicy,
+          ),
+        )
+        .toList();
 
     bool computeCanSend(String text) {
       final hasContent = text.trim().isNotEmpty || hasAnyPendingReady;
@@ -337,24 +356,21 @@ class _ComposerBoxState extends State<ComposerBox> {
                       ),
                     ),
                   ),
-                if (!usesAgentPermModes) ...[
+                if (showPermissionPolicyControl) ...[
                   if (widget.fileUploadsEnabled) SizedBox(width: isCompact ? 4 : 4),
                   _PermissionPillMenu(
-                    value: clampPermissionPolicy(
-                      widget.permissionPolicy,
-                      widget.maxPermissionPolicy,
-                    ),
+                    value: clampedPermissionPolicy,
                     maxAllowed: widget.maxPermissionPolicy,
                     compact: isCompact,
                     onSelected: widget.onChangePermissionPolicy,
                   ),
                 ],
-                if (modes != null && modes.isNotEmpty) ...[
-                  if (widget.fileUploadsEnabled || !usesAgentPermModes)
+                if (allowedModes != null && allowedModes.isNotEmpty) ...[
+                  if (widget.fileUploadsEnabled || showPermissionPolicyControl)
                     SizedBox(width: gap),
                   _ModePillMenu(
-                    modes: modes,
-                    currentModeId: widget.runtimeState!.modes!.currentModeId,
+                    modes: allowedModes,
+                    currentModeId: modesState!.currentModeId,
                     usesPermIcons: usesAgentPermModes,
                     compact: isCompact,
                     onSelected: widget.onChangeMode,
@@ -362,8 +378,8 @@ class _ComposerBoxState extends State<ComposerBox> {
                 ],
                 if (widget.canShareDevice) ...[
                   if (widget.fileUploadsEnabled ||
-                      !usesAgentPermModes ||
-                      (modes != null && modes.isNotEmpty))
+                      showPermissionPolicyControl ||
+                      (allowedModes != null && allowedModes.isNotEmpty))
                     SizedBox(width: gap),
                   _ShareDevicePill(
                     attached: widget.isDeviceShared,
@@ -380,10 +396,14 @@ class _ComposerBoxState extends State<ComposerBox> {
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: isCompact
-                          ? Row(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: leftControls,
+                          ? FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: leftControls,
+                              ),
                             )
                           : SingleChildScrollView(
                               scrollDirection: Axis.horizontal,

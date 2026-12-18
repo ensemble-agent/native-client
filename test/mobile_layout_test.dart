@@ -510,5 +510,212 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+
+    testWidgets(
+        'ComposerBox at 360dp keeps Tool Permissions control visible for Antigravity modes and hides it for matched bypass modes',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const antigravityModes = [
+        AcpModeOption(id: 'default', name: 'Default'),
+        AcpModeOption(id: 'accept-edits', name: 'Accept edits'),
+        AcpModeOption(id: 'auto', name: 'Auto'),
+        AcpModeOption(id: 'plan', name: 'Plan'),
+      ];
+      const claudeModes = [
+        AcpModeOption(id: 'default', name: 'Default'),
+        AcpModeOption(id: 'acceptEdits', name: 'Accept Edits'),
+        AcpModeOption(id: 'bypassPermissions', name: 'Bypass Permissions'),
+      ];
+
+      PermissionPolicy? lastPolicy;
+
+      Widget buildComposer({
+        required List<AcpModeOption> modes,
+        required String currentModeId,
+        required PermissionPolicy policy,
+        PermissionPolicy maxPermissionPolicy = PermissionPolicy.autoAll,
+        bool isStreaming = false,
+        String input = '',
+        int inputRevision = 0,
+      }) {
+        return MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: ComposerBox(
+                  input: input,
+                  inputRevision: inputRevision,
+                  isStreaming: isStreaming,
+                  fileUploadsEnabled: true,
+                  voiceInputEnabled: true,
+                  liveVoiceEnabled: true,
+                  isRecordingVoice: false,
+                  transcribingVoice: false,
+                  isLiveCallActive: false,
+                  pendingAttachments: const [],
+                  permissionPolicy: policy,
+                  maxPermissionPolicy: maxPermissionPolicy,
+                  runtimeState: SessionRuntimeState(
+                    conversationId: 'c1',
+                    status: isStreaming ? 'streaming' : 'idle',
+                    containerStatus: 'none',
+                    modes: AcpModeState(
+                      currentModeId: currentModeId,
+                      availableModes: modes,
+                    ),
+                  ),
+                  contextUsage: const ConversationContextUsage(
+                    usedTokens: 12000,
+                    contextWindowTokens: 128000,
+                    usedPercent: 9.4,
+                    thresholdPercent: 80,
+                    source: 'estimated',
+                    compactedCount: 0,
+                    canCompact: true,
+                  ),
+                  autoCompactEnabled: true,
+                  hasConversation: true,
+                  canShareDevice: true,
+                  isDeviceShared: false,
+                  onToggleShareDevice: () {},
+                  onInputChanged: (_) {},
+                  onSend: (_, {deliveryMode = 'steer'}) {},
+                  onCancelTurn: () {},
+                  onChangePermissionPolicy: (p) => lastPolicy = p,
+                  onChangeMode: (_) {},
+                  onAttachBytes: ({
+                    required name,
+                    required bytes,
+                    mimeType,
+                    filePath,
+                  }) async {},
+                  onRemoveAttachment: (_) {},
+                  onCompactContext: () async {},
+                  onToggleVoiceInput: () {},
+                  onToggleLiveCall: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // Antigravity modes in 'auto' mode still show Tool Permissions control at 360dp.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: antigravityModes,
+          currentModeId: 'auto',
+          policy: PermissionPolicy.ask,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final horizontalScrollables = find.descendant(
+        of: find.byType(ComposerBox),
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is Scrollable &&
+              (w.axisDirection == AxisDirection.left ||
+                  w.axisDirection == AxisDirection.right),
+        ),
+      );
+      expect(horizontalScrollables, findsNothing);
+
+      final permFinder = find.byKey(const ValueKey('permission-policy-toggle'));
+      final modeFinder = find.byKey(const ValueKey('composer-mode-toggle'));
+      final shareFinder = find.byKey(const ValueKey('share-device-toggle'));
+      expect(permFinder, findsOneWidget);
+      expect(modeFinder, findsOneWidget);
+      expect(shareFinder, findsOneWidget);
+      expect(find.bySemanticsLabel('Mode: Auto'), findsOneWidget);
+
+      final permRect = tester.getRect(permFinder);
+      final modeRect = tester.getRect(modeFinder);
+      final shareRect = tester.getRect(shareFinder);
+      expect((permRect.center.dy - shareRect.center.dy).abs(), lessThan(4.0));
+      expect((modeRect.center.dy - shareRect.center.dy).abs(), lessThan(4.0));
+      expect(shareRect.right, lessThanOrEqualTo(360.0));
+      _expectNoOverlaps(
+        [permRect, modeRect, shareRect],
+        reason: 'antigravity 360dp composer toggles',
+      );
+
+      // One tap opens Tool Permissions and lets the user pick Auto-approve all.
+      await tester.tap(permFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Auto-approve all').last);
+      await tester.pumpAndSettle();
+      expect(lastPolicy, PermissionPolicy.autoAll);
+
+      // Also fits while streaming with Steer + Stop buttons actually rendered at 360dp.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: antigravityModes,
+          currentModeId: 'auto',
+          policy: PermissionPolicy.autoAll,
+          isStreaming: true,
+          input: 'Refine this',
+          inputRevision: 1,
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Steer'), findsOneWidget);
+      expect(permFinder, findsOneWidget);
+      expect(modeFinder, findsOneWidget);
+      expect(shareFinder, findsOneWidget);
+
+      // Claude modes with matching bypassPermissions policy hide the duplicate control
+      // and treat the mode pill as the permission control.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: claudeModes,
+          currentModeId: 'default',
+          policy: PermissionPolicy.ask,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(permFinder, findsNothing);
+      expect(modeFinder, findsOneWidget);
+      expect(find.bySemanticsLabel('Permissions: Default'), findsOneWidget);
+
+      // Restricted maxPermissionPolicy filters out disallowed modes from the menu.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: claudeModes,
+          currentModeId: 'default',
+          policy: PermissionPolicy.ask,
+          maxPermissionPolicy: PermissionPolicy.ask,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(modeFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('Bypass Permissions'), findsNothing);
+      expect(find.text('Accept Edits'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // Claude/Codex mode diverging from stored policy keeps Tool Permissions visible.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: claudeModes,
+          currentModeId: 'bypassPermissions',
+          policy: PermissionPolicy.ask,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(permFinder, findsOneWidget);
+      expect(modeFinder, findsOneWidget);
+      expect(find.bySemanticsLabel('Mode: Bypass Permissions'), findsOneWidget);
+    });
   });
 }

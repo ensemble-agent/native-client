@@ -1787,6 +1787,13 @@ const Set<String> _knownPermissionModes = {
   'suggest',
 };
 
+bool hasFullAutoPermissionMode(List<AcpModeOption>? modes) {
+  if (modes == null || modes.isEmpty) return false;
+  return modes.any(
+    (m) => _fullAutoPermissionModes.contains(m.id.trim().toLowerCase()),
+  );
+}
+
 bool isAgentPermissionModeList(List<AcpModeOption>? modes) {
   if (modes == null || modes.isEmpty) return false;
   final ids = modes.map((m) => m.id.trim().toLowerCase()).toList();
@@ -1812,12 +1819,24 @@ PermissionPolicy derivePermissionPolicyForMode(
       lower == 'autoedit' ||
       lower == 'auto-edit' ||
       lower == 'auto' ||
+      lower == 'auto-approve' ||
       lower == 'suggest') {
     return currentPolicy == PermissionPolicy.autoRead && lower == 'default'
         ? PermissionPolicy.autoRead
         : PermissionPolicy.ask;
   }
   return currentPolicy;
+}
+
+bool shouldShowPermissionPolicyControl(
+  List<AcpModeOption>? modes,
+  String? currentModeId,
+  PermissionPolicy permissionPolicy,
+) {
+  if (!hasFullAutoPermissionMode(modes)) return true;
+  if (currentModeId == null || currentModeId.isEmpty) return true;
+  return derivePermissionPolicyForMode(currentModeId, permissionPolicy) !=
+      permissionPolicy;
 }
 
 String detectMimeType(String filename) {

@@ -186,6 +186,7 @@ class AppController extends ChangeNotifier {
 
   Timer? _progressClearTimer;
   int _openSeq = 0;
+  int _permissionPolicySeq = 0;
   bool _creatingNewChat = false;
   Timer? _toastTimer;
   Timer? _syncTimer;
@@ -676,7 +677,12 @@ class AppController extends ChangeNotifier {
     }
 
     final model = selectedModel;
-    _permissionPolicy = model?.defaultPermissionPolicy ?? PermissionPolicy.ask;
+    _permissionPolicy = clampPermissionPolicy(
+      model?.userPermissionPolicy ??
+          model?.defaultPermissionPolicy ??
+          PermissionPolicy.ask,
+      model?.maxPermissionPolicy ?? PermissionPolicy.autoAll,
+    );
     _thinkingLevel = model?.defaultThinkingLevel ??
         (model?.thinkingLevels?.isNotEmpty == true
             ? model!.thinkingLevels!.first
@@ -1230,6 +1236,10 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> selectModel(UserModelOption model) async {
+    final targetConvId = _activeConversationId;
+    final policySeq = ++_permissionPolicySeq;
+    final previousPolicy =
+        activeConversation?.permissionPolicy ?? _permissionPolicy;
     _selectedModelId = model.id;
     await _storage.setSelectedModelId(model.id);
 
@@ -1249,15 +1259,28 @@ class AppController extends ChangeNotifier {
       maxAllowed,
     );
 
-    if (_activeConversationId.isNotEmpty) {
-      final updated = await _api.patchConversation(
-        _activeConversationId,
-        modelEntryId: model.id,
-        thinkingLevel: _thinkingLevel,
-        permissionPolicy: _permissionPolicy,
-      );
-      _upsertConversation(updated);
-      _conversationsNotifier.notify();
+    if (targetConvId.isNotEmpty) {
+      _runtimeNotifier.notify();
+      try {
+        final updated = await _api.patchConversation(
+          targetConvId,
+          modelEntryId: model.id,
+          thinkingLevel: _thinkingLevel,
+          permissionPolicy: _permissionPolicy,
+        );
+        _upsertConversation(updated);
+        if (_activeConversationId == targetConvId &&
+            _permissionPolicySeq == policySeq) {
+          _permissionPolicy = updated.permissionPolicy;
+        }
+        _conversationsNotifier.notify();
+      } catch (e) {
+        if (_activeConversationId == targetConvId &&
+            _permissionPolicySeq == policySeq) {
+          _permissionPolicy = previousPolicy;
+        }
+        debugPrint('Failed to update conversation model/policy: $e');
+      }
     } else {
       await _refreshContextPreview();
     }
@@ -1284,18 +1307,36 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setPermissionPolicy(PermissionPolicy policy) async {
+    final targetConvId = _activeConversationId;
+    final policySeq = ++_permissionPolicySeq;
+    final previousPolicy =
+        activeConversation?.permissionPolicy ?? _permissionPolicy;
     final maxAllowed =
         selectedModel?.maxPermissionPolicy ?? PermissionPolicy.autoAll;
-    _permissionPolicy = clampPermissionPolicy(policy, maxAllowed);
-    if (_activeConversationId.isNotEmpty) {
-      final updated = await _api.patchConversation(
-        _activeConversationId,
-        permissionPolicy: _permissionPolicy,
-      );
-      _upsertConversation(updated);
-      _conversationsNotifier.notify();
-    }
+    final clamped = clampPermissionPolicy(policy, maxAllowed);
+    _permissionPolicy = clamped;
     _runtimeNotifier.notify();
+    if (targetConvId.isNotEmpty) {
+      try {
+        final updated = await _api.patchConversation(
+          targetConvId,
+          permissionPolicy: clamped,
+        );
+        _upsertConversation(updated);
+        if (_activeConversationId == targetConvId &&
+            _permissionPolicySeq == policySeq) {
+          _permissionPolicy = updated.permissionPolicy;
+        }
+        _conversationsNotifier.notify();
+      } catch (e) {
+        if (_activeConversationId == targetConvId &&
+            _permissionPolicySeq == policySeq) {
+          _permissionPolicy = previousPolicy;
+        }
+        debugPrint('Failed to update permission policy: $e');
+      }
+      _runtimeNotifier.notify();
+    }
   }
 
   void setSessionMode(String modeId) {
@@ -1323,6 +1364,14 @@ class AppController extends ChangeNotifier {
       _containerProgress = null;
       _queuedPrompts = [];
       _pendingAttachments = [];
+      final model = selectedModel;
+      _permissionPolicySeq++;
+      _permissionPolicy = clampPermissionPolicy(
+        model?.userPermissionPolicy ??
+            model?.defaultPermissionPolicy ??
+            PermissionPolicy.ask,
+        model?.maxPermissionPolicy ?? PermissionPolicy.autoAll,
+      );
       _composerInput = _newChatDraft;
       _composerTextRevision++;
       if (_user != null) {
@@ -1369,6 +1418,7 @@ class AppController extends ChangeNotifier {
       _runtimeState = detail.runtimeState;
       _contextUsage = detail.contextUsage;
       _selectedModelId = detail.conversation.modelEntryId;
+      _permissionPolicySeq++;
       _permissionPolicy = detail.conversation.permissionPolicy;
       _thinkingLevel = detail.conversation.thinkingLevel;
       final progress = detail.runtimeState?.progress;
@@ -1738,15 +1788,19 @@ class AppController extends ChangeNotifier {
         _contextUsage = detail.contextUsage;
         runtimeChanged = true;
       }
-      if (runtimeChanged) {
-        _lastIsStreaming = isStreaming;
-        _runtimeNotifier.notify();
-      }
-
       final prevConv = activeConversation;
       if (prevConv != detail.conversation) {
         _upsertConversation(detail.conversation);
         _conversationsNotifier.notify();
+      }
+      if (_permissionPolicy != detail.conversation.permissionPolicy) {
+        _permissionPolicySeq++;
+        _permissionPolicy = detail.conversation.permissionPolicy;
+        runtimeChanged = true;
+      }
+      if (runtimeChanged) {
+        _lastIsStreaming = isStreaming;
+        _runtimeNotifier.notify();
       }
     } catch (_) {}
   }
@@ -1807,6 +1861,7 @@ class AppController extends ChangeNotifier {
             Conversation.fromJson(msg['conversation'] as Map<String, dynamic>);
         if (conv.id == _activeConversationId &&
             _permissionPolicy != conv.permissionPolicy) {
+          _permissionPolicySeq++;
           _permissionPolicy = conv.permissionPolicy;
           _runtimeNotifier.notify();
         }
@@ -1900,6 +1955,7 @@ class AppController extends ChangeNotifier {
         if (state.conversationId != _activeConversationId) return;
         _runtimeState = state;
         if (state.permissionPolicy != null) {
+          _permissionPolicySeq++;
           _permissionPolicy = state.permissionPolicy!;
         }
         if (state.progress != null &&

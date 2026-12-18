@@ -73,7 +73,7 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     );
   });
 
-  test('permission clamping respects maxPermissionPolicy', () {
+  test('permission clamping, mode visibility, and policy derivation match web contract', () {
     expect(
       clampPermissionPolicy(PermissionPolicy.autoAll, PermissionPolicy.autoRead),
       PermissionPolicy.autoRead,
@@ -86,6 +86,229 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
       derivePermissionPolicyForMode('bypassPermissions', PermissionPolicy.ask),
       PermissionPolicy.autoAll,
     );
+    expect(
+      derivePermissionPolicyForMode('auto', PermissionPolicy.autoAll),
+      PermissionPolicy.ask,
+    );
+    expect(
+      derivePermissionPolicyForMode('auto-approve', PermissionPolicy.autoAll),
+      PermissionPolicy.ask,
+    );
+    expect(
+      derivePermissionPolicyForMode('default', PermissionPolicy.autoRead),
+      PermissionPolicy.autoRead,
+    );
+    expect(
+      derivePermissionPolicyForMode('plan', PermissionPolicy.ask),
+      PermissionPolicy.autoRead,
+    );
+
+    const antigravityModes = [
+      AcpModeOption(id: 'default', name: 'Default'),
+      AcpModeOption(id: 'accept-edits', name: 'Accept edits'),
+      AcpModeOption(id: 'auto', name: 'Auto'),
+      AcpModeOption(id: 'plan', name: 'Plan'),
+    ];
+    const claudeModes = [
+      AcpModeOption(id: 'default', name: 'Default'),
+      AcpModeOption(id: 'acceptEdits', name: 'Accept Edits'),
+      AcpModeOption(id: 'bypassPermissions', name: 'Bypass Permissions'),
+    ];
+    const codexModes = [
+      AcpModeOption(id: 'read-only', name: 'Read Only'),
+      AcpModeOption(id: 'auto', name: 'Auto'),
+      AcpModeOption(id: 'agent-full-access', name: 'Full Access'),
+    ];
+
+    expect(hasFullAutoPermissionMode(null), isFalse);
+    expect(hasFullAutoPermissionMode(const []), isFalse);
+    expect(hasFullAutoPermissionMode(antigravityModes), isFalse);
+    expect(hasFullAutoPermissionMode(claudeModes), isTrue);
+    expect(hasFullAutoPermissionMode(codexModes), isTrue);
+
+    expect(
+      shouldShowPermissionPolicyControl(null, null, PermissionPolicy.ask),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        antigravityModes,
+        'auto',
+        PermissionPolicy.ask,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        antigravityModes,
+        'auto',
+        PermissionPolicy.autoAll,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        claudeModes,
+        'default',
+        PermissionPolicy.ask,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        claudeModes,
+        'bypassPermissions',
+        PermissionPolicy.autoAll,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        claudeModes,
+        '',
+        PermissionPolicy.ask,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        codexModes,
+        'agent-full-access',
+        PermissionPolicy.ask,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        claudeModes,
+        'default',
+        PermissionPolicy.autoAll,
+      ),
+      isTrue,
+    );
+  });
+
+  test('AppController reconciles and rolls back permissionPolicy on patchConversation', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final fakeApi = _FakePatchApiClient();
+    final ctrl = AppController(storage: storage, apiClient: fakeApi);
+    addTearDown(ctrl.dispose);
+
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c1',
+    );
+    ctrl.handleWsMessageForTest({
+      'type': 'conversation_updated',
+      'conversation': {
+        'id': 'c1',
+        'userId': 'u1',
+        'title': 'Antigravity chat',
+        'modelEntryId': 'm1',
+        'permissionPolicy': 'ask',
+        'containerStatus': 'none',
+        'createdAt': 1,
+        'updatedAt': 1,
+      },
+    });
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+
+    // Server returns a different stored policy (e.g. clamped to ask): UI must match server.
+    fakeApi.nextResult = const Conversation(
+      id: 'c1',
+      userId: 'u1',
+      title: 'Antigravity chat',
+      modelEntryId: 'm1',
+      permissionPolicy: PermissionPolicy.ask,
+      containerStatus: 'none',
+      createdAt: 1,
+      updatedAt: 2,
+    );
+    await ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    expect(fakeApi.lastPatchedPolicy, PermissionPolicy.autoAll);
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+
+    // Server accepts auto-all: local policy matches auto-all.
+    fakeApi.nextResult = const Conversation(
+      id: 'c1',
+      userId: 'u1',
+      title: 'Antigravity chat',
+      modelEntryId: 'm1',
+      permissionPolicy: PermissionPolicy.autoAll,
+      containerStatus: 'none',
+      createdAt: 1,
+      updatedAt: 3,
+    );
+    await ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+    // Patch fails: local policy rolls back to previous stored conversation policy.
+    fakeApi.shouldThrow = true;
+    await ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+    // Model switch patch fails: local policy rolls back to previous stored policy.
+    await ctrl.selectModel(
+      const UserModelOption(
+        id: 'm2',
+        displayName: 'Safe Model',
+        iconKey: ModelIconKey.claude,
+        defaultPermissionPolicy: PermissionPolicy.ask,
+      ),
+    );
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+    // Model switch succeeds with server-clamped policy: reconciles to server response.
+    fakeApi.shouldThrow = false;
+    fakeApi.nextResult = const Conversation(
+      id: 'c1',
+      userId: 'u1',
+      title: 'Antigravity chat',
+      modelEntryId: 'm2',
+      permissionPolicy: PermissionPolicy.autoRead,
+      containerStatus: 'none',
+      createdAt: 1,
+      updatedAt: 4,
+    );
+    await ctrl.selectModel(
+      const UserModelOption(
+        id: 'm2',
+        displayName: 'Safe Model',
+        iconKey: ModelIconKey.claude,
+        defaultPermissionPolicy: PermissionPolicy.ask,
+      ),
+    );
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+
+    // session_state WS message syncs permissionPolicy.
+    ctrl.handleWsMessageForTest({
+      'type': 'session_state',
+      'state': {
+        'conversationId': 'c1',
+        'status': 'idle',
+        'containerStatus': 'none',
+        'permissionPolicy': 'auto-all',
+      },
+    });
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+    // startNewChat resets permissionPolicy for draft chat without patching server.
+    await ctrl.startNewChat();
+    expect(ctrl.activeConversationId, isEmpty);
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+
+    fakeApi.patchCount = 0;
+    await ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    expect(fakeApi.patchCount, 0);
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
   });
 
   testWidgets('App shows AuthView when unauthenticated', (tester) async {
@@ -880,4 +1103,40 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     expect(transUp.scale.value, closeTo(1.0, 0.01));
     expect(tapped, 1);
   });
+}
+
+class _FakePatchApiClient extends EnsembleApiClient {
+  _FakePatchApiClient() : super(baseUrl: 'http://localhost:3001');
+
+  Conversation? nextResult;
+  bool shouldThrow = false;
+  PermissionPolicy? lastPatchedPolicy;
+  int patchCount = 0;
+
+  @override
+  Future<Conversation> patchConversation(
+    String id, {
+    String? title,
+    String? modelEntryId,
+    PermissionPolicy? permissionPolicy,
+    ThinkingLevel? thinkingLevel,
+    bool? pinned,
+  }) async {
+    patchCount++;
+    lastPatchedPolicy = permissionPolicy;
+    if (shouldThrow) {
+      throw EnsembleApiException('Network error', 500);
+    }
+    return nextResult ??
+        Conversation(
+          id: id,
+          userId: 'u1',
+          title: title ?? 'Chat',
+          modelEntryId: modelEntryId ?? 'm1',
+          permissionPolicy: permissionPolicy ?? PermissionPolicy.ask,
+          containerStatus: 'none',
+          createdAt: 1,
+          updatedAt: 2,
+        );
+  }
 }
