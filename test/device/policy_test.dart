@@ -2502,5 +2502,90 @@ void main() {
       expect(customGit.hardened, isFalse);
       expect(customGit.command, 'git -c user.name=x status');
     });
+
+    test('disallows npm install/i/ci package specs and URL/scheme path arguments (#52)', () async {
+      final tempRoot = await Directory.systemTemp.createTemp('policy_52_');
+      final workDir = '${tempRoot.path}/work';
+      await Directory(workDir).create(recursive: true);
+      addTearDown(() async {
+        if (await tempRoot.exists()) {
+          await tempRoot.delete(recursive: true);
+        }
+      });
+
+      final policy = ApprovalPolicy(isWindowsOverride: false);
+      final baseSettings = DeviceControlSettings.defaults('Host');
+      final settings = baseSettings.copyWith(
+        enabled: true,
+        approvalMode: ApprovalMode.confirmRisky,
+        workingDirectory: workDir,
+        commandAllowlist: [...baseSettings.commandAllowlist, 'custom_ok'],
+      );
+
+      final allowCases = <String>[
+        'npm ci',
+        'npm ci --no-audit --no-fund',
+        'npm install',
+        'npm install --no-audit --prefer-offline',
+        'npm i',
+        'npm i --no-audit',
+        'npm run build',
+      ];
+
+      for (final cmd in allowCases) {
+        final decision = policy.evaluate(
+          _call('shell_exec', args: {'command': cmd}),
+          settings,
+          effectiveWorkingDirectory: workDir,
+        );
+        expect(
+          decision.kind,
+          PolicyOutcomeKind.allow,
+          reason: 'Expected allow for "$cmd", got ${decision.kind}: ${decision.reason}',
+        );
+      }
+
+      final askCases = <String>[
+        // #52 verifier probes
+        'npm install file:/tmp/outside/evil',
+        'npm install file:../outside/evil',
+        'npm i file:/tmp/outside/evil',
+        'npm i file:../outside/evil',
+        // Positional package specs disallowed for npm install/i/ci
+        'npm install lodash',
+        'npm install --no-audit lodash',
+        'npm i lodash',
+        'npm i --save-dev typescript',
+        'npm ci lodash',
+        // Generic URL / scheme specs on allowlisted commands & --opt=value & short flags
+        'custom_ok file:/etc/passwd',
+        'custom_ok file:../outside/evil',
+        'custom_ok git+https://github.com/org/repo.git',
+        'custom_ok git://example.com/repo.git',
+        'custom_ok http://example.com/payload',
+        'custom_ok https://example.com/payload',
+        'custom_ok ssh://user@host/repo',
+        'custom_ok link:../outside',
+        'custom_ok portal:../outside',
+        'custom_ok npm:evil-pkg',
+        'custom_ok custom+scheme://foo',
+        'custom_ok --registry=https://evil.example/',
+        'custom_ok --spec=file:/tmp/x',
+        'custom_ok -ffile:/tmp/x',
+      ];
+
+      for (final cmd in askCases) {
+        final decision = policy.evaluate(
+          _call('shell_exec', args: {'command': cmd}),
+          settings,
+          effectiveWorkingDirectory: workDir,
+        );
+        expect(
+          decision.kind,
+          PolicyOutcomeKind.needsApproval,
+          reason: 'Expected needsApproval for "$cmd", got ${decision.kind}',
+        );
+      }
+    });
   });
 }

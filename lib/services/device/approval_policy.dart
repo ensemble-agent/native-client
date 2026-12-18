@@ -363,6 +363,7 @@ class ApprovalPolicy {
   static final RegExp _luaExecutablePattern =
       RegExp(r'^lua(?:jit|\d+(?:\.\d+)*)?$');
   static final RegExp _windowsDrivePattern = RegExp(r'^[a-zA-Z]:');
+  static final RegExp _uriSchemePattern = RegExp(r'^[A-Za-z][A-Za-z0-9+.-]+:');
 
   static const Set<String> _shellExecutables = <String>{
     'sh',
@@ -1781,6 +1782,7 @@ class ApprovalPolicy {
           allowPositional: false,
         );
       case 'install':
+      case 'i':
         return _validateArgsWithSpec(
           rest,
           flags: const {
@@ -1796,6 +1798,7 @@ class ApprovalPolicy {
             '--verbose',
           },
           valueFlags: const {'--loglevel'},
+          allowPositional: false,
         );
       case 'test':
         return _validateArgsWithSpec(
@@ -2225,6 +2228,7 @@ class ApprovalPolicy {
               tail.startsWith(r'\') ||
               tail.startsWith('~') ||
               _windowsDrivePattern.hasMatch(tail) ||
+              _uriSchemePattern.hasMatch(tail) ||
               tail.split(RegExp(r'[/\\]')).contains('..')) {
             return true;
           }
@@ -2239,6 +2243,7 @@ class ApprovalPolicy {
       if (candidate.startsWith('~')) return true;
       if (candidate.startsWith('/') || candidate.startsWith(r'\')) return true;
       if (_windowsDrivePattern.hasMatch(candidate)) return true;
+      if (_uriSchemePattern.hasMatch(candidate)) return true;
       if (candidate.split(RegExp(r'[/\\]')).contains('..')) return true;
 
       if (effectiveCwd == null ||
