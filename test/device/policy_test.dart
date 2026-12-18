@@ -153,7 +153,7 @@ void main() {
         _call('fs_write', args: {'path': '$workDir/new.txt', 'content': 'ok'}),
         _call('fs_download', args: {'url': 'https://x/a', 'path': '$workDir/a.bin'}),
         _call('shell_exec', args: {'command': 'git status'}),
-        _call('shell_exec', args: {'command': 'FOO=1 flutter test && dart analyze'}),
+        _call('shell_exec', args: {'command': 'flutter test && dart analyze'}),
       ]) {
         expect(
           policy.evaluate(call, settings, effectiveWorkingDirectory: workDir).kind,
@@ -1214,6 +1214,228 @@ void main() {
           expected: PolicyOutcomeKind.needsApproval,
         ),
 
+        // #48: Inline env assignment prefixes ALWAYS ASK in confirm_risky
+        (
+          label: '#48 inline FOO=1 flutter test asks',
+          command: 'FOO=1 flutter test && dart analyze',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#48 MAKEFILES=../outside/evil.mk make build asks',
+          command: 'MAKEFILES=../outside/evil.mk make build',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#48 MAKEFILES=outside make build asks',
+          command: 'MAKEFILES=$outsideDir/evil.mk make build',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#48 RUSTC_WRAPPER cargo build asks',
+          command: 'RUSTC_WRAPPER=evil cargo build',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#48 RUSTC_WORKSPACE_WRAPPER cargo test asks',
+          command: 'RUSTC_WORKSPACE_WRAPPER=evil cargo test',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#48 CARGO_BUILD_RUSTC_WRAPPER cargo check asks',
+          command: 'CARGO_BUILD_RUSTC_WRAPPER=evil cargo check',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#48 GOFLAGS=-toolexec=evil go test asks',
+          command: 'GOFLAGS=-toolexec=evil go test ./...',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#48 GNUMAKEFLAGS make build asks',
+          command: 'GNUMAKEFLAGS=-s make build',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#48 & #50 GIT_CONFIG_COUNT env prefix asks',
+          command: 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=id git status --short',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#48 npm_config_script_shell asks',
+          command: 'npm_config_script_shell=evil npm run build',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+
+        // #49: Path-qualified executables ALWAYS ASK (except exact ./gradlew & gradlew.bat)
+        (
+          label: '#49 /tmp/evil/cat foo asks',
+          command: '/tmp/evil/cat foo',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#49 ./cat foo asks',
+          command: './cat foo',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#49 bin/git status asks',
+          command: 'bin/git status',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#49 /tmp/evil/git status asks',
+          command: '/tmp/evil/git status',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#49 /tmp/evil/ls -la asks',
+          command: '/tmp/evil/ls -la',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#49 /tmp/evil/flutter test asks',
+          command: '/tmp/evil/flutter test',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#49 /tmp/evil/gradlew assembleDebug asks',
+          command: '/tmp/evil/gradlew assembleDebug',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#49 ./evil/gradlew assembleDebug asks',
+          command: './evil/gradlew assembleDebug',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#49 ./custom_ok path-qualified granted command asks',
+          command: './custom_ok --flag',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+
+        // #51: Symlink-following traversal options (grep -R/--dereference-recursive, rg -L/--follow, ls -L) -> ASK
+        (
+          label: '#51 grep -R . asks',
+          command: 'grep -R TOPSECRET .',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#51 grep --dereference-recursive . asks',
+          command: 'grep --dereference-recursive TOPSECRET .',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#51 grep -iR . asks',
+          command: 'grep -iR TOPSECRET .',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#51 grep -r . (safe non-following) allows',
+          command: 'grep -r TOPSECRET .',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_1',
+          expected: PolicyOutcomeKind.allow,
+        ),
+        (
+          label: '#51 rg -L . asks',
+          command: 'rg -L TOPSECRET .',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#51 rg --follow . asks',
+          command: 'rg --follow TOPSECRET .',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#51 ls -L . asks',
+          command: 'ls -L .',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+        (
+          label: '#51 ls --dereference . asks',
+          command: 'ls --dereference .',
+          cwd: null,
+          effectiveWorkDir: workDir,
+          conversationId: 'c_granted',
+          expected: PolicyOutcomeKind.needsApproval,
+        ),
+
         // #23: Expansions, globs, brackets, tilde, backticks, backslash escapes -> ASK
         (
           label: '#23 python3 unbraced \$IFS -c',
@@ -2236,6 +2458,9 @@ void main() {
         'python.exe -c print(1)',
         'bash.exe -c id',
         'git.exe -c core.pager=id log',
+        r'C:/tmp/cat.exe foo',
+        'C:\\tmp\\cat.exe foo',
+        './cat.exe foo',
       ]) {
         expect(
           policy
@@ -2249,6 +2474,33 @@ void main() {
           reason: 'Expected Windows needsApproval for $cmd',
         );
       }
+    });
+
+    test('ApprovalPolicy.hardenGitCommand injects fsmonitor/diff.external/ext-diff/textconv guards (#50)', () {
+      final status = ApprovalPolicy.hardenGitCommand('git status --short');
+      expect(status.hardened, isTrue);
+      expect(
+        status.command,
+        'git -c core.fsmonitor= -c diff.external= status --short',
+      );
+
+      final diff = ApprovalPolicy.hardenGitCommand('git diff -- f.bin');
+      expect(diff.hardened, isTrue);
+      expect(
+        diff.command,
+        'git -c core.fsmonitor= -c diff.external= diff --no-ext-diff --no-textconv -- f.bin',
+      );
+
+      final pipe = ApprovalPolicy.hardenGitCommand('git log -p | head');
+      expect(pipe.hardened, isTrue);
+      expect(
+        pipe.command,
+        'git -c core.fsmonitor= -c diff.external= log --no-ext-diff --no-textconv -p | head',
+      );
+
+      final customGit = ApprovalPolicy.hardenGitCommand('git -c user.name=x status');
+      expect(customGit.hardened, isFalse);
+      expect(customGit.command, 'git -c user.name=x status');
     });
   });
 }

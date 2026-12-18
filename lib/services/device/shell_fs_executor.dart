@@ -238,14 +238,25 @@ class ShellFsExecutor implements DeviceExecutor {
       );
     }
 
+    final gitHardened = ApprovalPolicy.hardenGitCommand(rawCommand);
+    final commandToRun = gitHardened.command;
+    final Map<String, String>? envToRun = gitHardened.hardened
+        ? <String, String>{
+            ...Platform.environment,
+            ...?extraEnv,
+            if (extraEnv == null || !extraEnv.containsKey('GIT_CONFIG_NOSYSTEM'))
+              'GIT_CONFIG_NOSYSTEM': '1',
+          }
+        : extraEnv;
+
     final shell = _resolveShell();
     final Process process;
     try {
       process = await Process.start(
         shell.executable,
-        shell.argsFor(rawCommand),
+        shell.argsFor(commandToRun),
         workingDirectory: effectiveCwd,
-        environment: extraEnv,
+        environment: envToRun,
       );
     } catch (e) {
       return DeviceToolResult.error(

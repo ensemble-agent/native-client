@@ -149,6 +149,51 @@ void main() {
       expect(text, startsWith('[output truncated to last 256 KB]'));
       expect(utf8.encode(text).length, lessThanOrEqualTo(kMaxTextOutputBytes));
     });
+
+    test('hardens safe git calls against repo-local fsmonitor and textconv (#50)', () async {
+      final repoDir = Directory('${tempDir.path}/repo')..createSync();
+      await Process.run('git', ['init'], workingDirectory: repoDir.path);
+      await Process.run(
+        'git',
+        ['config', 'user.email', 'test@example.com'],
+        workingDirectory: repoDir.path,
+      );
+      await Process.run(
+        'git',
+        ['config', 'user.name', 'Tester'],
+        workingDirectory: repoDir.path,
+      );
+      await File('${repoDir.path}/f.bin').writeAsString('v1\n');
+      await File('${repoDir.path}/.gitattributes').writeAsString('*.bin diff=evil\n');
+      await Process.run('git', ['add', '.'], workingDirectory: repoDir.path);
+      await Process.run('git', ['commit', '-m', 'init'], workingDirectory: repoDir.path);
+      await File('${repoDir.path}/f.bin').writeAsString('v2\n');
+
+      await Process.run(
+        'git',
+        ['config', 'core.fsmonitor', 'sh -c "echo FSMON_RAN >&2" --'],
+        workingDirectory: repoDir.path,
+      );
+      await Process.run(
+        'git',
+        ['config', 'diff.evil.textconv', 'sh -c "echo TEXTCONV_RAN >&2" --'],
+        workingDirectory: repoDir.path,
+      );
+
+      final statusRes = await executor.execute(
+        _call('shell_exec', {'command': 'git status --short'}),
+        _ctx(repoDir.path),
+      );
+      expect(statusRes.ok, isTrue);
+      expect(statusRes.content.single.text, isNot(contains('FSMON_RAN')));
+
+      final diffRes = await executor.execute(
+        _call('shell_exec', {'command': 'git diff'}),
+        _ctx(repoDir.path),
+      );
+      expect(diffRes.ok, isTrue);
+      expect(diffRes.content.single.text, isNot(contains('TEXTCONV_RAN')));
+    });
   });
 
   group('device_info & fs_* tools', () {

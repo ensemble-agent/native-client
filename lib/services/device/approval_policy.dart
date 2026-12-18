@@ -268,12 +268,16 @@ class _ShellToken {
     required this.isPureUnquoted,
     required this.hadUnquotedRedirection,
     required this.hadBackslashEscape,
+    required this.startOffset,
+    required this.endOffset,
   });
 
   final String value;
   final bool isPureUnquoted;
   final bool hadUnquotedRedirection;
   final bool hadBackslashEscape;
+  final int startOffset;
+  final int endOffset;
 }
 
 class _ShellSegment {
@@ -324,6 +328,27 @@ class ShellCommandAnalysis {
   final String? nonSimpleReason;
 }
 
+/// Evaluates device tool calls against the configured [ApprovalMode],
+/// capability switches, working-directory scope, and per-conversation grants.
+///
+/// ## Threat model (`confirm_risky`)
+/// `confirm_risky` does **not** sandbox code execution inside the configured
+/// working directory: allowlisted build tools (`make`, `npm run`, `./gradlew`,
+/// `cargo`, `go`, and repo-local `git` config) may run project-defined code
+/// inside `workingDirectory` because the model can already write files there
+/// via `fs_write`.
+///
+/// It **does** guarantee:
+/// 1. **No out-of-scope reads/writes**: `cwd`, explicit/relative path
+///    arguments (checked via [PathScope], including symlinks), shell
+///    redirections (except `2>&1`), and symlink-following traversal flags
+///    (`grep -R`, `rg -L`, `ls -L`) cannot escape `workingDirectory` without
+///    approval.
+/// 2. **No destructive commands**: destructive commands and flags always ask.
+/// 3. **No hidden execution injected from outside the project**: non-empty
+///    `args.env`, any inline `KEY=VAL` env assignment prefix, path-qualified
+///    executables outside `PATH` (except exact `./gradlew` / `gradlew.bat`),
+///    wrappers/launchers, and non-table interpreters always ask.
 class ApprovalPolicy {
   ApprovalPolicy({bool? isWindowsOverride})
       : _isWindowsOverride = isWindowsOverride;
@@ -338,28 +363,6 @@ class ApprovalPolicy {
   static final RegExp _luaExecutablePattern =
       RegExp(r'^lua(?:jit|\d+(?:\.\d+)*)?$');
   static final RegExp _windowsDrivePattern = RegExp(r'^[a-zA-Z]:');
-
-  static const Set<String> _dangerousEnvVars = <String>{
-    'PATH',
-    'IFS',
-    'ENV',
-    'BASH_ENV',
-    'CDPATH',
-    'GLOBIGNORE',
-    'NODE_OPTIONS',
-    'NODE_PATH',
-    'PERL5OPT',
-    'RUBYOPT',
-    'GIT_EXTERNAL_DIFF',
-    'GIT_EXEC_PATH',
-    'GIT_PAGER',
-    'GIT_SSH',
-    'GIT_SSH_COMMAND',
-    'PAGER',
-    'BROWSER',
-    'EDITOR',
-    'VISUAL',
-  };
 
   static const Set<String> _shellExecutables = <String>{
     'sh',
@@ -741,10 +744,9 @@ class ApprovalPolicy {
         }
         final match = _envAssignmentPattern.firstMatch(tok.value);
         if (match == null) break;
-        final varName = match.group(1)!.toUpperCase();
-        if (_isDangerousEnvVar(varName)) {
-          hasDangerousEnv = true;
-        }
+        // Any inline env assignment prefix (e.g. FOO=1, MAKEFILES=..., GIT_*)
+        // requires confirmation in confirm_risky (#48).
+        hasDangerousEnv = true;
         cmdIdx++;
       }
 
@@ -1039,6 +1041,19 @@ class ApprovalPolicy {
     }
   }
 
+  static bool _isExactProjectWrapper(String exe, {required bool isWin}) {
+    if (exe == './gradlew' || exe == 'gradlew.bat') return true;
+    if (isWin) {
+      final low = exe.toLowerCase();
+      return low == './gradlew' || low == 'gradlew.bat';
+    }
+    return false;
+  }
+
+  static bool _isBareExecutableName(String exe) {
+    return !exe.contains('/') && !exe.contains(r'\') && !exe.contains(':');
+  }
+
   bool _isSegmentAllowedInConfirmRisky(
     String conversationId,
     String exe,
@@ -1046,6 +1061,13 @@ class ApprovalPolicy {
     DeviceControlSettings settings, {
     required bool isWin,
   }) {
+    // Only bare executable names (PATH lookup) and the explicit project-relative
+    // Gradle wrappers (`./gradlew`, `gradlew.bat`) may auto-run (#49).
+    final isProjectWrapper = _isExactProjectWrapper(exe, isWin: isWin);
+    if (!isProjectWrapper && !_isBareExecutableName(exe)) {
+      return false;
+    }
+
     if (_isWrapperOrLauncher(exe) || _isAlwaysDangerousExecutable(exe)) {
       return false;
     }
@@ -1054,9 +1076,6 @@ class ApprovalPolicy {
     final baseNormalized = isWin
         ? _stripWindowsExeSuffix(baseRaw.toLowerCase())
         : baseRaw;
-    final exeNormalized = isWin
-        ? _stripWindowsExeSuffix(exe.replaceAll(r'\', '/').toLowerCase())
-        : exe;
 
     if (_isInterpreter(exe) && baseNormalized.toLowerCase() != 'dart') {
       return false;
@@ -1064,7 +1083,6 @@ class ApprovalPolicy {
 
     final tableKey = _resolveTableKey(
       exe: exe,
-      exeNormalized: exeNormalized,
       baseRaw: baseRaw,
       baseNormalized: baseNormalized,
       isWin: isWin,
@@ -1085,13 +1103,11 @@ class ApprovalPolicy {
       return _allowlistContains(
             settings.commandAllowlist,
             exe: exe,
-            baseRaw: baseRaw,
             isWin: isWin,
           ) ||
           _hasSessionGrantMatching(
             conversationId,
             exe: exe,
-            baseRaw: baseRaw,
             isWin: isWin,
           );
     }
@@ -1110,7 +1126,6 @@ class ApprovalPolicy {
         _allowlistContains(
           settings.commandAllowlist,
           exe: exe,
-          baseRaw: baseRaw,
           isWin: isWin,
         )) {
       return true;
@@ -1119,26 +1134,29 @@ class ApprovalPolicy {
     return _hasSessionGrantMatching(
       conversationId,
       exe: exe,
-      baseRaw: baseRaw,
       isWin: isWin,
     );
   }
 
   static String? _resolveTableKey({
     required String exe,
-    required String exeNormalized,
     required String baseRaw,
     required String baseNormalized,
     required bool isWin,
   }) {
-    if (exe == './gradlew' ||
-        (isWin && (exeNormalized == './gradlew' || baseNormalized == 'gradlew'))) {
+    if (exe == './gradlew' || (isWin && exe.toLowerCase() == './gradlew')) {
       return './gradlew';
     }
-    if (exe == 'gradlew.bat' || (isWin && baseNormalized == 'gradlew.bat')) {
+    if (exe == 'gradlew.bat' || (isWin && exe.toLowerCase() == 'gradlew.bat')) {
       return 'gradlew.bat';
     }
+    if (!_isBareExecutableName(exe)) return null;
     final candidate = isWin ? baseNormalized : baseRaw;
+    if (candidate == './gradlew' ||
+        candidate == 'gradlew.bat' ||
+        candidate == 'gradlew') {
+      return null;
+    }
     if (_safeTableCommands.contains(candidate)) {
       return candidate;
     }
@@ -1148,25 +1166,23 @@ class ApprovalPolicy {
   static bool _allowlistContains(
     List<String> allowlist, {
     required String exe,
-    required String baseRaw,
     required bool isWin,
   }) {
     if (!isWin) {
-      return allowlist.contains(exe) || allowlist.contains(baseRaw);
+      return allowlist.contains(exe);
     }
-    final targetExe = _stripWindowsExeSuffix(exe.replaceAll(r'\', '/').toLowerCase());
-    final targetBase = _stripWindowsExeSuffix(baseRaw.toLowerCase());
+    final targetExe = _stripWindowsExeSuffix(exe.toLowerCase());
     for (final entry in allowlist) {
-      final normEntry = _stripWindowsExeSuffix(
-        entry.replaceAll(r'\', '/').toLowerCase(),
-      );
-      if (normEntry == targetExe || normEntry == targetBase) {
-        return true;
+      if (_isExactProjectWrapper(exe, isWin: true) &&
+          _isExactProjectWrapper(entry, isWin: true)) {
+        if (entry.toLowerCase() == exe.toLowerCase() ||
+            entry == './gradlew') {
+          return true;
+        }
       }
-      final entryBase = _stripWindowsExeSuffix(
-        _executableBasename(entry).toLowerCase(),
-      );
-      if (entryBase == targetBase) {
+      if (!_isBareExecutableName(entry)) continue;
+      final normEntry = _stripWindowsExeSuffix(entry.toLowerCase());
+      if (normEntry == targetExe) {
         return true;
       }
     }
@@ -1176,7 +1192,6 @@ class ApprovalPolicy {
   bool _hasSessionGrantMatching(
     String conversationId, {
     required String exe,
-    required String baseRaw,
     required bool isWin,
   }) {
     if (hasSessionGrant(conversationId, 'shell_exec', exe)) {
@@ -1185,21 +1200,21 @@ class ApprovalPolicy {
     if (isWin) {
       final grants = _sessionGrantsByConv[conversationId];
       if (grants == null || grants.isEmpty) return false;
-      final targetExe =
-          _stripWindowsExeSuffix(exe.replaceAll(r'\', '/').toLowerCase());
-      final targetBase = _stripWindowsExeSuffix(baseRaw.toLowerCase());
+      final targetExe = _stripWindowsExeSuffix(exe.toLowerCase());
       for (final g in grants) {
         if (g.tool != 'shell_exec' || g.firstToken == null) continue;
         final tok = g.firstToken!;
+        if (!_isBareExecutableName(tok) &&
+            !_isExactProjectWrapper(tok, isWin: true)) {
+          continue;
+        }
         if (_isWrapperOrLauncher(tok) ||
             _isInterpreter(tok) ||
             _isAlwaysDangerousExecutable(tok)) {
           continue;
         }
-        final normTok = _stripWindowsExeSuffix(
-          tok.replaceAll(r'\', '/').toLowerCase(),
-        );
-        if (normTok == targetExe || normTok == targetBase) {
+        final normTok = _stripWindowsExeSuffix(tok.toLowerCase());
+        if (normTok == targetExe) {
           return true;
         }
       }
@@ -1262,7 +1277,7 @@ class ApprovalPolicy {
           args,
           shortFlagChars: const {
             'i', 'v', 'n', 'H', 'h', 'l', 'L', 'c', 'q', 's', 'w', 'x', 'F',
-            'E', 'o', 'r', 'R', 'I',
+            'E', 'o', 'r', 'I',
           },
           allowShortCluster: true,
           flags: const {
@@ -1291,7 +1306,7 @@ class ApprovalPolicy {
           args,
           shortFlagChars: const {
             'i', 'v', 'n', 'H', 'h', 'l', 'c', 'q', 's', 'w', 'x', 'F', 'S',
-            'u', 'L', 'o',
+            'u', 'o',
           },
           allowShortCluster: true,
           flags: const {
@@ -1935,6 +1950,7 @@ class ApprovalPolicy {
     final buf = StringBuffer();
 
     var hasToken = false;
+    var tokenStart = 0;
     var isPureUnquoted = true;
     var hadUnquotedRedirection = false;
     var hadBackslashEscape = false;
@@ -1949,7 +1965,7 @@ class ApprovalPolicy {
     var hasEmptySegment = false;
     String? pendingSepBefore;
 
-    void flushToken() {
+    void flushToken(int endOffset) {
       if (!hasToken) return;
       final val = buf.toString();
       buf.clear();
@@ -1962,6 +1978,8 @@ class ApprovalPolicy {
           isPureUnquoted: isPureUnquoted,
           hadUnquotedRedirection: hadUnquotedRedirection,
           hadBackslashEscape: hadBackslashEscape,
+          startOffset: tokenStart,
+          endOffset: endOffset,
         ),
       );
       hasToken = false;
@@ -1970,8 +1988,8 @@ class ApprovalPolicy {
       hadBackslashEscape = false;
     }
 
-    void flushSegment(String? sep) {
-      flushToken();
+    void flushSegment(String? sep, int endOffset) {
+      flushToken(endOffset);
       if (currentTokens.isEmpty && (sep != null || pendingSepBefore != null)) {
         hasEmptySegment = true;
       }
@@ -1986,31 +2004,38 @@ class ApprovalPolicy {
       pendingSepBefore = sep;
     }
 
+    void markTokenStart(int idx) {
+      if (!hasToken) {
+        tokenStart = idx;
+        hasToken = true;
+      }
+    }
+
     for (var i = 0; i < command.length; i++) {
       final ch = command[i];
       if (escaped) {
         buf.write(ch);
         escaped = false;
-        hasToken = true;
+        markTokenStart(i);
         isPureUnquoted = false;
         continue;
       }
       if (ch == r'\' && !inSingle) {
         escaped = true;
         hadBackslashEscape = true;
-        hasToken = true;
+        markTokenStart(i);
         isPureUnquoted = false;
         continue;
       }
       if (ch == "'" && !inDouble) {
         inSingle = !inSingle;
-        hasToken = true;
+        markTokenStart(i);
         isPureUnquoted = false;
         continue;
       }
       if (ch == '"' && !inSingle) {
         inDouble = !inDouble;
-        hasToken = true;
+        markTokenStart(i);
         isPureUnquoted = false;
         continue;
       }
@@ -2035,38 +2060,38 @@ class ApprovalPolicy {
           }
           hadUnquotedRedirection = true;
           buf.write(ch);
-          hasToken = true;
+          markTokenStart(i);
           continue;
         }
         if (ch == '(' || ch == ')' || ch == '{' || ch == '}') {
           hasSubshellOrBraces = true;
-          flushToken();
+          flushToken(i);
           continue;
         }
         if (ch == ';') {
-          flushSegment(';');
+          flushSegment(';', i);
           continue;
         }
         if (ch == '\n' || ch == '\r') {
           if (!splitNewlines) {
             hasDisallowedSyntax = true;
           }
-          flushSegment('\n');
+          flushSegment('\n', i);
           continue;
         }
         if (ch == '|') {
           if (i + 1 < command.length && command[i + 1] == '|') {
+            flushSegment('||', i);
             i++;
-            flushSegment('||');
           } else {
-            flushSegment('|');
+            flushSegment('|', i);
           }
           continue;
         }
         if (ch == '&') {
           if (i + 1 < command.length && command[i + 1] == '&') {
+            flushSegment('&&', i);
             i++;
-            flushSegment('&&');
             continue;
           }
           final nextIsGt = i + 1 < command.length && command[i + 1] == '>';
@@ -2075,24 +2100,24 @@ class ApprovalPolicy {
           if (nextIsGt || prevWasRedir) {
             hadUnquotedRedirection = true;
             buf.write(ch);
-            hasToken = true;
+            markTokenStart(i);
             continue;
           }
           hasBackgroundAmpersand = true;
-          flushSegment('&');
+          flushSegment('&', i);
           continue;
         }
         if (ch == ' ' || ch == '\t') {
-          flushToken();
+          flushToken(i);
           continue;
         }
       }
 
       buf.write(ch);
-      hasToken = true;
+      markTokenStart(i);
     }
 
-    flushSegment(null);
+    flushSegment(null, command.length);
 
     return _TokenizeResult(
       segments: segments,
@@ -2120,11 +2145,66 @@ class ApprovalPolicy {
   static bool _isAllowedRedirectionToken(_ShellToken token) =>
       token.isPureUnquoted && token.value == '2>&1';
 
-  static bool _isDangerousEnvVar(String upperVarName) {
-    return _dangerousEnvVars.contains(upperVarName) ||
-        upperVarName.startsWith('LD_') ||
-        upperVarName.startsWith('DYLD_') ||
-        upperVarName.startsWith('PYTHON');
+  /// Hardens safe `git` segments in [command] by disabling `core.fsmonitor`,
+  /// `diff.external`, `--ext-diff`, and `--textconv` (#50). Returns the
+  /// rewritten command and whether any git segment was hardened.
+  static ({String command, bool hardened}) hardenGitCommand(String command) {
+    if (command.contains('\n') || command.contains('\r')) {
+      return (command: command, hardened: false);
+    }
+    final parsed = _tokenizeSegments(command, splitNewlines: false);
+    final insertions = <({int offset, String text})>[];
+
+    for (final seg in parsed.segments) {
+      if (seg.tokens.isEmpty) continue;
+      final cmdIdx = _firstCommandWordIndex(seg.tokens);
+      if (cmdIdx == null) continue;
+      // Do not touch segments that have inline env prefixes.
+      if (seg.tokens.take(cmdIdx).any((t) => _envAssignmentPattern.hasMatch(t.value))) {
+        continue;
+      }
+      final exeTok = seg.tokens[cmdIdx];
+      final exe = exeTok.value;
+      if (!_isBareExecutableName(exe)) continue;
+      final baseLower = _stripWindowsExeSuffix(exe.toLowerCase());
+      if (baseLower != 'git') continue;
+
+      if (cmdIdx + 1 >= seg.tokens.length) continue;
+      final subTok = seg.tokens[cmdIdx + 1];
+      final sub = subTok.value;
+      if (sub.startsWith('-')) continue;
+      if (sub != 'status' &&
+          sub != 'log' &&
+          sub != 'diff' &&
+          sub != 'show' &&
+          sub != 'branch' &&
+          sub != 'rev-parse' &&
+          sub != 'ls-files' &&
+          sub != 'remote') {
+        continue;
+      }
+
+      insertions.add((
+        offset: exeTok.endOffset,
+        text: ' -c core.fsmonitor= -c diff.external=',
+      ));
+      if (sub == 'diff' || sub == 'show' || sub == 'log') {
+        insertions.add((
+          offset: subTok.endOffset,
+          text: ' --no-ext-diff --no-textconv',
+        ));
+      }
+    }
+
+    if (insertions.isEmpty) {
+      return (command: command, hardened: false);
+    }
+    insertions.sort((a, b) => b.offset.compareTo(a.offset));
+    var out = command;
+    for (final ins in insertions) {
+      out = '${out.substring(0, ins.offset)}${ins.text}${out.substring(ins.offset)}';
+    }
+    return (command: out, hardened: true);
   }
 
   static bool _hasUnsafePathArgument(
@@ -2510,9 +2590,16 @@ class ApprovalPolicy {
             a == '--pre-glob' ||
             a.startsWith('--pre-glob=') ||
             a == '--search-zip' ||
+            a == '--follow' ||
             a == '-z' ||
             a == '--preprocessor' ||
             a.startsWith('--preprocessor=')) {
+          return true;
+        }
+      }
+      for (final a in args) {
+        if (a == '-L' ||
+            (a.startsWith('-') && !a.startsWith('--') && a.substring(1).contains('L'))) {
           return true;
         }
       }
@@ -2523,7 +2610,26 @@ class ApprovalPolicy {
         if (a == '-f' ||
             a == '--file' ||
             a.startsWith('--file=') ||
+            a == '--dereference-recursive' ||
             (a.startsWith('-') && !a.startsWith('--') && a.substring(1).contains('f'))) {
+          return true;
+        }
+      }
+      for (final a in args) {
+        if (a == '-R' ||
+            (a.startsWith('-') && !a.startsWith('--') && a.substring(1).contains('R'))) {
+          return true;
+        }
+      }
+    }
+
+    if (exeLower == 'ls') {
+      for (final a in argsLower) {
+        if (a == '--dereference') return true;
+      }
+      for (final a in args) {
+        if (a == '-L' ||
+            (a.startsWith('-') && !a.startsWith('--') && a.substring(1).contains('L'))) {
           return true;
         }
       }
