@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import '../../state/device_control_controller.dart';
 import 'device_executor.dart';
@@ -42,12 +43,22 @@ class AndroidDeviceHost {
       StreamController<String>.broadcast();
   final StreamController<AndroidApprovalAction> _approvalActionsController =
       StreamController<AndroidApprovalAction>.broadcast();
+  final StreamController<void> _appResumedController =
+      StreamController<void>.broadcast();
+  final StreamController<void> _capabilitiesChangedController =
+      StreamController<void>.broadcast();
   bool _handlerBound = false;
 
   DeviceControlController? _boundController;
   StreamSubscription<String>? _notifSub;
   StreamSubscription<AndroidApprovalAction>? _approvalSub;
+  StreamSubscription<void>? _resumeSub;
+  StreamSubscription<void>? _capsChangedSub;
+  _AndroidLifecycleObserver? _lifecycleObserver;
   String? _lastSyncedApprovalKey;
+
+  /// Whether this host targets Android (or is overridden for testing).
+  bool get isAndroid => _isAndroid;
 
   void _ensureHandlerBound() {
     if (!_isAndroid || _handlerBound) return;
@@ -89,6 +100,14 @@ class AndroidDeviceHost {
             ),
           );
         }
+      }
+    } else if (call.method == 'onAppResumed') {
+      if (!_appResumedController.isClosed) {
+        _appResumedController.add(null);
+      }
+    } else if (call.method == 'onCapabilitiesChanged') {
+      if (!_capabilitiesChangedController.isClosed) {
+        _capabilitiesChangedController.add(null);
       }
     }
     return null;
@@ -185,6 +204,87 @@ class AndroidDeviceHost {
     }
   }
 
+  /// Displays a brief Android rationale dialog before requesting a permission.
+  Future<bool> showPermissionPrompt({
+    required String capability,
+    required String title,
+    required String message,
+    String positiveLabel = 'Continue',
+    String negativeLabel = 'Skip',
+  }) async {
+    if (!_isAndroid) return false;
+    _ensureHandlerBound();
+    try {
+      final accepted = await _channel.invokeMethod<bool>(
+        'showPermissionPrompt',
+        <String, dynamic>{
+          'capability': capability,
+          'title': title,
+          'message': message,
+          'positiveLabel': positiveLabel,
+          'negativeLabel': negativeLabel,
+        },
+      );
+      return accepted ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Displays a brief summary notice when Remote Control attaches with some
+  /// requested permissions still missing.
+  Future<void> showPermissionSummary({
+    required String title,
+    required String message,
+    String buttonLabel = 'OK',
+  }) async {
+    if (!_isAndroid) return;
+    _ensureHandlerBound();
+    try {
+      await _channel.invokeMethod<dynamic>(
+        'showPermissionSummary',
+        <String, dynamic>{
+          'title': title,
+          'message': message,
+          'buttonLabel': buttonLabel,
+        },
+      );
+    } on MissingPluginException {
+      // Ignore if called before native plugin binding is ready.
+    } on PlatformException {
+      // Best-effort summary dialog.
+    }
+  }
+
+  /// Dismisses any active Android permission rationale or summary dialog.
+  Future<void> dismissPermissionDialog() async {
+    if (!_isAndroid) return;
+    _ensureHandlerBound();
+    try {
+      await _channel.invokeMethod<dynamic>('dismissPermissionDialog');
+    } on MissingPluginException {
+      // Ignore if called before native plugin binding is ready.
+    } on PlatformException {
+      // Best-effort dialog dismissal.
+    }
+  }
+
+  /// Stream emitted whenever Android MainActivity resumes.
+  Stream<void> get appResumed {
+    if (!_isAndroid) return const Stream.empty();
+    _ensureHandlerBound();
+    return _appResumedController.stream;
+  }
+
+  /// Stream emitted when native services (Accessibility/MediaProjection) change state.
+  Stream<void> get capabilitiesChanged {
+    if (!_isAndroid) return const Stream.empty();
+    _ensureHandlerBound();
+    return _capabilitiesChangedController.stream;
+  }
+
   /// Stream of foreground notification actions (`'stop'` or `'open'`).
   Stream<String> get notificationActions {
     if (!_isAndroid) return const Stream.empty();
@@ -222,6 +322,17 @@ class AndroidDeviceHost {
         controller.resolveApproval(targetId, action.decision);
       }
     });
+    _resumeSub = appResumed.listen((_) {
+      unawaited(controller.refreshCapabilities());
+    });
+    _capsChangedSub = capabilitiesChanged.listen((_) {
+      unawaited(controller.refreshCapabilities());
+    });
+    final observer = _AndroidLifecycleObserver(() {
+      unawaited(controller.refreshCapabilities());
+    });
+    _lifecycleObserver = observer;
+    WidgetsBinding.instance.addObserver(observer);
     controller.addListener(_onControllerChanged);
     _onControllerChanged();
   }
@@ -230,10 +341,18 @@ class AndroidDeviceHost {
     _boundController?.removeListener(_onControllerChanged);
     _boundController = null;
     _lastSyncedApprovalKey = null;
+    if (_lifecycleObserver != null) {
+      WidgetsBinding.instance.removeObserver(_lifecycleObserver!);
+      _lifecycleObserver = null;
+    }
     unawaited(_notifSub?.cancel());
     _notifSub = null;
     unawaited(_approvalSub?.cancel());
     _approvalSub = null;
+    unawaited(_resumeSub?.cancel());
+    _resumeSub = null;
+    unawaited(_capsChangedSub?.cancel());
+    _capsChangedSub = null;
   }
 
   void _onControllerChanged() {
@@ -283,6 +402,25 @@ class AndroidDeviceHost {
     }
     if (!_approvalActionsController.isClosed) {
       await _approvalActionsController.close();
+    }
+    if (!_appResumedController.isClosed) {
+      await _appResumedController.close();
+    }
+    if (!_capabilitiesChangedController.isClosed) {
+      await _capabilitiesChangedController.close();
+    }
+  }
+}
+
+class _AndroidLifecycleObserver with WidgetsBindingObserver {
+  _AndroidLifecycleObserver(this.onResume);
+
+  final VoidCallback onResume;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      onResume();
     }
   }
 }

@@ -3,6 +3,7 @@ package dev.ensemble.ensemble_client.device
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
@@ -20,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 object AppManager {
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val secureRandom = SecureRandom()
     private val nextRequestCode = AtomicInteger(30_000)
 
@@ -61,8 +62,9 @@ object AppManager {
      * Launches a package or URL.
      *
      * Note: `QUERY_ALL_PACKAGES` is intentionally omitted from AndroidManifest.xml;
-     * package visibility on Android 11+ is scoped via `<queries>` to apps exposing a
-     * `MAIN`/`LAUNCHER` activity and `VIEW` handlers for `http`/`https` URLs.
+     * package visibility on Android 11+ is scoped via `<queries>` and by directly
+     * attempting package-targeted launch intents with `startActivity`, catching
+     * `ActivityNotFoundException` rather than failing on `PackageManager` visibility.
      */
     fun launch(context: Context, target: String): Result<Map<String, Any?>> {
         val trimmed = target.trim()
@@ -100,28 +102,115 @@ object AppManager {
                 )
             }
         } else {
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(trimmed)
-            if (launchIntent == null) {
+            launchPackage(
+                target = trimmed,
+                resolveLaunchIntent = { pkg ->
+                    context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                },
+                buildCandidateIntent = { candidate ->
+                    if (candidate.component != null) {
+                        val cn = ComponentName.unflattenFromString(candidate.component)
+                        if (cn == null) {
+                            null
+                        } else {
+                            Intent().apply {
+                                component = cn
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        }
+                    } else {
+                        Intent(candidate.action).apply {
+                            if (candidate.category != null) {
+                                addCategory(candidate.category)
+                            }
+                            setPackage(candidate.packageName)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                },
+                startActivity = { intent -> context.startActivity(intent) },
+            )
+        }
+    }
+
+    internal data class LaunchCandidate(
+        val action: String? = null,
+        val category: String? = null,
+        val packageName: String? = null,
+        val component: String? = null,
+    )
+
+    internal fun buildPackageLaunchCandidates(target: String): List<LaunchCandidate> {
+        val candidates = mutableListOf(
+            LaunchCandidate(
+                action = Intent.ACTION_MAIN,
+                category = Intent.CATEGORY_LAUNCHER,
+                packageName = target,
+            ),
+            LaunchCandidate(
+                action = Intent.ACTION_MAIN,
+                category = Intent.CATEGORY_INFO,
+                packageName = target,
+            ),
+            LaunchCandidate(
+                action = Intent.ACTION_MAIN,
+                category = null,
+                packageName = target,
+            ),
+        )
+        if (target.contains('/')) {
+            candidates.add(LaunchCandidate(component = target))
+        }
+        return candidates
+    }
+
+    internal fun <T> launchPackage(
+        target: String,
+        resolveLaunchIntent: (String) -> T?,
+        buildCandidateIntent: (LaunchCandidate) -> T?,
+        startActivity: (T) -> Unit,
+    ): Result<Map<String, Any?>> {
+        val attempts = mutableListOf<T>()
+        val resolved = try {
+            resolveLaunchIntent(target)
+        } catch (_: Throwable) {
+            null
+        }
+        if (resolved != null) {
+            attempts.add(resolved)
+        }
+        for (candidate in buildPackageLaunchCandidates(target)) {
+            val built = buildCandidateIntent(candidate)
+            if (built != null) {
+                attempts.add(built)
+            }
+        }
+
+        for (intent in attempts) {
+            try {
+                startActivity(intent)
+                return Result.success(mapOf("launched" to true, "target" to target))
+            } catch (_: ActivityNotFoundException) {
+                // Try next launch candidate; PackageManager visibility can hide
+                // launchable activities from getLaunchIntentForPackage on Android 11+.
+            } catch (t: Throwable) {
                 return Result.failure(
                     DeviceToolException(
                         DeviceErrorCodes.EXECUTION_FAILED,
-                        "Package '$trimmed' is not installed, has no launchable activity, or is not visible without QUERY_ALL_PACKAGES.",
-                    ),
-                )
-            }
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            try {
-                context.startActivity(launchIntent)
-                Result.success(mapOf("launched" to true, "target" to trimmed))
-            } catch (t: Throwable) {
-                Result.failure(
-                    DeviceToolException(
-                        DeviceErrorCodes.EXECUTION_FAILED,
-                        t.message ?: "Failed to launch package '$trimmed'.",
+                        t.message ?: "Failed to launch package '$target'.",
                     ),
                 )
             }
         }
+
+        return Result.failure(
+            DeviceToolException(
+                DeviceErrorCodes.EXECUTION_FAILED,
+                "Package '$target' is not installed or has no launchable activity.",
+            ),
+        )
     }
 
     fun install(

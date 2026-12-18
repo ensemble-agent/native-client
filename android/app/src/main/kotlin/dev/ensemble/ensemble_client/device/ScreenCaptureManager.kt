@@ -68,9 +68,13 @@ class ScreenCaptureManager(private val appContext: Context) {
         val callback: (Result<CapturedFrame>) -> Unit,
     )
 
+    @Volatile
+    var onProjectionStopped: (() -> Unit)? = null
+
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             releaseProjection()
+            onProjectionStopped?.invoke()
         }
     }
 
