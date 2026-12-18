@@ -40,6 +40,7 @@ class ComposerBox extends StatefulWidget {
     required this.onCompactContext,
     required this.onToggleVoiceInput,
     required this.onToggleLiveCall,
+    this.isSending = false,
     this.canShareDevice = false,
     this.isDeviceShared = false,
     this.onToggleShareDevice,
@@ -48,6 +49,7 @@ class ComposerBox extends StatefulWidget {
   final String input;
   final int inputRevision;
   final bool isStreaming;
+  final bool isSending;
   final bool fileUploadsEnabled;
   final bool voiceInputEnabled;
   final bool liveVoiceEnabled;
@@ -94,6 +96,7 @@ class _ComposerBoxState extends State<ComposerBox> {
   final ImagePicker _imagePicker = ImagePicker();
   bool _dragOver = false;
   bool _ctrlHeld = false;
+  bool _sendLocked = false;
 
   @override
   void initState() {
@@ -104,13 +107,33 @@ class _ComposerBoxState extends State<ComposerBox> {
   @override
   void didUpdateWidget(covariant ComposerBox oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.inputRevision != oldWidget.inputRevision &&
-        widget.input != _textCtrl.text) {
-      _textCtrl.value = TextEditingValue(
-        text: widget.input,
-        selection: TextSelection.collapsed(offset: widget.input.length),
-      );
+    if (widget.inputRevision != oldWidget.inputRevision) {
+      _sendLocked = false;
+      if (widget.input != _textCtrl.text) {
+        _textCtrl.value = TextEditingValue(
+          text: widget.input,
+          selection: TextSelection.collapsed(offset: widget.input.length),
+        );
+      }
+    } else if (oldWidget.isSending && !widget.isSending) {
+      _sendLocked = false;
     }
+  }
+
+  bool _canSendText(String text) {
+    final hasAnyPendingReady = widget.pendingAttachments.any(
+      (p) => p.status == 'ready' || p.status == 'staged',
+    );
+    final hasUploading =
+        widget.pendingAttachments.any((p) => p.status == 'uploading');
+    final hasContent = text.trim().isNotEmpty || hasAnyPendingReady;
+    return !widget.isSending && !_sendLocked && !hasUploading && hasContent;
+  }
+
+  void _submitText(String text, {String deliveryMode = 'steer'}) {
+    if (!_canSendText(text)) return;
+    setState(() => _sendLocked = true);
+    widget.onSend(text, deliveryMode: deliveryMode);
   }
 
   @override
@@ -207,10 +230,7 @@ class _ComposerBoxState extends State<ComposerBox> {
       ];
     }
 
-    bool computeCanSend(String text) {
-      final hasContent = text.trim().isNotEmpty || hasAnyPendingReady;
-      return !hasUploading && hasContent;
-    }
+    bool computeCanSend(String text) => _canSendText(text);
 
     final box = Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
@@ -254,15 +274,21 @@ class _ComposerBoxState extends State<ComposerBox> {
           ),
           CallbackShortcuts(
             bindings: {
-              const SingleActivator(LogicalKeyboardKey.enter): () {
+              const SingleActivator(
+                LogicalKeyboardKey.enter,
+                includeRepeats: false,
+              ): () {
                 if (!Platform.isAndroid && computeCanSend(_textCtrl.text)) {
-                  widget.onSend(_textCtrl.text, deliveryMode: 'steer');
+                  _submitText(_textCtrl.text, deliveryMode: 'steer');
                 }
               },
-              const SingleActivator(LogicalKeyboardKey.enter, control: true):
-                  () {
+              const SingleActivator(
+                LogicalKeyboardKey.enter,
+                control: true,
+                includeRepeats: false,
+              ): () {
                 if (computeCanSend(_textCtrl.text)) {
-                  widget.onSend(
+                  _submitText(
                     _textCtrl.text,
                     deliveryMode: widget.isStreaming ? 'queue' : 'steer',
                   );
@@ -324,7 +350,8 @@ class _ComposerBoxState extends State<ComposerBox> {
                   final text = textVal.text;
                   final hasContent =
                       text.trim().isNotEmpty || hasAnyPendingReady;
-                  final canSend = !hasUploading && hasContent;
+                  final canSend =
+                      !widget.isSending && !_sendLocked && !hasUploading && hasContent;
                   final showContext = widget.contextUsage != null;
                   final showMic = widget.voiceInputEnabled && !widget.isStreaming;
                   final showLiveCall = widget.liveVoiceEnabled &&
@@ -540,10 +567,12 @@ class _ComposerBoxState extends State<ComposerBox> {
                         SizedBox(width: gap),
                       SpringTapScale(
                         key: const ValueKey('composer-steer-button'),
-                        onTap: () => widget.onSend(
-                          text,
-                          deliveryMode: _ctrlHeld ? 'queue' : 'steer',
-                        ),
+                        onTap: canSend
+                            ? () => _submitText(
+                                  text,
+                                  deliveryMode: _ctrlHeld ? 'queue' : 'steer',
+                                )
+                            : null,
                         child: Container(
                           height: 32,
                           padding: EdgeInsets.symmetric(
@@ -614,7 +643,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                       SpringTapScale(
                         key: const ValueKey('composer-send-button'),
                         onTap: canSend
-                            ? () => widget.onSend(text, deliveryMode: 'steer')
+                            ? () => _submitText(text, deliveryMode: 'steer')
                             : null,
                         child: AnimatedOpacity(
                           duration: const Duration(milliseconds: 140),
