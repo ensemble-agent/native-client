@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
@@ -59,6 +60,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _approvalDialogOpen = false;
   bool _approvalDialogScheduled = false;
   bool _approvalDialogPopping = false;
+  bool _shareDeviceArmedForNewChat = false;
 
   @override
   void initState() {
@@ -155,8 +157,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   void _onConversationsChanged() {
-    if (ctrl.activeConversationId.isEmpty && _workspaceOpen) {
+    final activeConvId = ctrl.activeConversationId;
+    if (activeConvId.isEmpty && _workspaceOpen) {
       _setWorkspaceOpen(false);
+    }
+    if (activeConvId.isNotEmpty && _shareDeviceArmedForNewChat) {
+      _shareDeviceArmedForNewChat = false;
+      final dc = ctrl.deviceControl;
+      if (dc.settings.enabled && dc.registrationError != 'disabled_by_admin') {
+        unawaited(dc.setAttached(activeConvId, true));
+      }
     }
   }
 
@@ -326,6 +336,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   void _onDeviceControlChanged() {
     if (!mounted) return;
     final dc = ctrl.deviceControl;
+    if (_shareDeviceArmedForNewChat &&
+        (!dc.settings.enabled || dc.registrationError == 'disabled_by_admin')) {
+      setState(() => _shareDeviceArmedForNewChat = false);
+    }
     if (dc.pendingApprovals.isNotEmpty &&
         !_approvalDialogOpen &&
         !_approvalDialogScheduled) {
@@ -538,10 +552,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           onResizeWidth: ctrl.setSidebarWidth,
           onResizeEnd: ctrl.persistSidebarWidth,
           onSelectConversation: (id) {
+            _shareDeviceArmedForNewChat = false;
             _setWorkspaceOpen(false);
             ctrl.openConversation(id);
           },
           onNewChat: () {
+            _shareDeviceArmedForNewChat = false;
             _setWorkspaceOpen(false);
             ctrl.startNewChat();
           },
@@ -618,10 +634,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   final dc = ctrl.deviceControl;
                   final activeConvId = ctrl.activeConversationId;
                   final canShareDevice = dc.settings.enabled &&
-                      dc.registered &&
-                      activeConvId.isNotEmpty;
-                  final isDeviceShared = activeConvId.isNotEmpty &&
-                      dc.isAttached(activeConvId);
+                      dc.registrationError != 'disabled_by_admin';
+                  final isDeviceShared = activeConvId.isNotEmpty
+                      ? dc.isAttached(activeConvId)
+                      : _shareDeviceArmedForNewChat;
                   return ComposerBox(
                     input: ctrl.composerInput,
                     inputRevision: ctrl.composerTextRevision,
@@ -645,9 +661,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     hasConversation: activeConvId.isNotEmpty,
                     canShareDevice: canShareDevice,
                     isDeviceShared: isDeviceShared,
-                    onToggleShareDevice: activeConvId.isEmpty
-                        ? null
-                        : () => dc.setAttached(activeConvId, !isDeviceShared),
+                    onToggleShareDevice: () {
+                      if (activeConvId.isEmpty) {
+                        final nextArmed = !_shareDeviceArmedForNewChat;
+                        setState(() => _shareDeviceArmedForNewChat = nextArmed);
+                        if (nextArmed && !dc.registered) {
+                          unawaited(dc.updateSettings(dc.settings));
+                        }
+                        return;
+                      }
+                      final nextAttached = !isDeviceShared;
+                      if (nextAttached && !dc.registered) {
+                        unawaited(dc.updateSettings(dc.settings));
+                      }
+                      unawaited(dc.setAttached(activeConvId, nextAttached));
+                    },
                     onInputChanged: ctrl.setComposerInput,
                     onSend: (text, {deliveryMode = 'steer'}) =>
                         ctrl.sendPrompt(text, deliveryMode: deliveryMode),
