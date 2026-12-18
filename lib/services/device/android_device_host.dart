@@ -1,16 +1,288 @@
-/// No-op on non-Android; Android implementation talks to method channel
-/// `dev.ensemble.ensemble_client/device`.
-class AndroidDeviceHost {
-  static final instance = AndroidDeviceHost();
+import 'dart:async';
+import 'dart:io' show Platform;
 
-  Future<void> startForeground({required String status}) async {}
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../../state/device_control_controller.dart';
+import 'device_executor.dart';
+
+const String kAndroidDeviceChannelName = 'dev.ensemble.ensemble_client/device';
+
+/// An approval resolution emitted by an Android notification action or timeout.
+class AndroidApprovalAction {
+  const AndroidApprovalAction({
+    this.approvalId,
+    required this.decision,
+    this.timedOut = false,
+  });
+
+  final String? approvalId;
+  final ApprovalDecision decision;
+  final bool timedOut;
+}
+
+/// Manages the Android foreground service and notification actions over the
+/// `dev.ensemble.ensemble_client/device` method channel.
+///
+/// Becomes a safe no-op on non-Android platforms unless [isAndroid] is overridden
+/// for unit testing.
+class AndroidDeviceHost {
+  AndroidDeviceHost({
+    MethodChannel? channel,
+    bool? isAndroid,
+  })  : _channel = channel ?? const MethodChannel(kAndroidDeviceChannelName),
+        _isAndroid = isAndroid ?? (!kIsWeb && Platform.isAndroid);
+
+  static final AndroidDeviceHost instance = AndroidDeviceHost();
+
+  final MethodChannel _channel;
+  final bool _isAndroid;
+  final StreamController<String> _actionsController =
+      StreamController<String>.broadcast();
+  final StreamController<AndroidApprovalAction> _approvalActionsController =
+      StreamController<AndroidApprovalAction>.broadcast();
+  bool _handlerBound = false;
+
+  DeviceControlController? _boundController;
+  StreamSubscription<String>? _notifSub;
+  StreamSubscription<AndroidApprovalAction>? _approvalSub;
+  String? _lastSyncedApprovalKey;
+
+  void _ensureHandlerBound() {
+    if (!_isAndroid || _handlerBound) return;
+    _handlerBound = true;
+    _channel.setMethodCallHandler(_handleMethodCall);
+  }
+
+  Future<dynamic> _handleMethodCall(MethodCall call) async {
+    if (call.method == 'onNotificationAction') {
+      final args = call.arguments;
+      String? action;
+      if (args is String) {
+        action = args;
+      } else if (args is Map) {
+        action = args['action']?.toString();
+      }
+      if (action == 'stop' || action == 'open') {
+        if (!_actionsController.isClosed) {
+          _actionsController.add(action!);
+        }
+      }
+    } else if (call.method == 'onApprovalAction') {
+      final args = call.arguments;
+      if (args is Map) {
+        final rawId = args['approvalId']?.toString().trim();
+        final approvalId =
+            (rawId != null && rawId.isNotEmpty) ? rawId : null;
+        final rawDecision = args['decision']?.toString().trim().toLowerCase();
+        final decision = rawDecision == 'allow'
+            ? ApprovalDecision.allowOnce
+            : ApprovalDecision.deny;
+        final timedOut = args['timedOut'] == true;
+        if (!_approvalActionsController.isClosed) {
+          _approvalActionsController.add(
+            AndroidApprovalAction(
+              approvalId: approvalId,
+              decision: decision,
+              timedOut: timedOut,
+            ),
+          );
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> startForeground({required String status}) async {
+    if (!_isAndroid) return;
+    _ensureHandlerBound();
+    try {
+      await _channel.invokeMethod<dynamic>(
+        'startForeground',
+        <String, dynamic>{'status': status},
+      );
+    } on MissingPluginException {
+      // Ignore if called before native plugin binding is ready.
+    }
+  }
 
   Future<void> updateForeground({
     required String status,
     int pendingApprovals = 0,
-  }) async {}
+    String? approvalId,
+    String? approvalTitle,
+    String? approvalSummary,
+    int? approvalTimeoutMs,
+  }) async {
+    if (!_isAndroid) return;
+    _ensureHandlerBound();
+    try {
+      await _channel.invokeMethod<dynamic>(
+        'updateForeground',
+        <String, dynamic>{
+          'status': status,
+          'pendingApprovals': pendingApprovals,
+          'approvalId': ?approvalId,
+          'approvalTitle': ?approvalTitle,
+          'approvalSummary': ?approvalSummary,
+          'approvalTimeoutMs': ?approvalTimeoutMs,
+        },
+      );
+    } on MissingPluginException {
+      // Ignore if called before native plugin binding is ready.
+    }
+  }
 
-  Future<void> stopForeground() async {}
+  Future<void> stopForeground() async {
+    if (!_isAndroid) return;
+    _ensureHandlerBound();
+    try {
+      await _channel.invokeMethod<dynamic>('stopForeground');
+    } on MissingPluginException {
+      // Ignore if called before native plugin binding is ready.
+    }
+  }
 
-  Stream<String> get notificationActions => const Stream.empty(); // 'stop' | 'open'
+  /// Checks Android 13+ POST_NOTIFICATIONS runtime permission status.
+  Future<CapabilityStatus> notificationCapabilityStatus() async {
+    if (!_isAndroid) {
+      return const CapabilityStatus(CapabilityState.unsupported);
+    }
+    _ensureHandlerBound();
+    try {
+      final map = await _channel.invokeMapMethod<String, dynamic>(
+        'capabilityStatus',
+        const <String, dynamic>{'capability': 'notifications'},
+      );
+      final state = switch (map?['state']?.toString()) {
+        'granted' => CapabilityState.granted,
+        'missing' => CapabilityState.missing,
+        _ => CapabilityState.unsupported,
+      };
+      return CapabilityStatus(state, map?['hint']?.toString());
+    } on MissingPluginException {
+      return const CapabilityStatus(CapabilityState.unsupported);
+    } on PlatformException catch (e) {
+      return CapabilityStatus(CapabilityState.missing, e.message);
+    }
+  }
+
+  /// Requests Android 13+ POST_NOTIFICATIONS permission when missing.
+  Future<bool> requestNotificationCapability() async {
+    if (!_isAndroid) return false;
+    _ensureHandlerBound();
+    try {
+      final granted = await _channel.invokeMethod<bool>(
+        'requestCapability',
+        const <String, dynamic>{'capability': 'notifications'},
+      );
+      return granted ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Stream of foreground notification actions (`'stop'` or `'open'`).
+  Stream<String> get notificationActions {
+    if (!_isAndroid) return const Stream.empty();
+    _ensureHandlerBound();
+    return _actionsController.stream;
+  }
+
+  /// Stream of approval notification actions (`Allow` / `Deny` / timeout `Deny`).
+  Stream<AndroidApprovalAction> get approvalActions {
+    if (!_isAndroid) return const Stream.empty();
+    _ensureHandlerBound();
+    return _approvalActionsController.stream;
+  }
+
+  /// Binds a [DeviceControlController] so notification Stop and Allow/Deny
+  /// actions resolve through the exact same controller paths as the in-app UI,
+  /// and pending approval details stay synced with the Android heads-up alert.
+  void bindController(DeviceControlController controller) {
+    if (identical(_boundController, controller)) return;
+    unbindController();
+    _boundController = controller;
+    if (!_isAndroid) return;
+    _ensureHandlerBound();
+
+    _notifSub = notificationActions.listen((action) {
+      if (action == 'stop') {
+        unawaited(controller.stopAll());
+      }
+    });
+    _approvalSub = approvalActions.listen((action) {
+      final pending = controller.pendingApprovals;
+      final targetId = action.approvalId ??
+          (pending.isNotEmpty ? pending.first.id : null);
+      if (targetId != null && targetId.isNotEmpty) {
+        controller.resolveApproval(targetId, action.decision);
+      }
+    });
+    controller.addListener(_onControllerChanged);
+    _onControllerChanged();
+  }
+
+  void unbindController() {
+    _boundController?.removeListener(_onControllerChanged);
+    _boundController = null;
+    _lastSyncedApprovalKey = null;
+    unawaited(_notifSub?.cancel());
+    _notifSub = null;
+    unawaited(_approvalSub?.cancel());
+    _approvalSub = null;
+  }
+
+  void _onControllerChanged() {
+    final controller = _boundController;
+    if (controller == null || !_isAndroid) return;
+    if (controller.attachedConversationIds.isEmpty) {
+      _lastSyncedApprovalKey = null;
+      return;
+    }
+
+    final pending = controller.pendingApprovals;
+    final top = pending.isNotEmpty ? pending.first : null;
+    final key = top == null ? '0' : '${pending.length}:${top.id}';
+    if (key == _lastSyncedApprovalKey) return;
+    _lastSyncedApprovalKey = key;
+
+    final activity = controller.currentActivity;
+    final status = activity != null
+        ? '${activity.tool}: ${activity.summary}'
+        : 'Remote control active';
+    final remainingMs = top?.expiresAt
+        .difference(DateTime.now().toUtc())
+        .inMilliseconds
+        .clamp(1000, 900000);
+
+    unawaited(
+      updateForeground(
+        status: status,
+        pendingApprovals: pending.length,
+        approvalId: top?.id,
+        approvalTitle: top?.tool,
+        approvalSummary: top?.summary,
+        approvalTimeoutMs: remainingMs,
+      ),
+    );
+  }
+
+  @visibleForTesting
+  Future<void> dispose() async {
+    unbindController();
+    if (_handlerBound) {
+      _channel.setMethodCallHandler(null);
+      _handlerBound = false;
+    }
+    if (!_actionsController.isClosed) {
+      await _actionsController.close();
+    }
+    if (!_approvalActionsController.isClosed) {
+      await _approvalActionsController.close();
+    }
+  }
 }

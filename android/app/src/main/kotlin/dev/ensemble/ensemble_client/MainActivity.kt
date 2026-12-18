@@ -133,10 +133,14 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        EnsembleApplication.bindDeviceChannel(applicationContext, flutterEngine)
+        EnsembleApplication.deviceChannelHandler(applicationContext).setActivity(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        EnsembleApplication.deviceChannelHandler(applicationContext).setActivity(this)
         registerDisplayListener()
         enableHighRefreshRate()
         handleAssistantIntent(intent)
@@ -150,6 +154,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        EnsembleApplication.deviceChannelHandler(applicationContext).setActivity(this)
         enableHighRefreshRate()
         hookFlutterSurfaceView()
     }
@@ -274,6 +279,29 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleAssistantIntent(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (EnsembleApplication.deviceChannelHandler(applicationContext)
+                .onActivityResult(requestCode, resultCode, data)
+        ) {
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (EnsembleApplication.deviceChannelHandler(applicationContext)
+                .onRequestPermissionsResult(requestCode, permissions, grantResults)
+        ) {
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     private fun handleAssistantIntent(intent: Intent?) {
@@ -401,6 +429,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        EnsembleApplication.deviceChannelHandler(applicationContext).clearActivity(this)
         val dm = getSystemService(DisplayManager::class.java)
         val listener = displayListener
         displayListener = null

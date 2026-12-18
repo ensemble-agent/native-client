@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_label">Ensemble Remote Control</string>
+    <string name="accessibility_service_description">Allows a remote AI agent in Ensemble to read on-screen UI elements and perform taps, swipes, text entry, and navigation actions—only while you explicitly enable Remote Control and share this device with a conversation.</string>
+</resources>
