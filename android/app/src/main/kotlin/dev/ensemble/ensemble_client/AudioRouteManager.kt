@@ -9,25 +9,41 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 
+/** Lightweight immutable representation of an audio output device. */
+internal data class RouteDevice(
+    val id: Int,
+    val type: Int,
+)
+
+/** Abstraction over [AudioManager] so routing logic is unit-testable on the JVM. */
+internal interface AudioRouteBackend {
+    var mode: Int
+    var isSpeakerphoneOn: Boolean
+    var isBluetoothScoOn: Boolean
+    fun startBluetoothSco()
+    fun stopBluetoothSco()
+    fun getCommunicationDevice(): RouteDevice?
+    fun getAvailableCommunicationDevices(): List<RouteDevice>
+    fun getOutputDevices(): List<RouteDevice>
+    fun setCommunicationDevice(device: RouteDevice): Boolean
+    fun clearCommunicationDevice()
+    fun warn(message: String, error: Throwable? = null)
+}
+
 /**
- * Manages live voice call audio routing across Android API 26+.
+ * Pure routing state machine shared by [AudioRouteManager] and JVM unit tests.
  *
- * - API 31+ (Android 12+): uses [AudioManager.setCommunicationDevice] /
- *   [AudioManager.clearCommunicationDevice] and [AudioManager.availableCommunicationDevices].
- * - API 26-30: falls back to deprecated `isSpeakerphoneOn` and Bluetooth SCO APIs.
- *
- * Saves the previous audio mode and route once when a call starts, defaults to
- * loudspeaker unless a Bluetooth or wired/USB headset is connected, tracks hot-plug
- * changes via [AudioDeviceCallback], and restores the prior state on call end.
+ * - API 31+ (`sdkInt >= 31`): uses `availableCommunicationDevices`,
+ *   `setCommunicationDevice`, and `clearCommunicationDevice`.
+ * - API 26–30 (`sdkInt < 31`): uses `getOutputDevices`, `isSpeakerphoneOn`, and
+ *   Bluetooth SCO APIs. Does NOT treat `TYPE_BLUETOOTH_A2DP` as a call-capable
+ *   Bluetooth route so calls never silently fall back to the earpiece.
  */
-class AudioRouteManager(
-    context: Context,
+internal class AudioRouteCore(
+    private val backend: AudioRouteBackend,
+    private val sdkInt: Int,
     private val onStateChanged: (Map<String, Any>) -> Unit = {},
 ) {
-    private val appContext = context.applicationContext
-    private val audioManager: AudioManager? =
-        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
 
     private var inCallSession = false
@@ -38,141 +54,236 @@ class AudioRouteManager(
     private var startedBluetoothSco: Boolean = false
 
     private var activeRoute: String = ROUTE_SPEAKER
+    private var userSelectedRoute: String? = null
     private val knownHeadsetIds = mutableSetOf<Int>()
     private var lastEmittedState: Map<String, Any>? = null
 
-    private var deviceCallback: AudioDeviceCallback? = null
-    private var commDeviceListener: Any? = null // AudioManager.OnCommunicationDeviceChangedListener on API 31+
-
-    /**
-     * Enters `MODE_IN_COMMUNICATION`, saves prior audio state (idempotent if
-     * already inside a call session), selects the default route (headset if
-     * connected, otherwise loudspeaker), and registers device listeners.
-     */
     fun enterCall(): Map<String, Any> {
         val state: Map<String, Any>
         synchronized(lock) {
-            val am = audioManager
-            if (am == null) {
-                return unavailableState()
-            }
-
             if (!inCallSession) {
-                savePreviousStateLocked(am)
+                savePreviousStateLocked()
                 inCallSession = true
+                userSelectedRoute = null
                 lastEmittedState = null
                 try {
-                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    backend.mode = AudioManager.MODE_IN_COMMUNICATION
                 } catch (t: Throwable) {
-                    Log.w(TAG, "Failed to enter MODE_IN_COMMUNICATION", t)
+                    backend.warn("Failed to enter MODE_IN_COMMUNICATION", t)
                 }
-                val devices = queryDevicesLocked(am)
+                val devices = queryDevicesLocked()
                 knownHeadsetIds.clear()
                 for (d in devices) {
-                    if (isBluetoothDevice(d) || isWiredHeadsetDevice(d)) {
+                    if (isHeadsetDevice(d)) {
                         knownHeadsetIds.add(d.id)
                     }
                 }
-                registerListenersLocked(am)
                 val defaultRoute = pickDefaultRoute(devices)
-                applyRouteLocked(am, defaultRoute, devices)
+                applyRouteLocked(defaultRoute, devices)
             }
-
-            state = buildStateMapLocked(am)
+            state = buildStateMapLocked()
             lastEmittedState = state
         }
         return state
     }
 
-    /**
-     * Switches the active call audio route. Safe to call repeatedly while a
-     * call is active; falls back to the default available route if the
-     * requested route is currently unavailable.
-     */
     fun setRoute(requestedRoute: String): Map<String, Any> {
         val normalized = normalizeRoute(requestedRoute)
-        val state: Map<String, Any>
-        val changed: Boolean
-        synchronized(lock) {
-            val am = audioManager ?: return unavailableState()
-            if (!inCallSession) {
-                state = buildStateMapLocked(am)
-                return state
-            }
-            val devices = queryDevicesLocked(am)
-            val resolved = if (computeAvailableRoutes(devices).contains(normalized)) {
-                normalized
-            } else {
-                pickDefaultRoute(devices)
-            }
-            applyRouteLocked(am, resolved, devices)
-            state = buildStateMapLocked(am)
-            changed = state != lastEmittedState
-            lastEmittedState = state
-        }
-        if (changed) {
-            emitState(state)
-        }
-        return state
-    }
-
-    /** Returns a snapshot of the current audio route state. */
-    fun getState(): Map<String, Any> {
-        synchronized(lock) {
-            val am = audioManager ?: return unavailableState()
-            return buildStateMapLocked(am)
-        }
-    }
-
-    /**
-     * Unregisters device listeners and restores the audio mode and route that
-     * were active before [enterCall]. Safe to call when not in a call.
-     */
-    fun exitCall() {
+        val result: Map<String, Any>
         val stateToEmit: Map<String, Any>?
         synchronized(lock) {
-            val am = audioManager
-            if (!inCallSession || am == null) {
-                inCallSession = false
+            if (!inCallSession) {
+                val snapshot = buildStateMapLocked()
+                return snapshot + mapOf(
+                    "routeApplied" to false,
+                    "error" to "No active call audio session",
+                )
+            }
+            val devices = queryDevicesLocked()
+            val available = computeAvailableRoutes(devices)
+            val resolved: String
+            val errorReason: String?
+            val applied: Boolean
+            if (!available.contains(normalized)) {
+                applied = false
+                errorReason = "Requested route '$normalized' is not available"
+                // Sync activeRoute from the actual hardware state.
+                syncActiveRouteFromBackendLocked(devices, available)
+                resolved = activeRoute
+            } else {
+                applied = applyRouteLocked(normalized, devices)
+                if (applied) {
+                    userSelectedRoute = normalized
+                    errorReason = null
+                    resolved = normalized
+                } else {
+                    errorReason = "Failed to switch audio route to '$normalized'"
+                    syncActiveRouteFromBackendLocked(devices, available)
+                    resolved = activeRoute
+                }
+            }
+            val snapshot = buildStateMapLocked(devices)
+            stateToEmit = if (applied && snapshot != lastEmittedState) {
+                lastEmittedState = snapshot
+                snapshot
+            } else if (!applied && snapshot != lastEmittedState) {
+                // Record actual state without emitting a misleading rejected route.
+                lastEmittedState = snapshot
+                null
+            } else {
+                null
+            }
+            result = buildMap {
+                putAll(snapshot)
+                put("activeRoute", snapshot["activeRoute"] ?: resolved)
+                put("routeApplied", applied)
+                if (errorReason != null) put("error", errorReason)
+            }
+        }
+        if (stateToEmit != null) {
+            onStateChanged(stateToEmit)
+        }
+        return result
+    }
+
+    fun getState(): Map<String, Any> {
+        synchronized(lock) {
+            return buildStateMapLocked()
+        }
+    }
+
+    fun exitCall() {
+        val stateToEmit: Map<String, Any>
+        synchronized(lock) {
+            if (!inCallSession) {
                 knownHeadsetIds.clear()
                 return
             }
-
-            unregisterListenersLocked(am)
-            restorePreviousStateLocked(am)
-
+            restorePreviousStateLocked()
             inCallSession = false
+            userSelectedRoute = null
             knownHeadsetIds.clear()
             activeRoute = ROUTE_SPEAKER
-            stateToEmit = buildStateMapLocked(am)
+            stateToEmit = buildStateMapLocked()
             lastEmittedState = stateToEmit
         }
+        onStateChanged(stateToEmit)
+    }
+
+    fun onDevicesAdded(addedDevices: List<RouteDevice>) {
+        val stateToEmit: Map<String, Any>?
+        synchronized(lock) {
+            if (!inCallSession) return
+
+            val newHeadsets = addedDevices.filter {
+                isHeadsetDevice(it) && knownHeadsetIds.add(it.id)
+            }
+            val devices = queryDevicesLocked()
+            if (newHeadsets.isNotEmpty()) {
+                val targetRoute = if (newHeadsets.any { isBluetoothDevice(it) }) {
+                    ROUTE_BLUETOOTH
+                } else {
+                    ROUTE_HEADSET
+                }
+                if (computeAvailableRoutes(devices).contains(targetRoute)) {
+                    if (applyRouteLocked(targetRoute, devices)) {
+                        userSelectedRoute = null
+                    }
+                }
+            }
+            val state = buildStateMapLocked(devices)
+            stateToEmit = if (state != lastEmittedState) {
+                lastEmittedState = state
+                state
+            } else {
+                null
+            }
+        }
         if (stateToEmit != null) {
-            emitState(stateToEmit)
+            onStateChanged(stateToEmit)
         }
     }
 
-    private fun savePreviousStateLocked(am: AudioManager) {
+    fun onDevicesRemoved(removedDevices: List<RouteDevice>) {
+        val stateToEmit: Map<String, Any>?
+        synchronized(lock) {
+            if (!inCallSession) return
+
+            var removedHeadset = false
+            for (d in removedDevices) {
+                if (knownHeadsetIds.remove(d.id) || isHeadsetDevice(d)) {
+                    removedHeadset = true
+                }
+            }
+            val devices = queryDevicesLocked()
+            val available = computeAvailableRoutes(devices)
+            if (!available.contains(activeRoute)) {
+                if (userSelectedRoute == activeRoute) {
+                    userSelectedRoute = null
+                }
+                applyRouteLocked(pickDefaultRoute(devices), devices)
+            } else if (
+                removedHeadset &&
+                activeRoute == ROUTE_EARPIECE &&
+                userSelectedRoute != ROUTE_EARPIECE
+            ) {
+                // Handles API 31+ teardown race where OnCommunicationDeviceChangedListener
+                // reports earpiece before onAudioDevicesRemoved fires for the BT/wired headset.
+                applyRouteLocked(pickDefaultRoute(devices), devices)
+            }
+            val state = buildStateMapLocked(devices)
+            stateToEmit = if (state != lastEmittedState) {
+                lastEmittedState = state
+                state
+            } else {
+                null
+            }
+        }
+        if (stateToEmit != null) {
+            onStateChanged(stateToEmit)
+        }
+    }
+
+    fun onCommunicationDeviceChanged(device: RouteDevice?) {
+        val stateToEmit: Map<String, Any>?
+        synchronized(lock) {
+            if (!inCallSession) return
+            val mapped = device?.let { routeForDevice(it) }
+            if (mapped != null) {
+                activeRoute = mapped
+            }
+            val state = buildStateMapLocked()
+            stateToEmit = if (state != lastEmittedState) {
+                lastEmittedState = state
+                state
+            } else {
+                null
+            }
+        }
+        if (stateToEmit != null) {
+            onStateChanged(stateToEmit)
+        }
+    }
+
+    private fun savePreviousStateLocked() {
         previousMode = try {
-            am.mode
+            backend.mode
         } catch (_: Throwable) {
             AudioManager.MODE_NORMAL
         }
-        @Suppress("DEPRECATION")
         previousSpeakerphoneOn = try {
-            am.isSpeakerphoneOn
+            backend.isSpeakerphoneOn
         } catch (_: Throwable) {
             false
         }
-        @Suppress("DEPRECATION")
         previousBluetoothScoOn = try {
-            am.isBluetoothScoOn
+            backend.isBluetoothScoOn
         } catch (_: Throwable) {
             false
         }
-        previousCommunicationDeviceId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        previousCommunicationDeviceId = if (sdkInt >= Build.VERSION_CODES.S) {
             try {
-                am.communicationDevice?.id
+                backend.getCommunicationDevice()?.id
             } catch (_: Throwable) {
                 null
             }
@@ -182,151 +293,350 @@ class AudioRouteManager(
         startedBluetoothSco = false
     }
 
-    private fun restorePreviousStateLocked(am: AudioManager) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    private fun restorePreviousStateLocked() {
+        if (sdkInt >= Build.VERSION_CODES.S) {
             try {
                 val prevId = previousCommunicationDeviceId
                 val prevDevice = if (prevId != null) {
-                    am.availableCommunicationDevices.firstOrNull { it.id == prevId }
+                    backend.getAvailableCommunicationDevices().firstOrNull { it.id == prevId }
                 } else {
                     null
                 }
                 if (prevDevice != null) {
-                    am.setCommunicationDevice(prevDevice)
+                    backend.setCommunicationDevice(prevDevice)
                 } else {
-                    am.clearCommunicationDevice()
+                    backend.clearCommunicationDevice()
                 }
             } catch (t: Throwable) {
-                Log.w(TAG, "Failed to restore communication device", t)
+                backend.warn("Failed to restore communication device", t)
             }
         } else {
-            @Suppress("DEPRECATION")
             try {
                 if (startedBluetoothSco) {
-                    am.stopBluetoothSco()
-                    am.isBluetoothScoOn = previousBluetoothScoOn
+                    backend.stopBluetoothSco()
+                    backend.isBluetoothScoOn = previousBluetoothScoOn
                     startedBluetoothSco = false
                 }
             } catch (t: Throwable) {
-                Log.w(TAG, "Failed to restore Bluetooth SCO", t)
+                backend.warn("Failed to restore Bluetooth SCO", t)
             }
-            @Suppress("DEPRECATION")
             try {
-                am.isSpeakerphoneOn = previousSpeakerphoneOn
+                backend.isSpeakerphoneOn = previousSpeakerphoneOn
             } catch (t: Throwable) {
-                Log.w(TAG, "Failed to restore speakerphone state", t)
+                backend.warn("Failed to restore speakerphone state", t)
             }
         }
 
         try {
-            am.mode = previousMode
+            backend.mode = previousMode
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed to restore audio mode", t)
+            backend.warn("Failed to restore audio mode", t)
         }
         previousCommunicationDeviceId = null
     }
 
-    private fun queryDevicesLocked(am: AudioManager): List<AudioDeviceInfo> {
+    private fun queryDevicesLocked(): List<RouteDevice> {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val comm = am.availableCommunicationDevices
-                if (comm.isNotEmpty()) {
-                    comm
-                } else {
-                    am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
-                }
+            if (sdkInt >= Build.VERSION_CODES.S) {
+                backend.getAvailableCommunicationDevices()
             } else {
-                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+                backend.getOutputDevices()
             }
         } catch (_: Throwable) {
             emptyList()
         }
     }
 
-    private fun applyRouteLocked(
-        am: AudioManager,
-        route: String,
-        devices: List<AudioDeviceInfo>,
-    ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            applyRouteApi31Locked(am, route, devices)
+    private fun applyRouteLocked(route: String, devices: List<RouteDevice>): Boolean {
+        val applied = if (sdkInt >= Build.VERSION_CODES.S) {
+            applyRouteApi31Locked(route, devices)
         } else {
-            applyRouteLegacyLocked(am, route, devices)
+            applyRouteLegacyLocked(route, devices)
         }
-        activeRoute = route
+        if (applied) {
+            activeRoute = route
+        }
+        return applied
     }
 
-    private fun applyRouteApi31Locked(
-        am: AudioManager,
-        route: String,
-        devices: List<AudioDeviceInfo>,
-    ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    private fun applyRouteApi31Locked(route: String, devices: List<RouteDevice>): Boolean {
         val target = findDeviceForRoute(devices, route)
-        try {
-            if (target != null) {
-                val ok = am.setCommunicationDevice(target)
-                if (!ok) {
-                    Log.w(TAG, "setCommunicationDevice returned false for route=$route type=${target.type}")
-                }
-            } else if (route == ROUTE_EARPIECE || route == ROUTE_HEADSET) {
-                am.clearCommunicationDevice()
+        if (target == null) {
+            backend.warn("No communication device found for route=$route")
+            return false
+        }
+        return try {
+            val ok = backend.setCommunicationDevice(target)
+            if (!ok) {
+                backend.warn("setCommunicationDevice returned false for route=$route type=${target.type}")
             }
+            ok
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed to set communication device for route=$route", t)
+            backend.warn("Failed to set communication device for route=$route", t)
+            false
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun applyRouteLegacyLocked(
-        am: AudioManager,
-        route: String,
-        devices: List<AudioDeviceInfo>,
-    ) {
-        try {
+    private fun applyRouteLegacyLocked(route: String, devices: List<RouteDevice>): Boolean {
+        return try {
             when (route) {
                 ROUTE_BLUETOOTH -> {
-                    am.isSpeakerphoneOn = false
                     val hasSco = devices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                    val hasHearingAid = sdkInt >= Build.VERSION_CODES.P &&
+                        devices.any { it.type == AudioDeviceInfo.TYPE_HEARING_AID }
+                    if (!hasSco && !hasHearingAid) {
+                        backend.warn("No call-capable Bluetooth device found for legacy route=$route")
+                        return false
+                    }
+                    backend.isSpeakerphoneOn = false
                     if (hasSco && !startedBluetoothSco) {
-                        am.startBluetoothSco()
-                        am.isBluetoothScoOn = true
+                        backend.startBluetoothSco()
+                        backend.isBluetoothScoOn = true
                         startedBluetoothSco = true
                     }
+                    true
                 }
 
                 ROUTE_SPEAKER -> {
                     if (startedBluetoothSco) {
-                        am.stopBluetoothSco()
-                        am.isBluetoothScoOn = false
+                        backend.stopBluetoothSco()
+                        backend.isBluetoothScoOn = false
                         startedBluetoothSco = false
                     }
-                    am.isSpeakerphoneOn = true
+                    backend.isSpeakerphoneOn = true
+                    true
                 }
 
                 ROUTE_HEADSET, ROUTE_EARPIECE -> {
                     if (startedBluetoothSco) {
-                        am.stopBluetoothSco()
-                        am.isBluetoothScoOn = false
+                        backend.stopBluetoothSco()
+                        backend.isBluetoothScoOn = false
                         startedBluetoothSco = false
                     }
-                    am.isSpeakerphoneOn = false
+                    backend.isSpeakerphoneOn = false
+                    true
                 }
+
+                else -> false
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "Failed to apply legacy route=$route", t)
+            backend.warn("Failed to apply legacy route=$route", t)
+            false
         }
+    }
+
+    private fun syncActiveRouteFromBackendLocked(
+        devices: List<RouteDevice>,
+        available: List<String>,
+    ) {
+        val detected = detectCurrentRouteLocked(devices, available)
+        if (available.isEmpty() || available.contains(detected)) {
+            activeRoute = detected
+        }
+    }
+
+    private fun buildStateMapLocked(
+        devices: List<RouteDevice> = queryDevicesLocked(),
+    ): Map<String, Any> {
+        val available = computeAvailableRoutes(devices)
+        val current = detectCurrentRouteLocked(devices, available)
+        val headsetConnected =
+            available.contains(ROUTE_BLUETOOTH) || available.contains(ROUTE_HEADSET)
+        return mapOf(
+            "supported" to true,
+            "activeRoute" to current,
+            "availableRoutes" to available,
+            "speakerphoneOn" to (current == ROUTE_SPEAKER),
+            "headsetConnected" to headsetConnected,
+        )
+    }
+
+    private fun detectCurrentRouteLocked(
+        devices: List<RouteDevice>,
+        available: List<String>,
+    ): String {
+        if (sdkInt >= Build.VERSION_CODES.S) {
+            val comm = try {
+                backend.getCommunicationDevice()
+            } catch (_: Throwable) {
+                null
+            }
+            val mapped = comm?.let { routeForDevice(it) }
+            if (mapped != null && (available.isEmpty() || available.contains(mapped))) {
+                return mapped
+            }
+        }
+        if (inCallSession && available.contains(activeRoute)) {
+            return activeRoute
+        }
+        val speakerOn = try {
+            backend.isSpeakerphoneOn
+        } catch (_: Throwable) {
+            false
+        }
+        if (speakerOn && available.contains(ROUTE_SPEAKER)) return ROUTE_SPEAKER
+        return pickDefaultRoute(devices)
+    }
+
+    private fun pickDefaultRoute(devices: List<RouteDevice>): String {
+        if (devices.any { isBluetoothDevice(it) }) return ROUTE_BLUETOOTH
+        if (devices.any { isWiredHeadsetDevice(it) }) return ROUTE_HEADSET
+        if (devices.any { isSpeakerDevice(it) }) return ROUTE_SPEAKER
+        if (devices.any { isEarpieceDevice(it) }) return ROUTE_EARPIECE
+        return ROUTE_SPEAKER
+    }
+
+    private fun computeAvailableRoutes(devices: List<RouteDevice>): List<String> {
+        val routes = mutableListOf<String>()
+        if (devices.any { isSpeakerDevice(it) }) routes.add(ROUTE_SPEAKER)
+        if (devices.any { isEarpieceDevice(it) }) routes.add(ROUTE_EARPIECE)
+        if (devices.any { isWiredHeadsetDevice(it) }) routes.add(ROUTE_HEADSET)
+        if (devices.any { isBluetoothDevice(it) }) routes.add(ROUTE_BLUETOOTH)
+        if (routes.isEmpty() && sdkInt < Build.VERSION_CODES.S) {
+            routes.add(ROUTE_SPEAKER)
+        }
+        return routes
+    }
+
+    private fun findDeviceForRoute(
+        devices: List<RouteDevice>,
+        route: String,
+    ): RouteDevice? {
+        return when (route) {
+            ROUTE_SPEAKER -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE }
+
+            ROUTE_EARPIECE -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+
+            ROUTE_HEADSET -> devices.firstOrNull { isWiredHeadsetDevice(it) }
+
+            ROUTE_BLUETOOTH -> {
+                devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        (sdkInt >= Build.VERSION_CODES.S &&
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ||
+                        (sdkInt >= Build.VERSION_CODES.P &&
+                            it.type == AudioDeviceInfo.TYPE_HEARING_AID)
+                }
+            }
+
+            else -> null
+        }
+    }
+
+    private fun routeForDevice(device: RouteDevice): String? {
+        return when {
+            isBluetoothDevice(device) -> ROUTE_BLUETOOTH
+            isWiredHeadsetDevice(device) -> ROUTE_HEADSET
+            isSpeakerDevice(device) -> ROUTE_SPEAKER
+            isEarpieceDevice(device) -> ROUTE_EARPIECE
+            else -> null
+        }
+    }
+
+    private fun isHeadsetDevice(device: RouteDevice): Boolean =
+        isBluetoothDevice(device) || isWiredHeadsetDevice(device)
+
+    private fun isSpeakerDevice(device: RouteDevice): Boolean =
+        device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+            device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE
+
+    private fun isEarpieceDevice(device: RouteDevice): Boolean =
+        device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+
+    private fun isWiredHeadsetDevice(device: RouteDevice): Boolean =
+        device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            device.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            (sdkInt >= Build.VERSION_CODES.S &&
+                device.type == AudioDeviceInfo.TYPE_USB_DEVICE)
+
+    private fun isBluetoothDevice(device: RouteDevice): Boolean =
+        device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            (sdkInt >= Build.VERSION_CODES.S &&
+                device.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ||
+            (sdkInt >= Build.VERSION_CODES.P &&
+                device.type == AudioDeviceInfo.TYPE_HEARING_AID)
+
+    private fun normalizeRoute(raw: String): String {
+        return when (raw.lowercase()) {
+            ROUTE_SPEAKER -> ROUTE_SPEAKER
+            ROUTE_EARPIECE -> ROUTE_EARPIECE
+            ROUTE_BLUETOOTH -> ROUTE_BLUETOOTH
+            ROUTE_HEADSET -> ROUTE_HEADSET
+            else -> ROUTE_SPEAKER
+        }
+    }
+
+    companion object {
+        const val ROUTE_SPEAKER = "speaker"
+        const val ROUTE_EARPIECE = "earpiece"
+        const val ROUTE_HEADSET = "headset"
+        const val ROUTE_BLUETOOTH = "bluetooth"
+    }
+}
+
+/**
+ * Manages live voice call audio routing across Android API 26+.
+ */
+class AudioRouteManager(
+    context: Context,
+    private val onStateChanged: (Map<String, Any>) -> Unit = {},
+) {
+    private val appContext = context.applicationContext
+    private val audioManager: AudioManager? =
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val listenerLock = Any()
+
+    private val core: AudioRouteCore? = audioManager?.let { am ->
+        AudioRouteCore(
+            backend = AndroidAudioRouteBackend(am),
+            sdkInt = Build.VERSION.SDK_INT,
+            onStateChanged = ::emitState,
+        )
+    }
+
+    private var deviceCallback: AudioDeviceCallback? = null
+    private var commDeviceListener: Any? = null // AudioManager.OnCommunicationDeviceChangedListener on API 31+
+
+    fun enterCall(): Map<String, Any> {
+        val am = audioManager ?: return unavailableState()
+        val routeCore = core ?: return unavailableState()
+        val state = routeCore.enterCall()
+        synchronized(listenerLock) {
+            registerListenersLocked(am)
+        }
+        return state
+    }
+
+    fun setRoute(requestedRoute: String): Map<String, Any> {
+        return core?.setRoute(requestedRoute) ?: unavailableState()
+    }
+
+    fun getState(): Map<String, Any> {
+        return core?.getState() ?: unavailableState()
+    }
+
+    fun exitCall() {
+        val am = audioManager
+        if (am != null) {
+            synchronized(listenerLock) {
+                unregisterListenersLocked(am)
+            }
+        }
+        core?.exitCall()
     }
 
     private fun registerListenersLocked(am: AudioManager) {
         if (deviceCallback == null) {
             val cb = object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-                    handleDevicesAdded(addedDevices)
+                    core?.onDevicesAdded(addedDevices.map { RouteDevice(it.id, it.type) })
                 }
 
                 override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-                    handleDevicesRemoved(removedDevices)
+                    core?.onDevicesRemoved(removedDevices.map { RouteDevice(it.id, it.type) })
                 }
             }
             deviceCallback = cb
@@ -340,7 +650,7 @@ class AudioRouteManager(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && commDeviceListener == null) {
             val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
-                handleCommunicationDeviceChanged(device)
+                core?.onCommunicationDeviceChanged(device?.let { RouteDevice(it.id, it.type) })
             }
             commDeviceListener = listener
             try {
@@ -375,220 +685,11 @@ class AudioRouteManager(
         }
     }
 
-    private fun handleDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-        val stateToEmit: Map<String, Any>?
-        synchronized(lock) {
-            val am = audioManager ?: return
-            if (!inCallSession) return
-
-            val newHeadsets = addedDevices.filter {
-                (isBluetoothDevice(it) || isWiredHeadsetDevice(it)) &&
-                    knownHeadsetIds.add(it.id)
-            }
-            val devices = queryDevicesLocked(am)
-            if (newHeadsets.isNotEmpty()) {
-                val targetRoute = if (newHeadsets.any { isBluetoothDevice(it) }) {
-                    ROUTE_BLUETOOTH
-                } else {
-                    ROUTE_HEADSET
-                }
-                if (computeAvailableRoutes(devices).contains(targetRoute)) {
-                    applyRouteLocked(am, targetRoute, devices)
-                }
-            }
-            val state = buildStateMapLocked(am)
-            stateToEmit = if (state != lastEmittedState) {
-                lastEmittedState = state
-                state
-            } else {
-                null
-            }
-        }
-        if (stateToEmit != null) {
-            emitState(stateToEmit)
-        }
-    }
-
-    private fun handleDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-        val stateToEmit: Map<String, Any>?
-        synchronized(lock) {
-            val am = audioManager ?: return
-            if (!inCallSession) return
-
-            for (d in removedDevices) {
-                knownHeadsetIds.remove(d.id)
-            }
-            val devices = queryDevicesLocked(am)
-            val available = computeAvailableRoutes(devices)
-            if (!available.contains(activeRoute)) {
-                applyRouteLocked(am, pickDefaultRoute(devices), devices)
-            }
-            val state = buildStateMapLocked(am)
-            stateToEmit = if (state != lastEmittedState) {
-                lastEmittedState = state
-                state
-            } else {
-                null
-            }
-        }
-        if (stateToEmit != null) {
-            emitState(stateToEmit)
-        }
-    }
-
-    private fun handleCommunicationDeviceChanged(device: AudioDeviceInfo?) {
-        val stateToEmit: Map<String, Any>?
-        synchronized(lock) {
-            val am = audioManager ?: return
-            if (!inCallSession) return
-            val mapped = device?.let { routeForDevice(it) }
-            if (mapped != null) {
-                activeRoute = mapped
-            }
-            val state = buildStateMapLocked(am)
-            stateToEmit = if (state != lastEmittedState) {
-                lastEmittedState = state
-                state
-            } else {
-                null
-            }
-        }
-        if (stateToEmit != null) {
-            emitState(stateToEmit)
-        }
-    }
-
-    private fun buildStateMapLocked(am: AudioManager): Map<String, Any> {
-        val devices = queryDevicesLocked(am)
-        val available = computeAvailableRoutes(devices)
-        val current = if (inCallSession && available.contains(activeRoute)) {
-            activeRoute
+    private fun emitState(state: Map<String, Any>) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            onStateChanged(state)
         } else {
-            detectCurrentRouteLocked(am, devices, available)
-        }
-        val headsetConnected =
-            available.contains(ROUTE_BLUETOOTH) || available.contains(ROUTE_HEADSET)
-        return mapOf(
-            "supported" to true,
-            "activeRoute" to current,
-            "availableRoutes" to available,
-            "speakerphoneOn" to (current == ROUTE_SPEAKER),
-            "headsetConnected" to headsetConnected,
-        )
-    }
-
-    private fun detectCurrentRouteLocked(
-        am: AudioManager,
-        devices: List<AudioDeviceInfo>,
-        available: List<String>,
-    ): String {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val comm = try {
-                am.communicationDevice
-            } catch (_: Throwable) {
-                null
-            }
-            val mapped = comm?.let { routeForDevice(it) }
-            if (mapped != null && available.contains(mapped)) return mapped
-        }
-        @Suppress("DEPRECATION")
-        val speakerOn = try {
-            am.isSpeakerphoneOn
-        } catch (_: Throwable) {
-            false
-        }
-        if (speakerOn && available.contains(ROUTE_SPEAKER)) return ROUTE_SPEAKER
-        return pickDefaultRoute(devices)
-    }
-
-    private fun pickDefaultRoute(devices: List<AudioDeviceInfo>): String {
-        if (devices.any { isBluetoothDevice(it) }) return ROUTE_BLUETOOTH
-        if (devices.any { isWiredHeadsetDevice(it) }) return ROUTE_HEADSET
-        if (devices.any { isSpeakerDevice(it) }) return ROUTE_SPEAKER
-        if (devices.any { isEarpieceDevice(it) }) return ROUTE_EARPIECE
-        return ROUTE_SPEAKER
-    }
-
-    private fun computeAvailableRoutes(devices: List<AudioDeviceInfo>): List<String> {
-        val routes = mutableListOf<String>()
-        if (devices.any { isSpeakerDevice(it) }) routes.add(ROUTE_SPEAKER)
-        if (devices.any { isEarpieceDevice(it) }) routes.add(ROUTE_EARPIECE)
-        if (devices.any { isWiredHeadsetDevice(it) }) routes.add(ROUTE_HEADSET)
-        if (devices.any { isBluetoothDevice(it) }) routes.add(ROUTE_BLUETOOTH)
-        if (routes.isEmpty()) routes.add(ROUTE_SPEAKER)
-        return routes
-    }
-
-    private fun findDeviceForRoute(
-        devices: List<AudioDeviceInfo>,
-        route: String,
-    ): AudioDeviceInfo? {
-        return when (route) {
-            ROUTE_SPEAKER -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE }
-
-            ROUTE_EARPIECE -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-
-            ROUTE_HEADSET -> devices.firstOrNull { isWiredHeadsetDevice(it) }
-
-            ROUTE_BLUETOOTH -> {
-                devices.firstOrNull {
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ||
-                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                            it.type == AudioDeviceInfo.TYPE_HEARING_AID)
-                } ?: devices.firstOrNull { isBluetoothDevice(it) }
-            }
-
-            else -> null
-        }
-    }
-
-    private fun routeForDevice(device: AudioDeviceInfo): String? {
-        return when {
-            isBluetoothDevice(device) -> ROUTE_BLUETOOTH
-            isWiredHeadsetDevice(device) -> ROUTE_HEADSET
-            isSpeakerDevice(device) -> ROUTE_SPEAKER
-            isEarpieceDevice(device) -> ROUTE_EARPIECE
-            else -> null
-        }
-    }
-
-    private fun isSpeakerDevice(device: AudioDeviceInfo): Boolean {
-        return device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
-            device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE
-    }
-
-    private fun isEarpieceDevice(device: AudioDeviceInfo): Boolean {
-        return device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-    }
-
-    private fun isWiredHeadsetDevice(device: AudioDeviceInfo): Boolean {
-        return device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-            device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-            device.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                device.type == AudioDeviceInfo.TYPE_USB_DEVICE)
-    }
-
-    private fun isBluetoothDevice(device: AudioDeviceInfo): Boolean {
-        return device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                device.type == AudioDeviceInfo.TYPE_BLE_HEADSET) ||
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                device.type == AudioDeviceInfo.TYPE_HEARING_AID) ||
-            (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-                device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
-    }
-
-    private fun normalizeRoute(raw: String): String {
-        return when (raw.lowercase()) {
-            ROUTE_SPEAKER -> ROUTE_SPEAKER
-            ROUTE_EARPIECE -> ROUTE_EARPIECE
-            ROUTE_BLUETOOTH -> ROUTE_BLUETOOTH
-            ROUTE_HEADSET -> ROUTE_HEADSET
-            else -> ROUTE_SPEAKER
+            mainHandler.post { onStateChanged(state) }
         }
     }
 
@@ -600,19 +701,79 @@ class AudioRouteManager(
         "headsetConnected" to false,
     )
 
-    private fun emitState(state: Map<String, Any>) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            onStateChanged(state)
-        } else {
-            mainHandler.post { onStateChanged(state) }
-        }
-    }
-
     companion object {
         private const val TAG = "EnsembleAudioRoute"
-        const val ROUTE_SPEAKER = "speaker"
-        const val ROUTE_EARPIECE = "earpiece"
-        const val ROUTE_HEADSET = "headset"
-        const val ROUTE_BLUETOOTH = "bluetooth"
+        const val ROUTE_SPEAKER = AudioRouteCore.ROUTE_SPEAKER
+        const val ROUTE_EARPIECE = AudioRouteCore.ROUTE_EARPIECE
+        const val ROUTE_HEADSET = AudioRouteCore.ROUTE_HEADSET
+        const val ROUTE_BLUETOOTH = AudioRouteCore.ROUTE_BLUETOOTH
+    }
+}
+
+private class AndroidAudioRouteBackend(
+    private val am: AudioManager,
+) : AudioRouteBackend {
+    override var mode: Int
+        get() = am.mode
+        set(value) {
+            am.mode = value
+        }
+
+    @Suppress("DEPRECATION")
+    override var isSpeakerphoneOn: Boolean
+        get() = am.isSpeakerphoneOn
+        set(value) {
+            am.isSpeakerphoneOn = value
+        }
+
+    @Suppress("DEPRECATION")
+    override var isBluetoothScoOn: Boolean
+        get() = am.isBluetoothScoOn
+        set(value) {
+            am.isBluetoothScoOn = value
+        }
+
+    @Suppress("DEPRECATION")
+    override fun startBluetoothSco() {
+        am.startBluetoothSco()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun stopBluetoothSco() {
+        am.stopBluetoothSco()
+    }
+
+    override fun getCommunicationDevice(): RouteDevice? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        return am.communicationDevice?.let { RouteDevice(it.id, it.type) }
+    }
+
+    override fun getAvailableCommunicationDevices(): List<RouteDevice> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return emptyList()
+        return am.availableCommunicationDevices.map { RouteDevice(it.id, it.type) }
+    }
+
+    override fun getOutputDevices(): List<RouteDevice> {
+        return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { RouteDevice(it.id, it.type) }
+    }
+
+    override fun setCommunicationDevice(device: RouteDevice): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        val real = am.availableCommunicationDevices.firstOrNull { it.id == device.id }
+            ?: return false
+        return am.setCommunicationDevice(real)
+    }
+
+    override fun clearCommunicationDevice() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        am.clearCommunicationDevice()
+    }
+
+    override fun warn(message: String, error: Throwable?) {
+        if (error != null) {
+            Log.w("EnsembleAudioRoute", message, error)
+        } else {
+            Log.w("EnsembleAudioRoute", message)
+        }
     }
 }

@@ -221,6 +221,7 @@ class AppController extends ChangeNotifier {
   StreamSubscription<Uint8List>? _liveMicSub;
   DateTime? _liveEchoTailUntil;
   bool _livePlaybackInitialized = false;
+  int? _activePlaybackSeq;
   final AudioRouteService _audioRouteService =
       AudioRouteService(channel: _audioChannel);
 
@@ -923,17 +924,23 @@ class AppController extends ChangeNotifier {
 
       if (Platform.isAndroid) {
         try {
+          _activePlaybackSeq = seq;
           _audioRouteService.attach();
           final rawRoute = await _audioChannel
               .invokeMethod<Object?>('initLivePlayback', {'sampleRate': 24000});
           if (seq != _liveCallSeq) {
-            unawaited(
-              _audioChannel
-                  .invokeMethod<void>('stopLivePlayback')
-                  .catchError((_) {}),
-            );
-            _audioRouteService.detach();
-            _audioRouteService.reset();
+            // Only tear down native playback/route if no newer call owns it.
+            if (_activePlaybackSeq == null &&
+                !_livePlaybackInitialized &&
+                !isLiveCallActive) {
+              unawaited(
+                _audioChannel
+                    .invokeMethod<void>('stopLivePlayback')
+                    .catchError((_) {}),
+              );
+              _audioRouteService.detach();
+              _audioRouteService.reset();
+            }
             unawaited(ws.close());
             return;
           }
@@ -944,6 +951,7 @@ class AppController extends ChangeNotifier {
             unawaited(_audioRouteService.refresh());
           }
         } catch (e) {
+          if (_activePlaybackSeq == seq) _activePlaybackSeq = null;
           debugPrint('initLivePlayback unavailable: $e');
         }
       }
@@ -1077,6 +1085,8 @@ class AppController extends ChangeNotifier {
           echoCancel: true,
           noiseSuppress: true,
           autoGain: true,
+          androidConfig: AndroidRecordConfig(manageBluetooth: false),
+          audioRouteChange: AudioRouteChangeMode.follow,
         ),
       );
       await _liveMicSub?.cancel();
@@ -1167,6 +1177,7 @@ class AppController extends ChangeNotifier {
     _liveWs = null;
     final shouldFlushAudio = _livePlaybackInitialized;
     _livePlaybackInitialized = false;
+    _activePlaybackSeq = null;
 
     if (!keepError || liveVoiceState?.status != 'error') {
       _setLiveVoiceState(null);

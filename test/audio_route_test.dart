@@ -210,6 +210,44 @@ void main() {
       final state = await service.refresh();
       expect(state, AudioRouteState.unsupported);
     });
+
+    test('setRoute keeps actual route when native reports routeApplied=false',
+        () async {
+      const channel = MethodChannel('test.ensemble.audio/rejected');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'setAudioRoute') {
+          return {
+            'supported': true,
+            'activeRoute': 'earpiece',
+            'availableRoutes': ['speaker', 'earpiece'],
+            'speakerphoneOn': false,
+            'headsetConnected': false,
+            'routeApplied': false,
+            'error': "Failed to switch audio route to 'speaker'",
+          };
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final service = AudioRouteService(channel: channel, isAndroid: true);
+      service.applyRawState({
+        'supported': true,
+        'activeRoute': 'earpiece',
+        'availableRoutes': ['speaker', 'earpiece'],
+        'speakerphoneOn': false,
+        'headsetConnected': false,
+      });
+
+      final next = await service.setRoute(AudioRoute.speaker);
+      expect(next.activeRoute, AudioRoute.earpiece);
+      expect(next.speakerphoneOn, isFalse);
+      expect(service.state.activeRoute, AudioRoute.earpiece);
+    });
   });
 
   group('LiveCallBanner audio route UI', () {

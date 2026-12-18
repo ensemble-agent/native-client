@@ -111,8 +111,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "initLivePlayback" -> {
                         val sampleRate = call.argument<Int>("sampleRate") ?: 24000
-                        initLiveAudioTrack(sampleRate)
-                        result.success(audioRouteManager.getState())
+                        result.success(initLiveAudioTrack(sampleRate))
                     }
 
                     "feedPcm16" -> {
@@ -336,11 +335,13 @@ class MainActivity : FlutterActivity() {
         EnsembleApplication.dispatchPendingIfReady()
     }
 
-    private fun initLiveAudioTrack(sampleRate: Int) {
+    private fun initLiveAudioTrack(sampleRate: Int): Map<String, Any> {
         synchronized(audioLock) {
             stopLiveAudioTrackLocked(restoreRoute = false)
-            if (::audioRouteManager.isInitialized) {
+            val routeState = if (::audioRouteManager.isInitialized) {
                 audioRouteManager.enterCall()
+            } else {
+                emptyMap()
             }
             val minBuf = AudioTrack.getMinBufferSize(
                 sampleRate,
@@ -418,6 +419,7 @@ class MainActivity : FlutterActivity() {
             t.isDaemon = true
             audioThread = t
             t.start()
+            return routeState
         }
     }
 

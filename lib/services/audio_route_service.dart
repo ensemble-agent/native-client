@@ -210,6 +210,13 @@ class AudioRouteService {
         <String, Object?>{'route': route.wireName},
       );
       if (raw != null) {
+        final applied = raw['routeApplied'];
+        if (applied == false) {
+          debugPrint(
+            'setAudioRoute(${route.wireName}) rejected: '
+            '${raw['error'] ?? 'route unchanged'}',
+          );
+        }
         final next = AudioRouteState.fromMap(raw);
         stateNotifier.value = next;
         return next;
