@@ -195,6 +195,22 @@ class AppController extends ChangeNotifier {
       <String, ({int version, Conversation conv})>{};
   final Map<String, bool> _burstHadOverlap = <String, bool>{};
   bool _creatingNewChat = false;
+  bool _sendingPrompt = false;
+  final Set<String> _userStoppedConversations = <String>{};
+  final Set<String> _userStoppedAcknowledged = <String>{};
+
+  void _clearUserStopped(String convId) {
+    _userStoppedConversations.remove(convId);
+    _userStoppedAcknowledged.remove(convId);
+  }
+
+  @visibleForTesting
+  void Function(Map<String, dynamic> payload)? wsSendObserverForTest;
+
+  void _sendWs(Map<String, dynamic> payload) {
+    wsSendObserverForTest?.call(payload);
+    _ws.send(payload);
+  }
 
   void _notifyIfAlive(SignalNotifier notifier) {
     if (!_disposed) notifier.notify();
@@ -273,6 +289,7 @@ class AppController extends ChangeNotifier {
 
   String get composerInput => _composerInput;
   int get composerTextRevision => _composerTextRevision;
+  bool get isSendingPrompt => _sendingPrompt;
   Map<String, String> get draftsByConversation => _draftsByConversation;
   String get newChatDraft => _newChatDraft;
   List<PendingComposerAttachment> get pendingAttachments => _pendingAttachments;
@@ -660,6 +677,9 @@ class AppController extends ChangeNotifier {
     _contextUsage = null;
     _runtimeState = null;
     _containerProgress = null;
+    _sendingPrompt = false;
+    _userStoppedConversations.clear();
+    _userStoppedAcknowledged.clear();
     _composerInput = '';
     _composerTextRevision++;
     _pendingAttachments = [];
@@ -1267,7 +1287,7 @@ class AppController extends ChangeNotifier {
           _draftsByConversation[_activeConversationId] = text;
         }
       } else {
-        _newChatDraft = text;
+        _newChatDraft = text.trim().isEmpty ? '' : text;
       }
       _scheduleDraftSave(user.id);
     }
@@ -1283,7 +1303,7 @@ class AppController extends ChangeNotifier {
       _draftSaveTimer = null;
       _storage.saveDrafts(
         userId,
-        byConversation: _draftsByConversation,
+        byConversation: Map<String, String>.of(_draftsByConversation),
         newChat: _newChatDraft,
       );
       _conversationsNotifier.notify();
@@ -1298,11 +1318,44 @@ class AppController extends ChangeNotifier {
       if (user != null) {
         _storage.saveDrafts(
           user.id,
-          byConversation: _draftsByConversation,
+          byConversation: Map<String, String>.of(_draftsByConversation),
           newChat: _newChatDraft,
         );
       }
     }
+  }
+
+  void _persistDraftsNow() {
+    _draftSaveTimer?.cancel();
+    _draftSaveTimer = null;
+    final user = _user;
+    if (user != null) {
+      _storage.saveDrafts(
+        user.id,
+        byConversation: Map<String, String>.of(_draftsByConversation),
+        newChat: _newChatDraft,
+      );
+    }
+  }
+
+  void _clearSentDraft({
+    required String convId,
+    required bool clearNewChat,
+    bool clearComposer = true,
+  }) {
+    _draftsByConversation.remove(convId);
+    if (clearNewChat) {
+      _newChatDraft = '';
+    }
+    if (clearComposer) {
+      _composerInput = '';
+      _composerTextRevision++;
+    }
+    _persistDraftsNow();
+    if (clearComposer) {
+      _notifyIfAlive(_composerNotifier);
+    }
+    _notifyIfAlive(_conversationsNotifier);
   }
 
   void _applyConversationPolicyIfCurrent(
@@ -1553,6 +1606,7 @@ class AppController extends ChangeNotifier {
     if (_creatingNewChat) return;
     _creatingNewChat = true;
     try {
+      _openSeq++;
       _flushDraftsNow();
       _streamBatcher.clear();
       _activeConversationId = '';
@@ -1645,10 +1699,7 @@ class AppController extends ChangeNotifier {
       _selectedModelId = detail.conversation.modelEntryId;
       _thinkingLevel = detail.conversation.thinkingLevel;
       final progress = detail.runtimeState?.progress;
-      _containerProgress =
-          (progress != null && progress.step != 'ready' && progress.step != 'error')
-              ? progress
-              : null;
+      _containerProgress = _isActiveSetupProgress(progress) ? progress : null;
       _notifyIfAlive(_conversationsNotifier);
       _notifyMessagesChanged();
       _notifyIfAlive(_artifactsNotifier);
@@ -1738,72 +1789,250 @@ class AppController extends ChangeNotifier {
     String rawText, {
     String deliveryMode = 'steer',
   }) async {
+    if (_sendingPrompt) {
+      _notifyIfAlive(_composerNotifier);
+      return;
+    }
     final text = rawText.trim();
     final hasAttachments = _pendingAttachments.any(
       (p) => p.status == 'staged' || p.status == 'ready',
     );
-    if (text.isEmpty && !hasAttachments) return;
-    if (_pendingAttachments.any((p) => p.status == 'uploading')) return;
-
-    var convId = _activeConversationId;
-    if (convId.isEmpty) {
-      final conv = await _api.createConversation(
-        modelEntryId: _selectedModelId.isNotEmpty ? _selectedModelId : null,
-        permissionPolicy: _permissionPolicy,
-        thinkingLevel: _thinkingLevel,
-      );
-      if (_disposed) return;
-      convId = conv.id;
-      _activeConversationId = convId;
-      _initialLoadCompleted = true;
-      _permissionPolicy = conv.permissionPolicy;
-      _confirmedPermissionPolicy = conv.permissionPolicy;
-      _upsertConversation(conv);
-      if (_user != null) {
-        await _storage.setActiveConversationId(_user!.id, convId);
-        if (_disposed) return;
-      }
-      _ws.send({'type': 'subscribe', 'conversationId': convId});
-      _notifyIfAlive(_conversationsNotifier);
-      _notifyIfAlive(_runtimeNotifier);
+    if (text.isEmpty && !hasAttachments) {
+      _composerTextRevision++;
+      _notifyIfAlive(_composerNotifier);
+      return;
+    }
+    if (_pendingAttachments.any((p) => p.status == 'uploading')) {
+      _composerTextRevision++;
+      _notifyIfAlive(_composerNotifier);
+      return;
     }
 
-    // Upload any staged attachments
-    final readyAttachments = <ChatAttachment>[];
-    for (final p in List<PendingComposerAttachment>.from(_pendingAttachments)) {
-      if (p.status == 'ready' && p.attachment != null) {
-        readyAttachments.add(p.attachment!);
-      } else if (p.status == 'staged') {
-        final res = await _uploadPendingAttachment(convId, p);
-        if (res.status == 'ready' && res.attachment != null) {
-          readyAttachments.add(res.attachment!);
+    _sendingPrompt = true;
+    final startedInNewChat = _activeConversationId.isEmpty;
+    final startOpenSeq = _openSeq;
+    _notifyIfAlive(_composerNotifier);
+
+    try {
+      var convId = _activeConversationId;
+      if (convId.isEmpty) {
+        final conv = await _api.createConversation(
+          modelEntryId: _selectedModelId.isNotEmpty ? _selectedModelId : null,
+          permissionPolicy: _permissionPolicy,
+          thinkingLevel: _thinkingLevel,
+        );
+        if (_disposed) return;
+        convId = conv.id;
+        if (_openSeq != startOpenSeq || _activeConversationId.isNotEmpty) {
+          _draftsByConversation.remove(convId);
+          _persistDraftsNow();
+          return;
+        }
+        _activeConversationId = convId;
+        _initialLoadCompleted = true;
+        _permissionPolicy = conv.permissionPolicy;
+        _confirmedPermissionPolicy = conv.permissionPolicy;
+        _upsertConversation(conv);
+        // Clear pending draft immediately on the id switch so a racing save
+        // timer cannot resurrect the new-chat draft or copy it to convId.
+        _clearSentDraft(
+          convId: convId,
+          clearNewChat: startedInNewChat,
+          clearComposer: false,
+        );
+        if (_user != null) {
+          await _storage.setActiveConversationId(_user!.id, convId);
+          if (_disposed) return;
+        }
+        _sendWs({'type': 'subscribe', 'conversationId': convId});
+        _notifyIfAlive(_conversationsNotifier);
+        _notifyIfAlive(_runtimeNotifier);
+      }
+
+      // Upload any staged attachments
+      final readyAttachments = <ChatAttachment>[];
+      for (final p in List<PendingComposerAttachment>.from(_pendingAttachments)) {
+        if (p.status == 'ready' && p.attachment != null) {
+          readyAttachments.add(p.attachment!);
+        } else if (p.status == 'staged') {
+          final res = await _uploadPendingAttachment(convId, p);
+          if (_disposed) return;
+          if (res.status == 'ready' && res.attachment != null) {
+            readyAttachments.add(res.attachment!);
+          }
         }
       }
+
+      _pendingAttachments = [];
+      _clearSentDraft(
+        convId: convId,
+        clearNewChat: startedInNewChat,
+        clearComposer: _openSeq == startOpenSeq,
+      );
+
+      _clearUserStopped(convId);
+      _ws.ensureConnected();
+      _sendWs({
+        'type': 'send_prompt',
+        'conversationId': convId,
+        'content': text,
+        if (readyAttachments.isNotEmpty)
+          'attachments': readyAttachments.map((a) => a.toJson()).toList(),
+        'modelEntryId': _selectedModelId,
+        'permissionPolicy': _permissionPolicy.wire,
+        if (_thinkingLevel != null) 'thinkingLevel': _thinkingLevel!.wire,
+        'deliveryMode': deliveryMode,
+      });
+    } catch (_) {
+      if (!_disposed) {
+        _composerTextRevision++;
+        _notifyIfAlive(_composerNotifier);
+      }
+      rethrow;
+    } finally {
+      _sendingPrompt = false;
+      _notifyIfAlive(_composerNotifier);
     }
+  }
 
-    _pendingAttachments = [];
-    setComposerInput('', external: true);
-    _flushDraftsNow();
+  static bool _isStoppedProgressStep(String step) {
+    final normalized = step.trim().toLowerCase();
+    return normalized == 'stopped' ||
+        normalized == 'cancelled' ||
+        normalized == 'canceled';
+  }
 
-    _ws.ensureConnected();
-    _ws.send({
-      'type': 'send_prompt',
-      'conversationId': convId,
-      'content': text,
-      if (readyAttachments.isNotEmpty)
-        'attachments': readyAttachments.map((a) => a.toJson()).toList(),
-      'modelEntryId': _selectedModelId,
-      'permissionPolicy': _permissionPolicy.wire,
-      if (_thinkingLevel != null) 'thinkingLevel': _thinkingLevel!.wire,
-      'deliveryMode': deliveryMode,
-    });
+  static bool _isActiveSetupProgress(ContainerProgress? progress) {
+    if (progress == null) return false;
+    final normalized = progress.step.trim().toLowerCase();
+    return normalized != 'ready' &&
+        normalized != 'error' &&
+        !_isStoppedProgressStep(normalized);
+  }
+
+  static bool _isCancelledStopReason(String? reason) {
+    final normalized = reason?.trim().toLowerCase();
+    return normalized == 'cancelled' || normalized == 'canceled';
+  }
+
+  static bool _isCleanCancelError(String? error) {
+    if (error == null || error.trim().isEmpty) return true;
+    final lower = error.toLowerCase();
+    return lower.contains('connection closed') ||
+        lower.contains('acp connection') ||
+        lower.contains('aborted') ||
+        lower.contains('cancelled') ||
+        lower.contains('canceled');
+  }
+
+  SessionRuntimeState _stoppedRuntimeState(SessionRuntimeState state) {
+    return SessionRuntimeState(
+      conversationId: state.conversationId,
+      status: state.containerStatus == 'running' ? 'ready' : 'idle',
+      containerStatus: state.containerStatus,
+      progress: null,
+      modes: state.modes,
+      permissionPolicy: state.permissionPolicy,
+      thinkingLevel: state.thinkingLevel,
+      contextUsage: state.contextUsage,
+      notice: null,
+      error: null,
+    );
+  }
+
+  ChatMessage _stoppedMessage(
+    ChatMessage m, {
+    String? stopReason,
+    bool clearError = false,
+  }) {
+    return ChatMessage(
+      id: m.id,
+      conversationId: m.conversationId,
+      userId: m.userId,
+      role: m.role,
+      content: m.content,
+      attachments: m.attachments,
+      thought: m.thought,
+      blocks: m.blocks,
+      toolCalls: m.toolCalls,
+      plan: m.plan,
+      permissions: m.permissions,
+      trace: m.trace,
+      modelEntryId: m.modelEntryId,
+      modelDisplayName: m.modelDisplayName,
+      stopReason: stopReason ?? m.stopReason ?? 'cancelled',
+      error: clearError ? null : m.error,
+      isStreaming: false,
+      createdAt: m.createdAt,
+    );
+  }
+
+  void _setConversationRunning(String convId, bool running) {
+    final idx = _conversations.indexWhere((c) => c.id == convId);
+    if (idx < 0 || _conversations[idx].isRunning == running) return;
+    final next = List<Conversation>.of(_conversations);
+    next[idx] = next[idx].copyWith(isRunning: running);
+    _conversations = next;
+    _notifyIfAlive(_conversationsNotifier);
+  }
+
+  bool _clearSetupStateForConversation(String convId) {
+    var changed = false;
+    _progressClearTimer?.cancel();
+    _progressClearTimer = null;
+    if (convId == _activeConversationId && _containerProgress != null) {
+      _containerProgress = null;
+      changed = true;
+    }
+    final state = _runtimeState;
+    if (state != null && state.conversationId == convId) {
+      final needsReset = state.progress != null ||
+          (state.notice != null && state.notice!.isNotEmpty) ||
+          (state.error != null && state.error!.isNotEmpty) ||
+          state.status == 'streaming' ||
+          state.status == 'error' ||
+          state.status == 'starting' ||
+          state.status == 'connecting';
+      if (needsReset) {
+        _runtimeState = _stoppedRuntimeState(state);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   void cancelTurn() {
-    if (_activeConversationId.isEmpty) return;
-    _ws.send({
+    final convId = _activeConversationId;
+    if (convId.isEmpty) return;
+    _userStoppedConversations.add(convId);
+    _userStoppedAcknowledged.remove(convId);
+    _clearSetupStateForConversation(convId);
+    _flushPendingStreamUpdates(notify: false);
+    var messagesChanged = false;
+    final nextMessages = List<ChatMessage>.of(_messages);
+    for (var i = 0; i < nextMessages.length; i++) {
+      final m = nextMessages[i];
+      if (m.conversationId == convId && m.isStreaming) {
+        nextMessages[i] = _stoppedMessage(
+          m,
+          stopReason: m.stopReason ?? 'cancelled',
+          clearError: true,
+        );
+        messagesChanged = true;
+      }
+    }
+    if (messagesChanged) {
+      _messages = nextMessages;
+    }
+    _setConversationRunning(convId, false);
+    _lastIsStreaming = isStreaming;
+    _notifyIfAlive(_runtimeNotifier);
+    if (messagesChanged) {
+      _notifyIfAlive(_messagesNotifier);
+    }
+    _sendWs({
       'type': 'cancel_turn',
-      'conversationId': _activeConversationId,
+      'conversationId': convId,
     });
   }
 
@@ -1882,6 +2111,7 @@ class AppController extends ChangeNotifier {
     if (_disposed) return;
     await _api.deleteConversation(convId);
     if (_disposed) return;
+    _clearUserStopped(convId);
     _conversations = _conversations.where((c) => c.id != convId).toList();
     if (_activeConversationId == convId) {
       if (_conversations.isNotEmpty) {
@@ -1927,13 +2157,14 @@ class AppController extends ChangeNotifier {
     }
     if (prevUser == null) return;
     _streamBatcher.clear();
+    _clearUserStopped(_activeConversationId);
     _messages = await _api.truncateConversationMessages(
       _activeConversationId,
       assistantMsg.createdAt,
     );
     if (_disposed) return;
     _notifyMessagesChanged();
-    _ws.send({
+    _sendWs({
       'type': 'send_prompt',
       'conversationId': _activeConversationId,
       'content': prevUser.content,
@@ -1949,6 +2180,7 @@ class AppController extends ChangeNotifier {
   Future<void> editUserMessage(ChatMessage userMsg, String newText) async {
     if (_activeConversationId.isEmpty) return;
     _streamBatcher.clear();
+    _clearUserStopped(_activeConversationId);
     _messages = await _api.truncateConversationMessages(
       _activeConversationId,
       userMsg.createdAt,
@@ -2013,8 +2245,31 @@ class AppController extends ChangeNotifier {
       if (_disposed || _activeConversationId != convId) return;
       _flushPendingStreamUpdates(notify: false);
 
+      final userStopped = _userStoppedConversations.contains(convId);
+      final incomingMessages = userStopped
+          ? detail.messages
+              .asMap()
+              .entries
+              .map((entry) {
+                final m = entry.value;
+                final isTail = entry.key == detail.messages.length - 1;
+                if (m.isStreaming ||
+                    _isCancelledStopReason(m.stopReason) ||
+                    (m.error != null &&
+                        m.error!.isNotEmpty &&
+                        (isTail || _isCleanCancelError(m.error)))) {
+                  return _stoppedMessage(
+                    m,
+                    stopReason: m.stopReason ?? 'cancelled',
+                    clearError: true,
+                  );
+                }
+                return m;
+              })
+              .toList()
+          : detail.messages;
       final mergedMessages =
-          mergeMessagesWithLive(_messages, detail.messages, convId);
+          mergeMessagesWithLive(_messages, incomingMessages, convId);
       final messagesChanged = !_listsIdenticalOrEqual(_messages, mergedMessages);
       if (messagesChanged) {
         _messages = mergedMessages;
@@ -2034,8 +2289,18 @@ class AppController extends ChangeNotifier {
       }
 
       var runtimeChanged = false;
-      if (_runtimeState != detail.runtimeState) {
-        _runtimeState = detail.runtimeState;
+      final incomingRuntimeState =
+          (userStopped && detail.runtimeState != null)
+              ? _stoppedRuntimeState(detail.runtimeState!)
+              : detail.runtimeState;
+      if (_runtimeState != incomingRuntimeState) {
+        _runtimeState = incomingRuntimeState;
+        runtimeChanged = true;
+      }
+      if (userStopped && _containerProgress != null) {
+        _progressClearTimer?.cancel();
+        _progressClearTimer = null;
+        _containerProgress = null;
         runtimeChanged = true;
       }
       if (detail.contextUsage != null && _contextUsage != detail.contextUsage) {
@@ -2144,13 +2409,38 @@ class AppController extends ChangeNotifier {
             _notifyIfAlive(_runtimeNotifier);
           }
         }
-        _upsertConversation(nextConv);
+        final userStopped = _userStoppedConversations.contains(conv.id);
+        final effectiveConv = (userStopped && nextConv.isRunning)
+            ? nextConv.copyWith(isRunning: false)
+            : nextConv;
+        _upsertConversation(
+          effectiveConv,
+          allowClearRunning: userStopped,
+        );
         _notifyIfAlive(_conversationsNotifier);
         return;
 
       case 'conversation_running':
         final convId = msg['conversationId']?.toString() ?? '';
         final running = msg['running'] as bool? ?? false;
+        if (running) {
+          if (_userStoppedAcknowledged.contains(convId)) {
+            _clearUserStopped(convId);
+          } else if (_userStoppedConversations.contains(convId)) {
+            return;
+          }
+        } else if (_userStoppedConversations.contains(convId)) {
+          _userStoppedAcknowledged.add(convId);
+        }
+        if (!running &&
+            convId == _activeConversationId &&
+            _containerProgress != null &&
+            _containerProgress!.step != 'ready') {
+          _progressClearTimer?.cancel();
+          _progressClearTimer = null;
+          _containerProgress = null;
+          _notifyIfAlive(_runtimeNotifier);
+        }
         final idx = _conversations.indexWhere((c) => c.id == convId);
         if (idx < 0 && convId.isNotEmpty) {
           unawaited(syncFromBackground(quiet: true));
@@ -2163,12 +2453,32 @@ class AppController extends ChangeNotifier {
         return;
 
       case 'message_snapshot':
-        final incoming =
+        var incoming =
             ChatMessage.fromJson(msg['message'] as Map<String, dynamic>);
         if (incoming.conversationId != _activeConversationId) return;
         _flushPendingStreamUpdates(notify: false);
         final replace = msg['replace'] as bool? ?? false;
         final idx = _messages.indexWhere((m) => m.id == incoming.id);
+        if (incoming.role == 'user' && idx < 0 && _initialLoadCompleted) {
+          _clearUserStopped(incoming.conversationId);
+        }
+        if (_userStoppedConversations.contains(incoming.conversationId)) {
+          final existingMsg = idx >= 0 ? _messages[idx] : null;
+          final isLatestOrNew = idx < 0 ||
+              idx == _messages.length - 1 ||
+              (existingMsg?.isStreaming ?? false);
+          if (incoming.isStreaming ||
+              _isCancelledStopReason(incoming.stopReason) ||
+              (incoming.error != null &&
+                  incoming.error!.isNotEmpty &&
+                  (isLatestOrNew || _isCleanCancelError(incoming.error)))) {
+            incoming = _stoppedMessage(
+              incoming,
+              stopReason: incoming.stopReason ?? 'cancelled',
+              clearError: true,
+            );
+          }
+        }
         if (idx < 0) {
           if (_initialLoadCompleted) {
             _newMessageIds.add(incoming.id);
@@ -2192,9 +2502,17 @@ class AppController extends ChangeNotifier {
       case 'container_progress':
         final convId = msg['conversationId']?.toString();
         if (convId != _activeConversationId) return;
+        if (convId != null && _userStoppedConversations.contains(convId)) {
+          return;
+        }
         _progressClearTimer?.cancel();
         final progress =
             ContainerProgress.fromJson(msg['progress'] as Map<String, dynamic>);
+        if (_isStoppedProgressStep(progress.step)) {
+          _containerProgress = null;
+          _runtimeNotifier.notify();
+          return;
+        }
         _containerProgress = progress;
         if (progress.step == 'ready') {
           _progressClearTimer = Timer(const Duration(milliseconds: 1100), () {
@@ -2229,21 +2547,34 @@ class AppController extends ChangeNotifier {
         return;
 
       case 'session_state':
-        final state =
+        final rawState =
             SessionRuntimeState.fromJson(msg['state'] as Map<String, dynamic>);
-        if (state.conversationId != _activeConversationId) return;
+        if (rawState.conversationId != _activeConversationId) return;
+        final userStopped =
+            _userStoppedConversations.contains(rawState.conversationId);
+        final state = userStopped ? _stoppedRuntimeState(rawState) : rawState;
         _runtimeState = state;
         if (state.permissionPolicy != null &&
             !_inFlightPolicyWrites.containsKey(state.conversationId)) {
           _permissionPolicy = state.permissionPolicy!;
           _confirmedPermissionPolicy = state.permissionPolicy!;
         }
-        if (state.progress != null &&
-            state.progress!.step != 'ready' &&
-            state.progress!.step != 'error') {
+        if (userStopped) {
+          _progressClearTimer?.cancel();
+          _progressClearTimer = null;
+          _containerProgress = null;
+        } else if (_isActiveSetupProgress(state.progress)) {
           _containerProgress = state.progress;
-        } else if (state.status == 'ready' || state.status == 'streaming') {
+        } else if (_isStoppedProgressStep(state.progress?.step ?? '') ||
+            state.status == 'ready' ||
+            state.status == 'streaming' ||
+            state.status == 'idle' ||
+            state.status == 'cancelled' ||
+            state.status == 'canceled' ||
+            state.status == 'stopped') {
           if (_containerProgress != null && _containerProgress!.step != 'ready') {
+            _progressClearTimer?.cancel();
+            _progressClearTimer = null;
             _containerProgress = null;
           }
         }
@@ -2252,9 +2583,23 @@ class AppController extends ChangeNotifier {
         return;
 
       case 'message_created':
-        final incoming =
+        var incoming =
             ChatMessage.fromJson(msg['message'] as Map<String, dynamic>);
         if (incoming.conversationId != _activeConversationId) return;
+        final isNewMessage = !_messages.any((m) => m.id == incoming.id);
+        if (incoming.role == 'user' && isNewMessage) {
+          _clearUserStopped(incoming.conversationId);
+        }
+        if (_userStoppedConversations.contains(incoming.conversationId) &&
+            (incoming.isStreaming ||
+                _isCancelledStopReason(incoming.stopReason) ||
+                (incoming.error != null && incoming.error!.isNotEmpty))) {
+          incoming = _stoppedMessage(
+            incoming,
+            stopReason: incoming.stopReason ?? 'cancelled',
+            clearError: true,
+          );
+        }
         if (!_messages.any((m) => m.id == incoming.id)) {
           if (_initialLoadCompleted) {
             _newMessageIds.add(incoming.id);
@@ -2296,7 +2641,9 @@ class AppController extends ChangeNotifier {
         return;
 
       case 'turn_delta':
-        if (msg['conversationId']?.toString() != _activeConversationId) return;
+        final convId = msg['conversationId']?.toString() ?? '';
+        if (convId != _activeConversationId) return;
+        if (_userStoppedConversations.contains(convId)) return;
         final messageId = msg['messageId']?.toString() ?? '';
         final deltaType = msg['deltaType']?.toString() ?? 'text';
         final delta = msg['delta']?.toString() ?? '';
@@ -2309,7 +2656,9 @@ class AppController extends ChangeNotifier {
         return;
 
       case 'tool_call_update':
-        if (msg['conversationId']?.toString() != _activeConversationId) return;
+        final convId = msg['conversationId']?.toString() ?? '';
+        if (convId != _activeConversationId) return;
+        if (_userStoppedConversations.contains(convId)) return;
         final messageId = msg['messageId']?.toString() ?? '';
         final toolCall =
             ToolCallItem.fromJson(msg['toolCall'] as Map<String, dynamic>);
@@ -2367,7 +2716,9 @@ class AppController extends ChangeNotifier {
         return;
 
       case 'acp_trace':
-        if (msg['conversationId']?.toString() != _activeConversationId) return;
+        final convId = msg['conversationId']?.toString() ?? '';
+        if (convId != _activeConversationId) return;
+        if (_userStoppedConversations.contains(convId)) return;
         final messageId = msg['messageId']?.toString() ?? '';
         final entry =
             AcpTraceEntry.fromJson(msg['entry'] as Map<String, dynamic>);
@@ -2379,18 +2730,74 @@ class AppController extends ChangeNotifier {
         return;
 
       case 'turn_complete':
-        if (msg['conversationId']?.toString() != _activeConversationId) return;
+        final convId = msg['conversationId']?.toString() ?? '';
+        if (convId != _activeConversationId) return;
         _flushPendingStreamUpdates(notify: false);
         final messageId = msg['messageId']?.toString() ?? '';
-        _updateMessageAt(
-          messageId,
-          (m) => m.copyWith(
-            isStreaming: false,
-            stopReason: msg['stopReason']?.toString(),
-            error: msg['error']?.toString() ?? m.error,
-          ),
-        );
+        final stopReason = msg['stopReason']?.toString();
+        final rawError = msg['error']?.toString();
+        final userStopped = _userStoppedConversations.contains(convId);
+        final isCancelled = _isCancelledStopReason(stopReason);
+        final suppressError =
+            userStopped || (isCancelled && _isCleanCancelError(rawError));
+        if (userStopped || isCancelled) {
+          final runtimeChanged = _clearSetupStateForConversation(convId);
+          _setConversationRunning(convId, false);
+          if (runtimeChanged) {
+            _lastIsStreaming = isStreaming;
+            _notifyIfAlive(_runtimeNotifier);
+          }
+        } else if (_containerProgress != null &&
+            _containerProgress!.step != 'ready') {
+          _progressClearTimer?.cancel();
+          _progressClearTimer = null;
+          _containerProgress = null;
+          _notifyIfAlive(_runtimeNotifier);
+        }
+        if (messageId.isEmpty) {
+          if (userStopped || isCancelled) {
+            var changed = false;
+            final next = List<ChatMessage>.of(_messages);
+            for (var i = 0; i < next.length; i++) {
+              if (next[i].conversationId == convId && next[i].isStreaming) {
+                next[i] = _stoppedMessage(
+                  next[i],
+                  stopReason: stopReason ?? 'cancelled',
+                  clearError: true,
+                );
+                changed = true;
+              }
+            }
+            if (changed) _messages = next;
+          }
+        } else {
+          _updateMessageAt(
+            messageId,
+            (m) => suppressError
+                ? _stoppedMessage(
+                    m,
+                    stopReason: stopReason ?? m.stopReason ?? 'cancelled',
+                    clearError: true,
+                  )
+                : m.copyWith(
+                    isStreaming: false,
+                    stopReason: stopReason,
+                    error: rawError ?? m.error,
+                  ),
+          );
+        }
         _notifyMessagesChanged();
+        return;
+
+      case 'error':
+        final convId = msg['conversationId']?.toString() ?? _activeConversationId;
+        if (_userStoppedConversations.contains(convId) &&
+            convId == _activeConversationId) {
+          if (_clearSetupStateForConversation(convId)) {
+            _lastIsStreaming = isStreaming;
+            _notifyIfAlive(_runtimeNotifier);
+          }
+        }
         return;
 
       case 'device_registered':
@@ -2427,11 +2834,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void _upsertConversation(Conversation conv) {
+  void _upsertConversation(
+    Conversation conv, {
+    bool allowClearRunning = false,
+  }) {
     final idx = _conversations.indexWhere((c) => c.id == conv.id);
     final next = [..._conversations];
     if (idx >= 0) {
-      next[idx] = conv.copyWith(isRunning: conv.isRunning || next[idx].isRunning);
+      next[idx] = allowClearRunning
+          ? conv
+          : conv.copyWith(isRunning: conv.isRunning || next[idx].isRunning);
     } else {
       next.insert(0, conv);
     }

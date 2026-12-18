@@ -212,38 +212,55 @@ class _MessageItemViewState extends State<MessageItemView> {
     final screenW = MediaQuery.sizeOf(context).width;
     final maxWidth = screenW < 640 ? screenW * 0.88 : 540.0;
 
-    final content = Align(
-      alignment: Alignment.centerRight,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              if (_editing)
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: t.surface,
-                    borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: t.border),
-                  ),
-                  child: Column(
-                    children: [
-                      TextField(
-                        controller: _editCtrl,
-                        maxLines: 5,
-                        minLines: 2,
-                        style: TextStyle(fontSize: 15, color: t.text),
-                        decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          isDense: true,
-                        ),
+    final content = AnimatedSize(
+      duration: const Duration(milliseconds: 220),
+      curve: EnsembleSprings.appleEase,
+      alignment: Alignment.topRight,
+      child: _editing
+          ? Container(
+              key: const ValueKey('message-edit-box'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: t.surface,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: t.border),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    key: const ValueKey('message-edit-field'),
+                    controller: _editCtrl,
+                    autofocus: true,
+                    keyboardType: TextInputType.multiline,
+                    maxLines: 12,
+                    minLines: 1,
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: 1.5,
+                      color: t.text,
+                    ),
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 4,
                       ),
-                      const SizedBox(height: 10),
-                      Row(
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _editCtrl,
+                    builder: (context, val, _) {
+                      final canSave = val.text.trim().isNotEmpty;
+                      return Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
                           OutlinedButton(
+                            key: const ValueKey('message-edit-cancel'),
                             onPressed: () {
                               setState(() {
                                 _editing = false;
@@ -262,16 +279,19 @@ class _MessageItemViewState extends State<MessageItemView> {
                           ),
                           const SizedBox(width: 8),
                           FilledButton(
-                            onPressed: () {
-                              final txt = _editCtrl.text.trim();
-                              setState(() {
-                                _editing = false;
-                                _cachedBody = null;
-                              });
-                              if (txt.isNotEmpty) {
-                                widget.onEditUserMessage?.call(txt);
-                              }
-                            },
+                            key: const ValueKey('message-edit-save'),
+                            onPressed: canSave
+                                ? () {
+                                    final txt = _editCtrl.text.trim();
+                                    setState(() {
+                                      _editing = false;
+                                      _cachedBody = null;
+                                    });
+                                    if (txt.isNotEmpty) {
+                                      widget.onEditUserMessage?.call(txt);
+                                    }
+                                  }
+                                : null,
                             style: FilledButton.styleFrom(
                               backgroundColor: t.text,
                               foregroundColor: t.bg,
@@ -283,78 +303,91 @@ class _MessageItemViewState extends State<MessageItemView> {
                             ),
                           ),
                         ],
-                      ),
-                    ],
+                      );
+                    },
                   ),
-                )
-              else ...[
-                if (msg.attachments.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: 8,
-                      runSpacing: 8,
+                ],
+              ),
+            )
+          : Align(
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (msg.attachments.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final att in msg.attachments)
+                              _AttachmentCard(
+                                attachment: att,
+                                url: widget.resolveDownloadUrl(
+                                  msg.conversationId,
+                                  att.workspacePath,
+                                ),
+                                fetchBytes: widget.fetchBytes,
+                              ),
+                          ],
+                        ),
+                      ),
+                    if (msg.content.trim().isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 11,
+                        ),
+                        decoration: BoxDecoration(
+                          color: t.surface,
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        child: Text(
+                          msg.content,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            height: 1.55,
+                            color: t.text,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        for (final att in msg.attachments)
-                          _AttachmentCard(
-                            attachment: att,
-                            url: widget.resolveDownloadUrl(
-                              msg.conversationId,
-                              att.workspacePath,
-                            ),
-                            fetchBytes: widget.fetchBytes,
+                        _MiniActionButton(
+                          icon: _copied ? LucideIcons.check : LucideIcons.copy,
+                          tooltip: 'Copy',
+                          onTap: () => _copyText(msg.content),
+                        ),
+                        if (widget.onEditUserMessage != null)
+                          _MiniActionButton(
+                            icon: LucideIcons.pencil,
+                            tooltip: 'Edit message',
+                            onTap: () {
+                              _editCtrl.value = TextEditingValue(
+                                text: msg.content,
+                                selection: TextSelection.collapsed(
+                                  offset: msg.content.length,
+                                ),
+                              );
+                              setState(() {
+                                _editing = true;
+                                _cachedBody = null;
+                              });
+                            },
                           ),
                       ],
                     ),
-                  ),
-                if (msg.content.trim().isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 11,
-                    ),
-                    decoration: BoxDecoration(
-                      color: t.surface,
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Text(
-                      msg.content,
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        height: 1.55,
-                        color: t.text,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 4),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _MiniActionButton(
-                      icon: _copied ? LucideIcons.check : LucideIcons.copy,
-                      tooltip: 'Copy',
-                      onTap: () => _copyText(msg.content),
-                    ),
-                    if (widget.onEditUserMessage != null)
-                      _MiniActionButton(
-                        icon: LucideIcons.pencil,
-                        tooltip: 'Edit message',
-                        onTap: () {
-                          _editCtrl.text = msg.content;
-                          setState(() {
-                            _editing = true;
-                            _cachedBody = null;
-                          });
-                        },
-                      ),
                   ],
                 ),
-              ],
-            ],
-          ),
-        ),
-      );
+              ),
+            ),
+    );
     if (_playEntrance) {
       return SpringEntrance(
         offsetY: 8,
