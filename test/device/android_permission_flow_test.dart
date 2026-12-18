@@ -530,5 +530,65 @@ void main() {
 
       expect(controller2.isAttached('c_2'), isFalse);
     });
+
+    test('concurrent attaches show summary once and setAttached(false) cancels in-flight attach', () async {
+      final promptCompleter = Completer<bool>();
+      var summaryCalls = 0;
+
+      final flow = AndroidPermissionFlow(
+        readNotificationStatus: () async =>
+            const CapabilityStatus(CapabilityState.missing),
+        requestNotificationPermission: () async => false,
+        readCapabilityStatus: (_) async =>
+            const CapabilityStatus(CapabilityState.granted),
+        requestCapabilityPermission: (_) async {},
+        presentPrompt: (_) => promptCompleter.future,
+        presentSummary: (_, _) async {
+          summaryCalls++;
+        },
+      );
+
+      final sent = <Map<String, dynamic>>[];
+      final storage = await StorageService.create();
+      final controller = DeviceControlControllerImpl(
+        storage: storage,
+        sendWs: sent.add,
+        isWsConnected: () => true,
+        serverOriginProvider: () => Uri.parse('https://ensemble.example.com'),
+        sessionCookieProvider: () => null,
+        executor: _ScriptedAndroidExecutor(
+          statuses: {
+            for (final c in DeviceCapability.values)
+              c: const CapabilityStatus(CapabilityState.granted),
+          },
+        ),
+        platformOverride: DevicePlatform.android,
+        supportedOverride: true,
+        androidPermissionFlow: flow,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.setUser('u_1');
+      await controller.updateSettings(controller.settings.copyWith(enabled: true));
+      sent.clear();
+
+      final f1 = controller.setAttached('c_1', true);
+      final f2 = controller.setAttached('c_2', true);
+      await Future<void>.delayed(Duration.zero);
+
+      // Detach c_1 before the permission prompt finishes.
+      await controller.setAttached('c_1', false);
+
+      promptCompleter.complete(false);
+      await Future.wait([f1, f2]);
+
+      expect(controller.isAttached('c_1'), isFalse);
+      expect(controller.isAttached('c_2'), isTrue);
+      expect(
+        sent.where((m) => m['type'] == 'device_attach').map((m) => m['conversationId']).toList(),
+        ['c_2'],
+      );
+      expect(summaryCalls, 1);
+    });
   });
 }

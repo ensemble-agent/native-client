@@ -78,8 +78,9 @@ class DeviceControlControllerImpl extends DeviceControlController {
 
   bool _disposed = false;
   int _attachEpoch = 0;
+  final Map<String, int> _conversationAttachEpochs = <String, int>{};
   Future<void>? _refreshInFlight;
-  Future<AndroidPermissionFlowResult>? _androidPermissionFlowInFlight;
+  Future<_AttachPermissionRun>? _androidPermissionFlowInFlight;
   String? _userId;
   String _deviceId;
   DeviceControlSettings _settings;
@@ -365,11 +366,23 @@ class DeviceControlControllerImpl extends DeviceControlController {
       if (!_settings.enabled || !_supported) return;
       if (_attachedConversationIds.contains(conversationId)) return;
       final epoch = _attachEpoch;
+      final convEpoch = (_conversationAttachEpochs[conversationId] ?? 0) + 1;
+      _conversationAttachEpochs[conversationId] = convEpoch;
       await ensureInitialized();
-      if (_disposed || !_settings.enabled || epoch != _attachEpoch) return;
+      if (_disposed ||
+          !_settings.enabled ||
+          epoch != _attachEpoch ||
+          _conversationAttachEpochs[conversationId] != convEpoch) {
+        return;
+      }
 
-      final permResult = await _ensureAndroidPermissionsBeforeAttach();
-      if (_disposed || !_settings.enabled || epoch != _attachEpoch) return;
+      final permRun = await _ensureAndroidPermissionsBeforeAttach();
+      if (_disposed ||
+          !_settings.enabled ||
+          epoch != _attachEpoch ||
+          _conversationAttachEpochs[conversationId] != convEpoch) {
+        return;
+      }
 
       final added = _attachedConversationIds.add(conversationId);
       if (added && _isWsConnected() && _deviceId.isNotEmpty) {
@@ -385,14 +398,18 @@ class DeviceControlControllerImpl extends DeviceControlController {
       final flow = _effectiveAndroidPermissionFlow();
       if (added &&
           flow != null &&
-          permResult != null &&
-          permResult.hasMissingPermissions &&
+          permRun != null &&
+          !permRun.summaryShown &&
+          permRun.result.hasMissingPermissions &&
           !_disposed &&
           _settings.enabled &&
           epoch == _attachEpoch) {
-        await flow.presentMissingSummary(permResult);
+        permRun.summaryShown = true;
+        await flow.presentMissingSummary(permRun.result);
       }
     } else {
+      _conversationAttachEpochs[conversationId] =
+          (_conversationAttachEpochs[conversationId] ?? 0) + 1;
       final removed = _attachedConversationIds.remove(conversationId);
       _policy.clearConversationGrants(conversationId);
       for (final active in _activeCalls.values.toList()) {
@@ -475,7 +492,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     );
   }
 
-  Future<AndroidPermissionFlowResult?>
+  Future<_AttachPermissionRun?>
       _ensureAndroidPermissionsBeforeAttach() async {
     final flow = _effectiveAndroidPermissionFlow();
     if (flow == null) return null;
@@ -496,7 +513,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     }
   }
 
-  Future<AndroidPermissionFlowResult> _runAndroidPermissionFlow(
+  Future<_AttachPermissionRun> _runAndroidPermissionFlow(
     AndroidPermissionFlow flow,
   ) async {
     final epoch = _attachEpoch;
@@ -506,16 +523,26 @@ class DeviceControlControllerImpl extends DeviceControlController {
       shouldContinue: () =>
           !_disposed && _settings.enabled && epoch == _attachEpoch,
     );
+    final run = _AttachPermissionRun(result);
     if (_disposed || !_settings.enabled || epoch != _attachEpoch) {
-      return result;
+      return run;
     }
 
     final pendingRefresh = _refreshInFlight;
     if (pendingRefresh != null) {
       await pendingRefresh;
       if (_disposed || !_settings.enabled || epoch != _attachEpoch) {
-        return result;
+        return run;
       }
+      // refreshCapabilities() already refreshed _capabilityStatus and sent
+      // device_register if capabilities changed; avoid overwriting fresher state.
+      if (!_registered &&
+          _supported &&
+          _isWsConnected() &&
+          _deviceId.isNotEmpty) {
+        _sendRegister();
+      }
+      return run;
     }
 
     final preAssignSig = _grantedCapabilitiesSignature();
@@ -530,7 +557,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
       _sendRegister();
     }
     _safeNotifyListeners();
-    return result;
+    return run;
   }
 
   @override
@@ -1128,6 +1155,13 @@ class DeviceControlControllerImpl extends DeviceControlController {
     _currentActivity = null;
     super.dispose();
   }
+}
+
+class _AttachPermissionRun {
+  _AttachPermissionRun(this.result);
+
+  final AndroidPermissionFlowResult result;
+  bool summaryShown = false;
 }
 
 class _ActiveToolExecution {

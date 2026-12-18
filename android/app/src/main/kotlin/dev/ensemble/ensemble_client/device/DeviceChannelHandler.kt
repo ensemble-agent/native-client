@@ -34,6 +34,7 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
     private var pendingNotificationPermissionResult: ((Boolean) -> Unit)? = null
     private var pendingSettingsRequest: PendingSettingsRequest? = null
     private var activeDialog: AlertDialog? = null
+    private var activeDialogDismiss: (() -> Unit)? = null
     private var promptedNotificationsOnce = false
 
     init {
@@ -568,18 +569,25 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
         fun complete(accepted: Boolean) {
             if (resolved.compareAndSet(false, true)) {
                 activeDialog = null
+                activeDialogDismiss = null
                 result.success(accepted)
             }
         }
+        activeDialogDismiss = { complete(false) }
         val dialog = AlertDialog.Builder(act)
             .setTitle(title)
             .setMessage(message)
             .setPositiveButton(positiveLabel) { _, _ -> complete(true) }
             .setNegativeButton(negativeLabel) { _, _ -> complete(false) }
             .setOnCancelListener { complete(false) }
+            .setOnDismissListener { complete(false) }
             .create()
         activeDialog = dialog
-        dialog.show()
+        try {
+            dialog.show()
+        } catch (_: Throwable) {
+            complete(false)
+        }
     }
 
     private fun showPermissionSummaryDialog(
@@ -598,22 +606,31 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
         fun complete() {
             if (resolved.compareAndSet(false, true)) {
                 activeDialog = null
+                activeDialogDismiss = null
                 result.success(true)
             }
         }
+        activeDialogDismiss = { complete() }
         val dialog = AlertDialog.Builder(act)
             .setTitle(title)
             .setMessage(message)
             .setPositiveButton(buttonLabel) { _, _ -> complete() }
             .setOnCancelListener { complete() }
+            .setOnDismissListener { complete() }
             .create()
         activeDialog = dialog
-        dialog.show()
+        try {
+            dialog.show()
+        } catch (_: Throwable) {
+            complete()
+        }
     }
 
     private fun dismissActiveDialog() {
         val d = activeDialog
+        val dismissCb = activeDialogDismiss
         activeDialog = null
+        activeDialogDismiss = null
         if (d != null) {
             try {
                 if (d.isShowing) {
@@ -621,6 +638,7 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
                 }
             } catch (_: Throwable) {}
         }
+        dismissCb?.invoke()
     }
 
     private fun accessibilityMissingHint(): String {
