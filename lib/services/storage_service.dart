@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/ensemble_types.dart';
+import '../state/device_control_controller.dart';
 
 class StorageService {
   StorageService._(this._prefs, this._secure);
@@ -18,6 +20,8 @@ class StorageService {
   static const _keySelectedModelId = 'ensemble.selectedModelId';
   static const _keyModelsCache = 'ensemble.modelsCache';
   static const _keyAssistantConfigured = 'ensemble.assistantConfigured';
+  static const _keyDeviceId = 'ensemble.deviceId';
+  static const int maxDeviceActivityEntries = 500;
 
   static Future<StorageService> create() async {
     final prefs = await SharedPreferences.getInstance();
@@ -168,4 +172,88 @@ class StorageService {
   bool isAssistantConfigured() =>
       (_prefs.getBool(_keyAssistantConfigured) ?? false) &&
       (getServerUrl()?.isNotEmpty ?? false);
+
+  String? getDeviceId() {
+    final val = _prefs.getString(_keyDeviceId);
+    return (val != null && val.isNotEmpty) ? val : null;
+  }
+
+  Future<String> getOrCreateDeviceId() async {
+    final existing = getDeviceId();
+    if (existing != null) return existing;
+    final generated = _generateUuidV4();
+    await _prefs.setString(_keyDeviceId, generated);
+    return generated;
+  }
+
+  static String _generateUuidV4() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0F) | 0x40;
+    bytes[8] = (bytes[8] & 0x3F) | 0x80;
+    String hex(int start, int end) => bytes
+        .sublist(start, end)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return '${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
+  }
+
+  DeviceControlSettings getDeviceControlSettings(
+    String userId, {
+    String fallbackDeviceName = 'Device',
+  }) {
+    final raw = _prefs.getString('ensemble.deviceControlSettings.$userId');
+    if (raw == null || raw.isEmpty) {
+      return DeviceControlSettings.defaults(fallbackDeviceName);
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return DeviceControlSettings.fromJson(
+          decoded,
+          fallbackDeviceName: fallbackDeviceName,
+        );
+      }
+    } catch (_) {}
+    return DeviceControlSettings.defaults(fallbackDeviceName);
+  }
+
+  Future<void> saveDeviceControlSettings(
+    String userId,
+    DeviceControlSettings settings,
+  ) async {
+    await _prefs.setString(
+      'ensemble.deviceControlSettings.$userId',
+      jsonEncode(settings.toJson()),
+    );
+  }
+
+  List<DeviceActivityEntry> getDeviceActivityLog(String userId) {
+    final raw = _prefs.getString('ensemble.deviceActivityLog.$userId');
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map(
+              (m) => DeviceActivityEntry.fromJson(Map<String, dynamic>.from(m)),
+            )
+            .take(maxDeviceActivityEntries)
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<void> saveDeviceActivityLog(
+    String userId,
+    List<DeviceActivityEntry> entries,
+  ) async {
+    final capped = entries.take(maxDeviceActivityEntries).toList();
+    await _prefs.setString(
+      'ensemble.deviceActivityLog.$userId',
+      jsonEncode(capped.map((e) => e.toJson()).toList()),
+    );
+  }
 }
