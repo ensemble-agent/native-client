@@ -2,6 +2,7 @@ package dev.ensemble.ensemble_client.device
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -15,8 +16,15 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicBoolean
 
 class DeviceChannelHandler(private val appContext: Context) : MethodChannel.MethodCallHandler {
+
+    private data class PendingSettingsRequest(
+        val capability: String,
+        val result: MethodChannel.Result,
+        var sawPause: Boolean = false,
+    )
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val screenCaptureManager = ScreenCaptureManager(appContext)
@@ -24,7 +32,15 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
     private var boundMessenger: io.flutter.plugin.common.BinaryMessenger? = null
     private var channel: MethodChannel? = null
     private var pendingNotificationPermissionResult: ((Boolean) -> Unit)? = null
+    private var pendingSettingsRequest: PendingSettingsRequest? = null
+    private var activeDialog: AlertDialog? = null
     private var promptedNotificationsOnce = false
+
+    init {
+        screenCaptureManager.onProjectionStopped = {
+            notifyCapabilitiesChanged()
+        }
+    }
 
     fun bind(engine: FlutterEngine): MethodChannel {
         val messenger = engine.dartExecutor.binaryMessenger
@@ -42,9 +58,43 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
         activityRef = WeakReference(activity)
     }
 
+    fun onActivityPaused(activity: Activity) {
+        if (activityRef?.get() === activity) {
+            pendingSettingsRequest?.sawPause = true
+        }
+    }
+
+    fun onActivityResumed(activity: Activity) {
+        setActivity(activity)
+        val pending = pendingSettingsRequest
+        if (pending != null && pending.sawPause) {
+            pendingSettingsRequest = null
+            val granted = isCapabilityGranted(pending.capability)
+            pending.result.success(granted)
+        }
+        mainHandler.post {
+            channel?.invokeMethod("onAppResumed", null)
+        }
+    }
+
     fun clearActivity(activity: Activity) {
         if (activityRef?.get() === activity) {
+            dismissActiveDialog()
             activityRef = null
+            if (activity.isFinishing) {
+                val pendingSettings = pendingSettingsRequest
+                pendingSettingsRequest = null
+                pendingSettings?.result?.success(false)
+                val pendingNotif = pendingNotificationPermissionResult
+                pendingNotificationPermissionResult = null
+                pendingNotif?.invoke(false)
+            }
+        }
+    }
+
+    fun notifyCapabilitiesChanged() {
+        mainHandler.post {
+            channel?.invokeMethod("onCapabilitiesChanged", null)
         }
     }
 
@@ -139,6 +189,34 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             "requestCapability" -> {
                 val capability = call.argument<String>("capability") ?: ""
                 handleRequestCapability(capability, result)
+            }
+
+            "showPermissionPrompt" -> {
+                val capability = call.argument<String>("capability") ?: ""
+                val title = call.argument<String>("title") ?: ""
+                val message = call.argument<String>("message") ?: ""
+                val positiveLabel = call.argument<String>("positiveLabel") ?: "Continue"
+                val negativeLabel = call.argument<String>("negativeLabel") ?: "Skip"
+                showPermissionPromptDialog(
+                    capability = capability,
+                    title = title,
+                    message = message,
+                    positiveLabel = positiveLabel,
+                    negativeLabel = negativeLabel,
+                    result = result,
+                )
+            }
+
+            "showPermissionSummary" -> {
+                val title = call.argument<String>("title") ?: "Remote control active"
+                val message = call.argument<String>("message") ?: ""
+                val buttonLabel = call.argument<String>("buttonLabel") ?: "OK"
+                showPermissionSummaryDialog(
+                    title = title,
+                    message = message,
+                    buttonLabel = buttonLabel,
+                    result = result,
+                )
             }
 
             "screen_capture" -> {
@@ -377,6 +455,18 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
         }
     }
 
+    private fun isCapabilityGranted(capability: String): Boolean {
+        return when (capability) {
+            "screen" -> screenCaptureManager.hasMediaProjectionConsent() ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    EnsembleAccessibilityService.isEnabled(appContext))
+            "input", "uiTree" -> EnsembleAccessibilityService.isEnabled(appContext)
+            "apps" -> appContext.packageManager.canRequestPackageInstalls()
+            "notifications" -> hasPostNotificationsPermission()
+            else -> false
+        }
+    }
+
     private fun handleRequestCapability(capability: String, result: MethodChannel.Result) {
         when (capability) {
             "screen" -> {
@@ -397,22 +487,16 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             }
 
             "input", "uiTree" -> {
-                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivitySafe(intent)
-                result.success(true)
+                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                launchSettingsAndAwaitResume(capability, intent, result)
             }
 
             "apps" -> {
                 val intent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${appContext.packageName}"),
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivitySafe(intent)
-                result.success(true)
+                )
+                launchSettingsAndAwaitResume(capability, intent, result)
             }
 
             "notifications" -> {
@@ -424,6 +508,118 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             }
 
             else -> result.success(false)
+        }
+    }
+
+    private fun launchSettingsAndAwaitResume(
+        capability: String,
+        intent: Intent,
+        result: MethodChannel.Result,
+    ) {
+        val act = activityRef?.get()
+        if (act == null || act.isFinishing || act.isDestroyed) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivitySafe(intent)
+            result.success(false)
+            return
+        }
+        pendingSettingsRequest?.let { stale ->
+            pendingSettingsRequest = null
+            stale.result.success(false)
+        }
+        val pending = PendingSettingsRequest(capability, result, sawPause = false)
+        pendingSettingsRequest = pending
+        try {
+            act.startActivity(intent)
+        } catch (_: Throwable) {
+            try {
+                act.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:${appContext.packageName}")
+                    },
+                )
+            } catch (_: Throwable) {
+                if (pendingSettingsRequest === pending) {
+                    pendingSettingsRequest = null
+                }
+                result.success(false)
+            }
+        }
+    }
+
+    private fun showPermissionPromptDialog(
+        capability: String,
+        title: String,
+        message: String,
+        positiveLabel: String,
+        negativeLabel: String,
+        result: MethodChannel.Result,
+    ) {
+        if (capability == "notifications") {
+            promptedNotificationsOnce = true
+        }
+        val act = activityRef?.get()
+        if (act == null || act.isFinishing || act.isDestroyed) {
+            result.success(false)
+            return
+        }
+        dismissActiveDialog()
+        val resolved = AtomicBoolean(false)
+        fun complete(accepted: Boolean) {
+            if (resolved.compareAndSet(false, true)) {
+                activeDialog = null
+                result.success(accepted)
+            }
+        }
+        val dialog = AlertDialog.Builder(act)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(positiveLabel) { _, _ -> complete(true) }
+            .setNegativeButton(negativeLabel) { _, _ -> complete(false) }
+            .setOnCancelListener { complete(false) }
+            .create()
+        activeDialog = dialog
+        dialog.show()
+    }
+
+    private fun showPermissionSummaryDialog(
+        title: String,
+        message: String,
+        buttonLabel: String,
+        result: MethodChannel.Result,
+    ) {
+        val act = activityRef?.get()
+        if (act == null || act.isFinishing || act.isDestroyed) {
+            result.success(false)
+            return
+        }
+        dismissActiveDialog()
+        val resolved = AtomicBoolean(false)
+        fun complete() {
+            if (resolved.compareAndSet(false, true)) {
+                activeDialog = null
+                result.success(true)
+            }
+        }
+        val dialog = AlertDialog.Builder(act)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(buttonLabel) { _, _ -> complete() }
+            .setOnCancelListener { complete() }
+            .create()
+        activeDialog = dialog
+        dialog.show()
+    }
+
+    private fun dismissActiveDialog() {
+        val d = activeDialog
+        activeDialog = null
+        if (d != null) {
+            try {
+                if (d.isShowing) {
+                    d.dismiss()
+                }
+            } catch (_: Throwable) {}
         }
     }
 
@@ -450,6 +646,7 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
     }
 
     private fun requestPostNotifications(callback: (Boolean) -> Unit) {
+        promptedNotificationsOnce = true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPostNotificationsPermission()) {
             callback(true)
             return

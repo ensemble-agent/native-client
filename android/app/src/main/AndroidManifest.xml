@@ -100,7 +100,7 @@
     </application>
 
     <!-- QUERY_ALL_PACKAGES is intentionally omitted: package visibility for
-         app_launch is scoped to launchable apps (MAIN/LAUNCHER) and VIEW http/https. -->
+         app_launch is scoped to launchable apps (MAIN/LAUNCHER, MAIN/INFO) and VIEW http/https. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
@@ -109,6 +109,10 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.INFO" />
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />

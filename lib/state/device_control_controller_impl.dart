@@ -4,6 +4,8 @@ import 'dart:io';
 
 import '../models/device_protocol.dart';
 import '../services/device/android_device_executor.dart';
+import '../services/device/android_device_host.dart';
+import '../services/device/android_permission_flow.dart';
 import '../services/device/approval_policy.dart';
 import '../services/device/composite_executor.dart';
 import '../services/device/desktop_gui_executor.dart';
@@ -30,6 +32,8 @@ class DeviceControlControllerImpl extends DeviceControlController {
     String? fallbackDeviceName,
     Duration approvalTimeout = kDefaultApprovalTimeout,
     Duration outputCoalesceInterval = kDefaultOutputCoalesceInterval,
+    AndroidDeviceHost? androidDeviceHost,
+    AndroidPermissionFlow? androidPermissionFlow,
   })  : _storage = storage,
         _sendWs = sendWs,
         _isWsConnected = isWsConnected,
@@ -42,6 +46,8 @@ class DeviceControlControllerImpl extends DeviceControlController {
         _fallbackDeviceName = _resolveFallbackName(fallbackDeviceName),
         _approvalTimeout = approvalTimeout,
         _outputCoalesceInterval = outputCoalesceInterval,
+        _androidDeviceHost = androidDeviceHost ?? AndroidDeviceHost.instance,
+        _androidPermissionFlow = androidPermissionFlow,
         _deviceId = storage.getDeviceId() ?? '',
         _settings = DeviceControlSettings.defaults(
           _resolveFallbackName(fallbackDeviceName),
@@ -66,9 +72,14 @@ class DeviceControlControllerImpl extends DeviceControlController {
   final String _fallbackDeviceName;
   final Duration _approvalTimeout;
   final Duration _outputCoalesceInterval;
+  final AndroidDeviceHost _androidDeviceHost;
+  final AndroidPermissionFlow? _androidPermissionFlow;
   late final DeviceExecutor _executor;
 
   bool _disposed = false;
+  int _attachEpoch = 0;
+  Future<void>? _refreshInFlight;
+  Future<AndroidPermissionFlowResult>? _androidPermissionFlowInFlight;
   String? _userId;
   String _deviceId;
   DeviceControlSettings _settings;
@@ -206,6 +217,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
 
   Future<void> onSignedOut() async {
     if (_disposed) return;
+    _attachEpoch++;
     await _stopAllInternal(sendDetach: true);
     if (_disposed) return;
     if (_registered && _isWsConnected() && _deviceId.isNotEmpty) {
@@ -330,6 +342,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
     if (_disposed) return;
 
     if (!s.enabled) {
+      _attachEpoch++;
       await _stopAllInternal(sendDetach: true);
       if (_disposed) return;
       if ((wasEnabled || _registered) &&
@@ -350,6 +363,14 @@ class DeviceControlControllerImpl extends DeviceControlController {
     if (_disposed || conversationId.isEmpty) return;
     if (attached) {
       if (!_settings.enabled || !_supported) return;
+      if (_attachedConversationIds.contains(conversationId)) return;
+      final epoch = _attachEpoch;
+      await ensureInitialized();
+      if (_disposed || !_settings.enabled || epoch != _attachEpoch) return;
+
+      final permResult = await _ensureAndroidPermissionsBeforeAttach();
+      if (_disposed || !_settings.enabled || epoch != _attachEpoch) return;
+
       final added = _attachedConversationIds.add(conversationId);
       if (added && _isWsConnected() && _deviceId.isNotEmpty) {
         _sendWs(
@@ -360,6 +381,17 @@ class DeviceControlControllerImpl extends DeviceControlController {
         );
       }
       _safeNotifyListeners();
+
+      final flow = _effectiveAndroidPermissionFlow();
+      if (added &&
+          flow != null &&
+          permResult != null &&
+          permResult.hasMissingPermissions &&
+          !_disposed &&
+          _settings.enabled &&
+          epoch == _attachEpoch) {
+        await flow.presentMissingSummary(permResult);
+      }
     } else {
       final removed = _attachedConversationIds.remove(conversationId);
       _policy.clearConversationGrants(conversationId);
@@ -404,18 +436,101 @@ class DeviceControlControllerImpl extends DeviceControlController {
   @override
   Future<void> refreshCapabilities() async {
     if (_disposed) return;
-    final prevGranted = _grantedCapabilitiesSignature();
-    await _refreshCapabilitiesInternal();
-    if (_disposed) return;
+    final previous = _refreshInFlight;
+    if (previous != null) {
+      await previous;
+      if (_disposed) return;
+    }
+    final completer = Completer<void>();
+    _refreshInFlight = completer.future;
+    try {
+      final prevGranted = _grantedCapabilitiesSignature();
+      await _refreshCapabilitiesInternal();
+      if (_disposed) return;
+      final nextGranted = _grantedCapabilitiesSignature();
+      if (prevGranted != nextGranted &&
+          _settings.enabled &&
+          _supported &&
+          _isWsConnected() &&
+          _deviceId.isNotEmpty) {
+        _sendRegister();
+      }
+      _safeNotifyListeners();
+    } finally {
+      if (identical(_refreshInFlight, completer.future)) {
+        _refreshInFlight = null;
+      }
+      completer.complete();
+    }
+  }
+
+  AndroidPermissionFlow? _effectiveAndroidPermissionFlow() {
+    if (_androidPermissionFlow != null) return _androidPermissionFlow;
+    if (_platform != DevicePlatform.android || !_androidDeviceHost.isAndroid) {
+      return null;
+    }
+    return AndroidPermissionFlow.fromPlatform(
+      host: _androidDeviceHost,
+      executor: _executor,
+    );
+  }
+
+  Future<AndroidPermissionFlowResult?>
+      _ensureAndroidPermissionsBeforeAttach() async {
+    final flow = _effectiveAndroidPermissionFlow();
+    if (flow == null) return null;
+
+    final inFlight = _androidPermissionFlowInFlight;
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final future = _runAndroidPermissionFlow(flow);
+    _androidPermissionFlowInFlight = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_androidPermissionFlowInFlight, future)) {
+        _androidPermissionFlowInFlight = null;
+      }
+    }
+  }
+
+  Future<AndroidPermissionFlowResult> _runAndroidPermissionFlow(
+    AndroidPermissionFlow flow,
+  ) async {
+    final epoch = _attachEpoch;
+    final result = await flow.run(
+      _settings,
+      showSummary: false,
+      shouldContinue: () =>
+          !_disposed && _settings.enabled && epoch == _attachEpoch,
+    );
+    if (_disposed || !_settings.enabled || epoch != _attachEpoch) {
+      return result;
+    }
+
+    final pendingRefresh = _refreshInFlight;
+    if (pendingRefresh != null) {
+      await pendingRefresh;
+      if (_disposed || !_settings.enabled || epoch != _attachEpoch) {
+        return result;
+      }
+    }
+
+    final preAssignSig = _grantedCapabilitiesSignature();
+    _capabilityStatus = Map<DeviceCapability, CapabilityStatus>.from(
+      result.capabilityStatus,
+    );
     final nextGranted = _grantedCapabilitiesSignature();
-    if (prevGranted != nextGranted &&
-        _settings.enabled &&
+    if ((preAssignSig != nextGranted || !_registered) &&
         _supported &&
         _isWsConnected() &&
         _deviceId.isNotEmpty) {
       _sendRegister();
     }
     _safeNotifyListeners();
+    return result;
   }
 
   @override
@@ -429,6 +544,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
   @override
   Future<void> stopAll() async {
     if (_disposed) return;
+    _attachEpoch++;
     await _stopAllInternal(sendDetach: true);
     if (_disposed) return;
     _safeNotifyListeners();

@@ -12,11 +12,18 @@ class _RecordingDeviceControlController extends NoopDeviceControlController {
 
   final List<({String id, ApprovalDecision decision})> resolved = [];
   int stopAllCalls = 0;
+  int refreshCapabilitiesCalls = 0;
 
   @override
   void resolveApproval(String id, ApprovalDecision decision) {
     resolved.add((id: id, decision: decision));
     super.resolveApproval(id, decision);
+  }
+
+  @override
+  Future<void> refreshCapabilities() async {
+    refreshCapabilitiesCalls++;
+    await super.refreshCapabilities();
   }
 
   @override
@@ -48,8 +55,19 @@ void main() {
       CapabilityState.unsupported,
     );
     expect(await host.requestNotificationCapability(), isFalse);
+    expect(
+      await host.showPermissionPrompt(
+        capability: 'screen',
+        title: 'Screen',
+        message: 'Explain',
+      ),
+      isFalse,
+    );
+    await host.showPermissionSummary(title: 'Summary', message: 'Off');
     expect(await host.notificationActions.isEmpty, isTrue);
     expect(await host.approvalActions.isEmpty, isTrue);
+    expect(await host.appResumed.isEmpty, isTrue);
+    expect(await host.capabilitiesChanged.isEmpty, isTrue);
   });
 
   test('foreground methods and notification permission forward to channel', () async {
@@ -290,5 +308,65 @@ void main() {
     );
     await Future<void>.delayed(Duration.zero);
     expect(controller.stopAllCalls, 1);
+
+    // onAppResumed and onCapabilitiesChanged trigger controller.refreshCapabilities()
+    await messenger.handlePlatformMessage(
+      channel.name,
+      codec.encodeMethodCall(const MethodCall('onAppResumed')),
+      (_) {},
+    );
+    await messenger.handlePlatformMessage(
+      channel.name,
+      codec.encodeMethodCall(const MethodCall('onCapabilitiesChanged')),
+      (_) {},
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.refreshCapabilitiesCalls, 2);
+  });
+
+  test('showPermissionPrompt and showPermissionSummary forward to channel', () async {
+    final recorded = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      recorded.add(call);
+      if (call.method == 'showPermissionPrompt') {
+        return true;
+      }
+      return null;
+    });
+
+    final host = AndroidDeviceHost(channel: channel, isAndroid: true);
+    addTearDown(host.dispose);
+
+    final accepted = await host.showPermissionPrompt(
+      capability: 'accessibility',
+      title: 'Enable Accessibility',
+      message: 'Allow taps and UI tree.',
+      positiveLabel: 'Open Settings',
+      negativeLabel: 'Skip',
+    );
+    expect(accepted, isTrue);
+
+    await host.showPermissionSummary(
+      title: 'Remote control active',
+      message: 'Screen capture is off.',
+      buttonLabel: 'OK',
+    );
+
+    expect(recorded.map((c) => c.method).toList(), [
+      'showPermissionPrompt',
+      'showPermissionSummary',
+    ]);
+    expect(recorded[0].arguments, {
+      'capability': 'accessibility',
+      'title': 'Enable Accessibility',
+      'message': 'Allow taps and UI tree.',
+      'positiveLabel': 'Open Settings',
+      'negativeLabel': 'Skip',
+    });
+    expect(recorded[1].arguments, {
+      'title': 'Remote control active',
+      'message': 'Screen capture is off.',
+      'buttonLabel': 'OK',
+    });
   });
 }

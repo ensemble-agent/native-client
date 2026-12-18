@@ -18,6 +18,7 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import dev.ensemble.ensemble_client.EnsembleApplication
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -54,6 +55,9 @@ class EnsembleAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        try {
+            EnsembleApplication.deviceChannelHandler(applicationContext).notifyCapabilitiesChanged()
+        } catch (_: Throwable) {}
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -69,6 +73,9 @@ class EnsembleAccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
         }
+        try {
+            EnsembleApplication.deviceChannelHandler(applicationContext).notifyCapabilitiesChanged()
+        } catch (_: Throwable) {}
         return super.onUnbind(intent)
     }
 

@@ -154,9 +154,14 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        EnsembleApplication.deviceChannelHandler(applicationContext).setActivity(this)
+        EnsembleApplication.deviceChannelHandler(applicationContext).onActivityResumed(this)
         enableHighRefreshRate()
         hookFlutterSurfaceView()
+    }
+
+    override fun onPause() {
+        EnsembleApplication.deviceChannelHandler(applicationContext).onActivityPaused(this)
+        super.onPause()
     }
 
     private fun resolveActiveDisplay(): Display? {
