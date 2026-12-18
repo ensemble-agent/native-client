@@ -755,6 +755,7 @@ class AppController extends ChangeNotifier {
     if (_disposed || _user == null) return;
     _ws.ensureConnected();
     final versionsAtStart = Map<String, int>.of(_localPolicyVersion);
+    final inFlightAtStart = Set<String>.of(_inFlightPolicyWrites.keys);
     try {
       final list = await _api.fetchConversations();
       if (_disposed) return;
@@ -763,11 +764,15 @@ class AppController extends ChangeNotifier {
         final prev = byId[c.id];
         var resolved =
             prev != null && prev.isRunning ? c.copyWith(isRunning: true) : c;
-        if (prev != null &&
-            ((_localPolicyVersion[c.id] ?? 0) !=
-                    (versionsAtStart[c.id] ?? 0) ||
-                _inFlightPolicyWrites.containsKey(c.id))) {
-          resolved = resolved.copyWith(permissionPolicy: prev.permissionPolicy);
+        final policyGuarded = inFlightAtStart.contains(c.id) ||
+            (_localPolicyVersion[c.id] ?? 0) != (versionsAtStart[c.id] ?? 0) ||
+            _inFlightPolicyWrites.containsKey(c.id);
+        if (policyGuarded) {
+          final preservedPolicy = prev?.permissionPolicy ??
+              (c.id == _activeConversationId ? _permissionPolicy : null);
+          if (preservedPolicy != null) {
+            resolved = resolved.copyWith(permissionPolicy: preservedPolicy);
+          }
         }
         return (prev != null && prev == resolved) ? prev : resolved;
       }).toList();
@@ -1257,11 +1262,17 @@ class AppController extends ChangeNotifier {
 
   void _applyConversationPolicyIfCurrent(
     Conversation conv,
-    int capturedVersion,
-  ) {
+    int capturedVersion, {
+    bool policyFieldOnly = false,
+  }) {
     if (_disposed) return;
     if ((_localPolicyVersion[conv.id] ?? 0) != capturedVersion) return;
-    _upsertConversation(conv);
+    final existing =
+        _conversations.where((c) => c.id == conv.id).firstOrNull;
+    final nextConv = (policyFieldOnly && existing != null)
+        ? existing.copyWith(permissionPolicy: conv.permissionPolicy)
+        : conv;
+    _upsertConversation(nextConv);
     _notifyIfAlive(_conversationsNotifier);
     if (_activeConversationId == conv.id) {
       _confirmedPermissionPolicy = conv.permissionPolicy;
@@ -1273,6 +1284,7 @@ class AppController extends ChangeNotifier {
     required String targetConvId,
     required PermissionPolicy previousPolicy,
     required Future<Conversation> Function() sendPatch,
+    bool policyFieldOnly = false,
   }) async {
     final version = (_localPolicyVersion[targetConvId] ?? 0) + 1;
     _localPolicyVersion[targetConvId] = version;
@@ -1315,10 +1327,18 @@ class AppController extends ChangeNotifier {
     }
 
     if (updated != null) {
-      _applyConversationPolicyIfCurrent(updated, version);
+      _applyConversationPolicyIfCurrent(
+        updated,
+        version,
+        policyFieldOnly: policyFieldOnly,
+      );
     }
 
     if (remaining <= 0) {
+      // Bump version when the burst settles so any read started while a write
+      // was in flight cannot overwrite the settled state (#69).
+      _localPolicyVersion[targetConvId] =
+          (_localPolicyVersion[targetConvId] ?? 0) + 1;
       final hadOverlap = _burstHadOverlap.remove(targetConvId) ?? false;
       final best = _burstBestConv.remove(targetConvId);
       if (hadOverlap || failed) {
@@ -1338,7 +1358,16 @@ class AppController extends ChangeNotifier {
           if ((_localPolicyVersion[targetConvId] ?? 0) == refetchVersion &&
               !_inFlightPolicyWrites.containsKey(targetConvId)) {
             if (best != null) {
-              _upsertConversation(best.conv);
+              final existing = _conversations
+                  .where((c) => c.id == targetConvId)
+                  .firstOrNull;
+              _upsertConversation(
+                (policyFieldOnly && existing != null)
+                    ? existing.copyWith(
+                        permissionPolicy: best.conv.permissionPolicy,
+                      )
+                    : best.conv,
+              );
               _notifyIfAlive(_conversationsNotifier);
               if (_activeConversationId == targetConvId) {
                 _confirmedPermissionPolicy = best.conv.permissionPolicy;
@@ -1456,6 +1485,7 @@ class AppController extends ChangeNotifier {
       await _runPolicyPatch(
         targetConvId: targetConvId,
         previousPolicy: previousPolicy,
+        policyFieldOnly: true,
         sendPatch: () => _api.patchConversation(
           targetConvId,
           permissionPolicy: clamped,
@@ -1932,6 +1962,7 @@ class AppController extends ChangeNotifier {
   Future<void> _syncConversationQuietly(String convId) async {
     if (_disposed || convId.isEmpty || _activeConversationId != convId) return;
     final syncVersion = _localPolicyVersion[convId] ?? 0;
+    final syncHadInFlight = _inFlightPolicyWrites.containsKey(convId);
     try {
       final detail = await _api.fetchConversationDetail(convId);
       if (_disposed || _activeConversationId != convId) return;
@@ -1966,13 +1997,22 @@ class AppController extends ChangeNotifier {
         _contextUsage = detail.contextUsage;
         runtimeChanged = true;
       }
-      if ((_localPolicyVersion[convId] ?? 0) == syncVersion &&
-          !_inFlightPolicyWrites.containsKey(convId)) {
-        final prevConv = activeConversation;
-        if (prevConv != detail.conversation) {
-          _upsertConversation(detail.conversation);
-          _notifyIfAlive(_conversationsNotifier);
-        }
+      final canApplyPolicy =
+          (_localPolicyVersion[convId] ?? 0) == syncVersion &&
+          !syncHadInFlight &&
+          !_inFlightPolicyWrites.containsKey(convId);
+      final prevConv = activeConversation;
+      final nextConv = canApplyPolicy
+          ? detail.conversation
+          : detail.conversation.copyWith(
+              permissionPolicy:
+                  prevConv?.permissionPolicy ?? _permissionPolicy,
+            );
+      if (prevConv != nextConv) {
+        _upsertConversation(nextConv);
+        _notifyIfAlive(_conversationsNotifier);
+      }
+      if (canApplyPolicy) {
         _confirmedPermissionPolicy = detail.conversation.permissionPolicy;
         if (_permissionPolicy != detail.conversation.permissionPolicy) {
           _permissionPolicy = detail.conversation.permissionPolicy;
@@ -2041,17 +2081,25 @@ class AppController extends ChangeNotifier {
       case 'conversation_updated':
         final conv =
             Conversation.fromJson(msg['conversation'] as Map<String, dynamic>);
-        if (_inFlightPolicyWrites.containsKey(conv.id)) {
-          return;
-        }
-        if (conv.id == _activeConversationId) {
+        final canApplyPolicy = !_inFlightPolicyWrites.containsKey(conv.id);
+        final existing =
+            _conversations.where((c) => c.id == conv.id).firstOrNull;
+        final nextConv = canApplyPolicy
+            ? conv
+            : conv.copyWith(
+                permissionPolicy: existing?.permissionPolicy ??
+                    (conv.id == _activeConversationId
+                        ? (_confirmedPermissionPolicy ?? _permissionPolicy)
+                        : conv.permissionPolicy),
+              );
+        if (canApplyPolicy && conv.id == _activeConversationId) {
           _confirmedPermissionPolicy = conv.permissionPolicy;
           if (_permissionPolicy != conv.permissionPolicy) {
             _permissionPolicy = conv.permissionPolicy;
             _notifyIfAlive(_runtimeNotifier);
           }
         }
-        _upsertConversation(conv);
+        _upsertConversation(nextConv);
         _notifyIfAlive(_conversationsNotifier);
         return;
 

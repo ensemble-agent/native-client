@@ -899,6 +899,12 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
       'c2': PermissionPolicy.autoRead,
     };
     final serverModel = <String, String>{'c1': 'm1', 'c2': 'm1'};
+    final serverTitle = <String, String>{'c1': 'Chat c1', 'c2': 'Chat c2'};
+    final serverPinned = <String, bool>{'c1': false, 'c2': false};
+    final serverThinking = <String, ThinkingLevel>{
+      'c1': ThinkingLevel.low,
+      'c2': ThinkingLevel.low,
+    };
     final inFlightOps = <Future<void>>[];
 
     Future<void> delayTicks(int ticks) async {
@@ -925,6 +931,9 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
       if (modelEntryId != null) {
         serverModel[id] = modelEntryId;
       }
+      if (thinkingLevel != null) {
+        serverThinking[id] = thinkingLevel;
+      }
       if (permissionPolicy != null) {
         // Occasionally clamp server-side to simulate maxPermissionPolicy restrictions.
         serverPolicy[id] = (permissionPolicy == PermissionPolicy.autoAll &&
@@ -935,10 +944,12 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
       final snapshot = Conversation(
         id: id,
         userId: 'u1',
-        title: 'Chat $id',
+        title: serverTitle[id]!,
         modelEntryId: serverModel[id]!,
         permissionPolicy: serverPolicy[id]!,
+        thinkingLevel: serverThinking[id],
         containerStatus: 'none',
+        pinned: serverPinned[id]!,
         createdAt: 1,
         updatedAt: 2,
       );
@@ -950,10 +961,12 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
       final snapshot = Conversation(
         id: id,
         userId: 'u1',
-        title: 'Chat $id',
+        title: serverTitle[id]!,
         modelEntryId: serverModel[id]!,
         permissionPolicy: serverPolicy[id]!,
+        thinkingLevel: serverThinking[id],
         containerStatus: 'none',
+        pinned: serverPinned[id]!,
         createdAt: 1,
         updatedAt: 2,
       );
@@ -972,10 +985,12 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
           Conversation(
             id: id,
             userId: 'u1',
-            title: 'Chat $id',
+            title: serverTitle[id]!,
             modelEntryId: serverModel[id]!,
             permissionPolicy: serverPolicy[id]!,
+            thinkingLevel: serverThinking[id],
             containerStatus: 'none',
+            pinned: serverPinned[id]!,
             createdAt: 1,
             updatedAt: 2,
           ),
@@ -1002,9 +1017,11 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
         'conversation': {
           'id': id,
           'userId': 'u1',
-          'title': 'Chat $id',
+          'title': serverTitle[id],
           'modelEntryId': serverModel[id],
           'permissionPolicy': serverPolicy[id]!.wire,
+          'thinkingLevel': serverThinking[id]!.wire,
+          'pinned': serverPinned[id],
           'containerStatus': 'none',
           'createdAt': 1,
           'updatedAt': 1,
@@ -1029,7 +1046,7 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     ];
 
     for (var i = 0; i < 200; i++) {
-      final op = rng.nextInt(10);
+      final op = rng.nextInt(12);
       if (op < 5) {
         inFlightOps.add(
           ctrl.setPermissionPolicy(policies[rng.nextInt(policies.length)]),
@@ -1037,10 +1054,38 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
       } else if (op < 7) {
         inFlightOps.add(ctrl.selectModel(models[rng.nextInt(models.length)]));
       } else if (op < 9) {
+        // Occasionally mutate server non-policy fields before/during sync.
+        final target = rng.nextBool() ? 'c1' : 'c2';
+        if (rng.nextBool()) {
+          serverTitle[target] = 'Title $i';
+          serverPinned[target] = rng.nextBool();
+        }
         inFlightOps.add(ctrl.syncFromBackground(quiet: true));
-      } else {
+      } else if (op < 11) {
         final target = rng.nextBool() ? 'c1' : 'c2';
         inFlightOps.add(ctrl.openConversation(target));
+      } else {
+        // Inject WS conversation_updated with updated non-policy fields (and possibly stale policy).
+        final target = rng.nextBool() ? 'c1' : 'c2';
+        serverTitle[target] = 'WS Title $i';
+        serverPinned[target] = !serverPinned[target]!;
+        serverThinking[target] =
+            rng.nextBool() ? ThinkingLevel.high : ThinkingLevel.low;
+        ctrl.handleWsMessageForTest({
+          'type': 'conversation_updated',
+          'conversation': {
+            'id': target,
+            'userId': 'u1',
+            'title': serverTitle[target],
+            'modelEntryId': serverModel[target],
+            'permissionPolicy': serverPolicy[target]!.wire,
+            'thinkingLevel': serverThinking[target]!.wire,
+            'pinned': serverPinned[target],
+            'containerStatus': 'none',
+            'createdAt': 1,
+            'updatedAt': 2,
+          },
+        });
       }
 
       if (rng.nextInt(3) == 0) {
@@ -1063,6 +1108,8 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     }
 
     await Future.wait(inFlightOps);
+    // Final sync reconciles any non-policy fields that arrived out of order during concurrent open/patch.
+    await ctrl.syncFromBackground(quiet: true);
     expect(ctrl.permissionPolicy, serverPolicy[ctrl.activeConversationId]);
     expect(
       ctrl.activeConversation?.permissionPolicy,
@@ -1070,6 +1117,301 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     );
     for (final c in ctrl.conversations) {
       expect(c.permissionPolicy, serverPolicy[c.id]);
+      expect(c.title, serverTitle[c.id]);
+      expect(c.pinned, serverPinned[c.id]);
+      expect(c.thinkingLevel, serverThinking[c.id]);
+    }
+  });
+
+  test('AppController #69 liveness (sync/list started during in-flight patch) and #70 collateral non-policy fields', () async {
+    Future<void> pumpMicrotasks() async {
+      for (var i = 0; i < 8; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    Conversation conv(
+      String id,
+      PermissionPolicy p, {
+      String title = 'Old title',
+      String model = 'm1',
+      ThinkingLevel thinking = ThinkingLevel.low,
+      bool pinned = false,
+    }) =>
+        Conversation(
+          id: id,
+          userId: 'u1',
+          title: title,
+          modelEntryId: model,
+          permissionPolicy: p,
+          thinkingLevel: thinking,
+          containerStatus: 'none',
+          pinned: pinned,
+          createdAt: 1,
+          updatedAt: 2,
+        );
+
+    ConversationDetailResponse detail(
+      String id,
+      PermissionPolicy p, {
+      String title = 'Old title',
+      String model = 'm1',
+      ThinkingLevel thinking = ThinkingLevel.low,
+      bool pinned = false,
+      List<ChatMessage> messages = const [],
+    }) =>
+        ConversationDetailResponse(
+          conversation: conv(
+            id,
+            p,
+            title: title,
+            model: model,
+            thinking: thinking,
+            pinned: pinned,
+          ),
+          messages: messages,
+          runtimeState: null,
+          artifacts: const [],
+        );
+
+    Future<AppController> makeCtrl(_FakePatchApiClient api) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final ctrl = AppController(storage: storage, apiClient: api);
+      ctrl.setSessionForTest(
+        user: const UserPublic(
+          id: 'u1',
+          username: 't',
+          email: 't@example.com',
+          role: 'user',
+          createdAt: 1,
+        ),
+        activeConversationId: 'c1',
+      );
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'Old title',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'ask',
+          'thinkingLevel': 'low',
+          'pinned': false,
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+      return ctrl;
+    }
+
+    // 1. #69 quiet sync started during in-flight patch: stale detail must not overwrite settled patch.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      final lists = <Completer<List<Conversation>>>[];
+      final details = <Completer<ConversationDetailResponse>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      api.onFetchConversations = () {
+        final c = Completer<List<Conversation>>();
+        lists.add(c);
+        return c.future;
+      };
+      api.onFetchDetail = (_) {
+        final c = Completer<ConversationDetailResponse>();
+        details.add(c);
+        return c.future;
+      };
+
+      final patch = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final sync = ctrl.syncFromBackground(quiet: true);
+      await pumpMicrotasks();
+      lists.single.complete([conv('c1', PermissionPolicy.ask)]);
+      await pumpMicrotasks();
+      expect(details.length, 1);
+
+      patches.single.complete(conv('c1', PermissionPolicy.autoAll));
+      await patch;
+
+      details.single.complete(detail('c1', PermissionPolicy.ask));
+      await sync;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+      expect(
+        ctrl.conversations.firstWhere((c) => c.id == 'c1').permissionPolicy,
+        PermissionPolicy.autoAll,
+      );
+    }
+
+    // 2. #69 syncFromBackground list started during in-flight patch: stale list must not overwrite settled patch.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      final lists = <Completer<List<Conversation>>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      api.onFetchConversations = () {
+        final c = Completer<List<Conversation>>();
+        lists.add(c);
+        return c.future;
+      };
+
+      final patch = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final sync = ctrl.syncFromBackground(quiet: true);
+      await pumpMicrotasks();
+      patches.single.complete(conv('c1', PermissionPolicy.autoAll));
+      await patch;
+
+      lists.single.complete([conv('c1', PermissionPolicy.ask)]);
+      await sync;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+      expect(
+        ctrl.conversations.firstWhere((c) => c.id == 'c1').permissionPolicy,
+        PermissionPolicy.autoAll,
+      );
+    }
+
+    // 3. #70 quiet sync keeps non-policy fields and messages when policy version changed.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      final lists = <Completer<List<Conversation>>>[];
+      final details = <Completer<ConversationDetailResponse>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      api.onFetchConversations = () {
+        final c = Completer<List<Conversation>>();
+        lists.add(c);
+        return c.future;
+      };
+      api.onFetchDetail = (_) {
+        final c = Completer<ConversationDetailResponse>();
+        details.add(c);
+        return c.future;
+      };
+
+      final sync = ctrl.syncFromBackground(quiet: true);
+      await pumpMicrotasks();
+      lists.single.complete([conv('c1', PermissionPolicy.ask)]);
+      await pumpMicrotasks();
+
+      final patch = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      patches.single.complete(conv('c1', PermissionPolicy.autoAll));
+      await patch;
+
+      const msg = ChatMessage(
+        id: 'm-new',
+        conversationId: 'c1',
+        userId: 'u1',
+        role: 'assistant',
+        content: 'hello',
+        createdAt: 3,
+      );
+      details.single.complete(
+        detail(
+          'c1',
+          PermissionPolicy.ask,
+          title: 'Detail title',
+          pinned: true,
+          model: 'm2',
+          thinking: ThinkingLevel.high,
+          messages: const [msg],
+        ),
+      );
+      await sync;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.messages.any((m) => m.id == 'm-new'), isTrue);
+      expect(ctrl.activeConversation?.title, 'Detail title');
+      expect(ctrl.activeConversation?.pinned, isTrue);
+      expect(ctrl.activeConversation?.modelEntryId, 'm2');
+      expect(ctrl.activeConversation?.thinkingLevel, ThinkingLevel.high);
+    }
+
+    // 4. #70 WS conversation_updated during in-flight policy write keeps non-policy fields.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+
+      final patch = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'WS title',
+          'modelEntryId': 'm2',
+          'permissionPolicy': 'ask',
+          'thinkingLevel': 'high',
+          'pinned': true,
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 2,
+        },
+      });
+      expect(ctrl.activeConversation?.title, 'WS title');
+      expect(ctrl.activeConversation?.pinned, isTrue);
+      expect(ctrl.activeConversation?.modelEntryId, 'm2');
+      expect(ctrl.activeConversation?.thinkingLevel, ThinkingLevel.high);
+
+      patches.single.complete(conv('c1', PermissionPolicy.autoAll));
+      await patch;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.title, 'WS title');
+      expect(ctrl.activeConversation?.pinned, isTrue);
+      expect(ctrl.activeConversation?.modelEntryId, 'm2');
+      expect(ctrl.activeConversation?.thinkingLevel, ThinkingLevel.high);
     }
   });
 
