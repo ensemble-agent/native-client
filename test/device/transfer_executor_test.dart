@@ -190,6 +190,18 @@ void main() {
         'https://user:pass@ensemble.example.com/api/device-transfers/$token',
         '/api/device-transfers/../$token',
         '/api/device-transfers/%2e%2e/$token',
+        '/api/device-transfers/..%2f..%2fadmin',
+        '/api/device-transfers/%2e%2e%2fsecret',
+        '/api/device-transfers/$token%2fsub',
+        '/api/device-transfers/$token%2Fsub',
+        '/api/device-transfers/$token%5csub',
+        '/api/device-transfers/$token/extra',
+        '/api/device-transfers/',
+        '/api/device-transfers/$token.dot',
+        '/api/other/$token',
+        'https://ensemble.example.com/api/device-transfers/%2e%2e%2f$token',
+        'https://ensemble.example.com/api/device-transfers/..%2f$token',
+        'https://ensemble.example.com/api/other/$token',
         r'/api\device-transfers/' + token,
       ];
 
@@ -657,6 +669,201 @@ void main() {
         throwsA(isA<TarPathException>()),
       );
       expect(await File('${outside.path}/pwn.txt').exists(), isFalse);
+    });
+
+    test('overwrite merge preflights all entries before committing (#78)', () async {
+      // Case 1: earlier valid file + later symlink parent escape.
+      final outside = await Directory('${tempDir.path}/outside_78').create();
+      final dest1 = await Directory('${tempDir.path}/dest_78_link').create();
+      await File('${dest1.path}/existing.txt').writeAsString('keep');
+      await Link('${dest1.path}/z_escape').create(outside.path);
+
+      final linkTar = _buildRawTar([
+        (
+          name: 'a_ok.txt',
+          typeFlag: 0x30,
+          data: utf8.encode('should-not-commit'),
+          prefix: null,
+          corruptChecksum: false,
+          sizeOverride: null,
+          gnuMagic: false,
+        ),
+        (
+          name: 'z_escape/pwn.txt',
+          typeFlag: 0x30,
+          data: utf8.encode('nope'),
+          prefix: null,
+          corruptChecksum: false,
+          sizeOverride: null,
+          gnuMagic: false,
+        ),
+      ]);
+
+      await expectLater(
+        () => extractTarStream(
+          Stream.value(linkTar),
+          dest1.path,
+          overwrite: true,
+          maxBytes: 64 * 1024,
+        ),
+        throwsA(isA<TarPathException>()),
+      );
+      expect(await File('${dest1.path}/a_ok.txt').exists(), isFalse);
+      expect(await File('${dest1.path}/existing.txt').readAsString(), 'keep');
+      expect(await File('${outside.path}/pwn.txt').exists(), isFalse);
+
+      // Case 2: earlier valid file + later file conflicting with existing dir.
+      final dest2 = await Directory('${tempDir.path}/dest_78_dir').create();
+      await Directory('${dest2.path}/z_dir').create();
+
+      final dirConflictTar = _buildRawTar([
+        (
+          name: 'a_ok.txt',
+          typeFlag: 0x30,
+          data: utf8.encode('should-not-commit'),
+          prefix: null,
+          corruptChecksum: false,
+          sizeOverride: null,
+          gnuMagic: false,
+        ),
+        (
+          name: 'z_dir',
+          typeFlag: 0x30,
+          data: utf8.encode('not-a-dir'),
+          prefix: null,
+          corruptChecksum: false,
+          sizeOverride: null,
+          gnuMagic: false,
+        ),
+      ]);
+
+      await expectLater(
+        () => extractTarStream(
+          Stream.value(dirConflictTar),
+          dest2.path,
+          overwrite: true,
+          maxBytes: 64 * 1024,
+        ),
+        throwsA(isA<TarFormatException>()),
+      );
+      expect(await File('${dest2.path}/a_ok.txt').exists(), isFalse);
+      expect(await Directory('${dest2.path}/z_dir').exists(), isTrue);
+
+      // Case 3: earlier valid file + later path traversing through existing file.
+      final dest3 = await Directory('${tempDir.path}/dest_78_file').create();
+      await File('${dest3.path}/z_file').writeAsString('plain-file');
+
+      final fileParentTar = _buildRawTar([
+        (
+          name: 'a_ok.txt',
+          typeFlag: 0x30,
+          data: utf8.encode('should-not-commit'),
+          prefix: null,
+          corruptChecksum: false,
+          sizeOverride: null,
+          gnuMagic: false,
+        ),
+        (
+          name: 'z_file/child.txt',
+          typeFlag: 0x30,
+          data: utf8.encode('nope'),
+          prefix: null,
+          corruptChecksum: false,
+          sizeOverride: null,
+          gnuMagic: false,
+        ),
+      ]);
+
+      await expectLater(
+        () => extractTarStream(
+          Stream.value(fileParentTar),
+          dest3.path,
+          overwrite: true,
+          maxBytes: 64 * 1024,
+        ),
+        throwsA(isA<TarFormatException>()),
+      );
+      expect(await File('${dest3.path}/a_ok.txt').exists(), isFalse);
+      expect(await File('${dest3.path}/z_file').readAsString(), 'plain-file');
+    });
+
+    test('overwrite merge succeeds for valid tar and creates nested dirs (#78)', () async {
+      final dest = await Directory('${tempDir.path}/dest_78_ok').create();
+      await File('${dest.path}/replace.txt').writeAsString('old');
+
+      final okTar = _buildRawTar([
+        (
+          name: 'replace.txt',
+          typeFlag: 0x30,
+          data: utf8.encode('new'),
+          prefix: null,
+          corruptChecksum: false,
+          sizeOverride: null,
+          gnuMagic: false,
+        ),
+        (
+          name: 'new_sub/deep/file.txt',
+          typeFlag: 0x30,
+          data: utf8.encode('nested'),
+          prefix: null,
+          corruptChecksum: false,
+          sizeOverride: null,
+          gnuMagic: false,
+        ),
+      ]);
+
+      final res = await extractTarStream(
+        Stream.value(okTar),
+        dest.path,
+        overwrite: true,
+        maxBytes: 64 * 1024,
+      );
+      expect(res.files, 2);
+      expect(await File('${dest.path}/replace.txt').readAsString(), 'new');
+      expect(await File('${dest.path}/new_sub/deep/file.txt').readAsString(), 'nested');
+    });
+
+    test('extracts multi-chunk tar stream faithfully with backpressure (#80)', () async {
+      final payload = Uint8List.fromList(
+        List<int>.generate(40 * 1024, (i) => i % 251),
+      );
+      final tarBytes = _buildRawTar([
+        (
+          name: 'chunked.bin',
+          typeFlag: 0x30,
+          data: payload,
+          prefix: null,
+          corruptChecksum: false,
+          sizeOverride: null,
+          gnuMagic: false,
+        ),
+      ]);
+
+      Stream<List<int>> splitChunks(Uint8List data, int chunkSize) async* {
+        for (var i = 0; i < data.length; i += chunkSize) {
+          final end = (i + chunkSize) > data.length ? data.length : i + chunkSize;
+          yield data.sublist(i, end);
+        }
+      }
+
+      final dest = '${tempDir.path}/chunked_dest';
+      final res = await extractTarStream(
+        splitChunks(tarBytes, 333),
+        dest,
+        overwrite: false,
+        maxBytes: tarBytes.length + 1024,
+      );
+      expect(res.files, 1);
+      expect(res.unpackedBytes, payload.length);
+      expect(await File('$dest/chunked.bin').readAsBytes(), payload);
+    });
+
+    test('tarPathBasename handles POSIX, Windows, and mixed separators', () {
+      expect(tarPathBasename('a/b/c.txt'), 'c.txt');
+      expect(tarPathBasename(r'C:\foo\bar\baz.txt'), 'baz.txt');
+      expect(tarPathBasename(r'C:\foo/bar\baz.txt'), 'baz.txt');
+      expect(tarPathBasename(r'C:/foo\bar/baz.txt'), 'baz.txt');
+      expect(tarPathBasename('plain.txt'), 'plain.txt');
     });
 
     test('enforces maxBytes on both archive bytes and unpacked size', () async {

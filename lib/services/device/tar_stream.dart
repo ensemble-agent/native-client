@@ -577,8 +577,82 @@ Future<void> _commitStagingIntoExisting(
 }) async {
   final destReal = await destDir.resolveSymbolicLinks();
   final sep = Platform.pathSeparator;
+  final stagedDirs = <List<String>>[];
+  final stagedFiles = <({String stagedPath, List<String> segments})>[];
 
-  Future<void> verifyAndEnsureParents(List<String> segments, {required bool isDir}) async {
+  Future<void> verifyParentsReadOnly(
+    List<String> segments, {
+    required bool isDir,
+  }) async {
+    var current = destReal;
+    final limit = isDir ? segments.length : segments.length - 1;
+    for (var i = 0; i < limit; i++) {
+      current = '$current$sep${segments[i]}';
+      final t = FileSystemEntity.typeSync(current, followLinks: false);
+      if (t == FileSystemEntityType.link) {
+        throw TarPathException(
+          'Destination contains a symlink directory along path: ${segments.join('/')}',
+        );
+      }
+      if (t == FileSystemEntityType.file) {
+        throw TarFormatException(
+          'Destination path component is a file, expected directory: ${segments.join('/')}',
+        );
+      }
+      if (t == FileSystemEntityType.notFound) {
+        // Parent does not exist yet; deeper segments will be created fresh in
+        // the commit pass, so no existing symlink can live below this point.
+        return;
+      }
+      final resolved = await Directory(current).resolveSymbolicLinks();
+      if (!_isWithinRoot(resolved, destReal)) {
+        throw TarPathException(
+          'Resolved path escapes destination directory: ${segments.join('/')}',
+        );
+      }
+    }
+  }
+
+  // Phase 1: read-only preflight walk over the entire staging tree so any
+  // symlink-directory escape or file-vs-dir conflict aborts before touching
+  // destDir.
+  Future<void> preflightDir(
+    Directory currentStage,
+    List<String> prefixSegments,
+  ) async {
+    final children = await currentStage.list(followLinks: false).toList();
+    children.sort((a, b) => a.path.compareTo(b.path));
+    for (final child in children) {
+      if (isCancelled?.call() == true) {
+        throw const TarCancelledException();
+      }
+      final name = _pathBasename(child.path);
+      final segments = <String>[...prefixSegments, name];
+      final type = FileSystemEntity.typeSync(child.path, followLinks: false);
+
+      if (type == FileSystemEntityType.directory) {
+        await verifyParentsReadOnly(segments, isDir: true);
+        stagedDirs.add(segments);
+        await preflightDir(Directory(child.path), segments);
+      } else if (type == FileSystemEntityType.file) {
+        await verifyParentsReadOnly(segments, isDir: false);
+        final targetPath = '$destReal$sep${segments.join(sep)}';
+        final targetType =
+            FileSystemEntity.typeSync(targetPath, followLinks: false);
+        if (targetType == FileSystemEntityType.directory) {
+          throw TarFormatException(
+            'Cannot overwrite directory with file: ${segments.join('/')}',
+          );
+        }
+        stagedFiles.add((stagedPath: child.path, segments: segments));
+      }
+    }
+  }
+
+  await preflightDir(stagingDir, const <String>[]);
+
+  // Phase 2: commit validated directories and files into destDir.
+  Future<void> ensureParents(List<String> segments, {required bool isDir}) async {
     var current = destReal;
     final limit = isDir ? segments.length : segments.length - 1;
     for (var i = 0; i < limit; i++) {
@@ -606,38 +680,31 @@ Future<void> _commitStagingIntoExisting(
     }
   }
 
-  Future<void> moveDir(Directory currentStage, List<String> prefixSegments) async {
-    final children = await currentStage.list(followLinks: false).toList();
-    children.sort((a, b) => a.path.compareTo(b.path));
-    for (final child in children) {
-      if (isCancelled?.call() == true) {
-        throw const TarCancelledException();
-      }
-      final name = _pathBasename(child.path);
-      final segments = <String>[...prefixSegments, name];
-      final type = FileSystemEntity.typeSync(child.path, followLinks: false);
-
-      if (type == FileSystemEntityType.directory) {
-        await verifyAndEnsureParents(segments, isDir: true);
-        await moveDir(Directory(child.path), segments);
-      } else if (type == FileSystemEntityType.file) {
-        await verifyAndEnsureParents(segments, isDir: false);
-        final targetPath = '$destReal$sep${segments.join(sep)}';
-        final targetType = FileSystemEntity.typeSync(targetPath, followLinks: false);
-        if (targetType == FileSystemEntityType.directory) {
-          throw TarFormatException(
-            'Cannot overwrite directory with file: ${segments.join('/')}',
-          );
-        }
-        if (targetType == FileSystemEntityType.link) {
-          await Link(targetPath).delete();
-        }
-        await File(child.path).rename(targetPath);
-      }
+  for (final segments in stagedDirs) {
+    if (isCancelled?.call() == true) {
+      throw const TarCancelledException();
     }
+    await ensureParents(segments, isDir: true);
   }
 
-  await moveDir(stagingDir, const <String>[]);
+  for (final file in stagedFiles) {
+    if (isCancelled?.call() == true) {
+      throw const TarCancelledException();
+    }
+    await ensureParents(file.segments, isDir: false);
+    final targetPath = '$destReal$sep${file.segments.join(sep)}';
+    final targetType =
+        FileSystemEntity.typeSync(targetPath, followLinks: false);
+    if (targetType == FileSystemEntityType.directory) {
+      throw TarFormatException(
+        'Cannot overwrite directory with file: ${file.segments.join('/')}',
+      );
+    }
+    if (targetType == FileSystemEntityType.link) {
+      await Link(targetPath).delete();
+    }
+    await File(file.stagedPath).rename(targetPath);
+  }
 }
 
 bool _isWithinRoot(String candidate, String root) {
@@ -767,22 +834,25 @@ class _BoundedTarReader {
         'Tar archive exceeds maxBytes limit ($maxArchiveBytes).',
       );
     }
-    var remaining = count;
-    while (remaining > 0) {
-      if (!await _ensureChunk()) {
-        throw const TarFormatException('Truncated tar file entry.');
+    Stream<List<int>> exactChunks() async* {
+      var remaining = count;
+      while (remaining > 0) {
+        if (!await _ensureChunk()) {
+          throw const TarFormatException('Truncated tar file entry.');
+        }
+        final available = _current.length - _offset;
+        final take = math.min(remaining, available);
+        _recordBytes(take);
+        final slice = (_offset == 0 && take == _current.length)
+            ? _current
+            : _current.sublist(_offset, _offset + take);
+        _offset += take;
+        remaining -= take;
+        yield slice;
       }
-      final available = _current.length - _offset;
-      final take = math.min(remaining, available);
-      _recordBytes(take);
-      if (_offset == 0 && take == _current.length) {
-        sink.add(_current);
-      } else {
-        sink.add(_current.sublist(_offset, _offset + take));
-      }
-      _offset += take;
-      remaining -= take;
     }
+
+    await sink.addStream(exactChunks());
   }
 
   Future<void> skipBytes(int count) async {
@@ -1144,9 +1214,12 @@ int _indexOfByte(Uint8List data, int needle, int start, [int? end]) {
   return -1;
 }
 
-String _pathBasename(String path) {
-  final sep = path.contains(r'\') && !path.contains('/') ? r'\' : '/';
-  final idx = path.lastIndexOf(sep);
+String _pathBasename(String path) => tarPathBasename(path);
+
+/// Returns the final path segment, handling POSIX, Windows, and mixed
+/// `/` and `\` separators.
+String tarPathBasename(String path) {
+  final idx = math.max(path.lastIndexOf('/'), path.lastIndexOf(r'\'));
   return idx >= 0 ? path.substring(idx + 1) : path;
 }
 

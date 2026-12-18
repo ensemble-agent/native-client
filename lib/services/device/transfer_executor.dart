@@ -11,6 +11,8 @@ import 'tar_stream.dart';
 const String kTransferKindHeader = 'x-ensemble-transfer-kind';
 const int _kMaxErrorResponseBytes = 4 * 1024;
 const int _kMaxSameOriginRedirects = 3;
+final RegExp _kTransferPathPattern =
+    RegExp(r'^/api/device-transfers/[A-Za-z0-9_-]+$');
 
 class TransferUrlException implements Exception {
   const TransferUrlException(this.message);
@@ -22,11 +24,14 @@ class TransferUrlException implements Exception {
 
 /// Resolves a transfer [rawUrl] against the configured Ensemble [serverOrigin].
 ///
-/// Relative paths (starting with `/`, not `//`) are joined onto [serverOrigin]
-/// preserving any configured base path prefix (e.g. `https://host/ensemble` +
-/// `/api/device-transfers/tok` -> `https://host/ensemble/api/device-transfers/tok`).
+/// Only paths strictly matching `/api/device-transfers/<token>` (where token
+/// is base64url `[A-Za-z0-9_-]+`) are accepted. Relative paths are joined onto
+/// [serverOrigin] preserving any configured base path prefix (e.g.
+/// `https://host/ensemble` + `/api/device-transfers/tok` ->
+/// `https://host/ensemble/api/device-transfers/tok`).
 ///
-/// Absolute HTTP(S) URLs are accepted only when they match [serverOrigin].
+/// Absolute HTTP(S) URLs are accepted only when they match [serverOrigin] and
+/// the same strict path shape under [serverOrigin]'s base path prefix.
 /// Error messages intentionally omit [rawUrl] so transfer tokens are never logged.
 Uri resolveTransferUrl(String rawUrl, Uri serverOrigin) {
   final trimmed = rawUrl.trim();
@@ -61,6 +66,8 @@ Uri resolveTransferUrl(String rawUrl, Uri serverOrigin) {
     );
   }
 
+  final basePath = serverOrigin.path.replaceFirst(RegExp(r'/+$'), '');
+
   if (!parsed.hasScheme) {
     if (!trimmed.startsWith('/')) {
       throw const TransferUrlException(
@@ -73,22 +80,12 @@ Uri resolveTransferUrl(String rawUrl, Uri serverOrigin) {
       );
     }
     final rawPathOnly = trimmed.split(RegExp(r'[?#]')).first;
-    for (final rawSeg in rawPathOnly.split('/')) {
-      final decodedSeg = _safeDecodeSegment(rawSeg);
-      if (rawSeg == '..' || decodedSeg == '..') {
-        throw const TransferUrlException(
-          'Transfer URL path must not contain ".." segments.',
-        );
-      }
-    }
-    final segments = parsed.pathSegments;
-    if (segments.any((s) => s == '..')) {
+    if (!_kTransferPathPattern.hasMatch(rawPathOnly)) {
       throw const TransferUrlException(
-        'Transfer URL path must not contain ".." segments.',
+        'Transfer URL path must match /api/device-transfers/<token>.',
       );
     }
-    final basePath = serverOrigin.path.replaceFirst(RegExp(r'/+$'), '');
-    final joinedPath = '$basePath${parsed.path}';
+    final joinedPath = '$basePath$rawPathOnly';
     return Uri(
       scheme: originScheme,
       host: serverOrigin.host,
@@ -109,6 +106,18 @@ Uri resolveTransferUrl(String rawUrl, Uri serverOrigin) {
       'Transfer URL must match the configured Ensemble server origin.',
     );
   }
+  final schemeEnd = trimmed.indexOf('://');
+  final pathStart = schemeEnd >= 0 ? trimmed.indexOf('/', schemeEnd + 3) : -1;
+  final rawAbsPath = pathStart >= 0
+      ? trimmed.substring(pathStart).split(RegExp(r'[?#]')).first
+      : '';
+  final expectedPrefix =
+      RegExp('^${RegExp.escape(basePath)}/api/device-transfers/[A-Za-z0-9_-]+\$');
+  if (!expectedPrefix.hasMatch(rawAbsPath)) {
+    throw const TransferUrlException(
+      'Transfer URL path must match /api/device-transfers/<token>.',
+    );
+  }
   return parsed.removeFragment();
 }
 
@@ -124,14 +133,6 @@ bool isSameTransferOrigin(Uri a, Uri b) {
 int _effectivePort(Uri uri) {
   if (uri.hasPort) return uri.port;
   return uri.scheme.toLowerCase() == 'https' ? 443 : 80;
-}
-
-String _safeDecodeSegment(String segment) {
-  try {
-    return Uri.decodeComponent(segment);
-  } catch (_) {
-    return segment;
-  }
 }
 
 /// Device-side executor for `fs_transfer_download` and `fs_transfer_upload`.
@@ -422,20 +423,22 @@ class TransferExecutor implements DeviceExecutor {
     try {
       final sink = tempFile.openWrite();
       try {
-        await for (final chunk in response) {
-          if (ctx.cancel.isCancelled) {
-            return _cancelled(call, 'Transfer download cancelled.');
+        Stream<List<int>> boundedResponse() async* {
+          await for (final chunk in response) {
+            if (ctx.cancel.isCancelled) {
+              throw const TarCancelledException('Transfer download cancelled.');
+            }
+            totalBytes += chunk.length;
+            if (totalBytes > maxBytes) {
+              throw TarLimitException(
+                'Transfer exceeds maxBytes limit ($maxBytes).',
+              );
+            }
+            yield chunk;
           }
-          totalBytes += chunk.length;
-          if (totalBytes > maxBytes) {
-            return DeviceToolResult.error(
-              DeviceErrorCode.executionFailed,
-              'Transfer exceeds maxBytes limit ($maxBytes).',
-              requestId: call.requestId,
-            );
-          }
-          sink.add(chunk);
         }
+
+        await sink.addStream(boundedResponse());
         await sink.flush();
       } finally {
         await sink.close();
