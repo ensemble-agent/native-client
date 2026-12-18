@@ -303,20 +303,16 @@ void main() {
     // Hidden when disabled & unregistered.
     expect(find.text('Share this device'), findsNothing);
 
-    // Still hidden when enabled but unregistered.
+    // Visible once enabled even while still unregistered.
     await dc.updateSettings(dc.settings.copyWith(enabled: true));
     await tester.pumpAndSettle();
-    expect(find.text('Share this device'), findsNothing);
-
-    // Visible once enabled && registered && conversation active.
-    dc.registered = true;
-    dc.notify();
-    await tester.pump();
     expect(find.text('Share this device'), findsOneWidget);
 
-    // Tap toggles setAttached(c1, true).
+    // Tapping while unregistered triggers enable/register path and setAttached(c1, true).
+    final updatesBeforeTap = dc.updatedSettings.length;
     await tester.tap(find.text('Share this device'));
     await tester.pump();
+    expect(dc.updatedSettings.length, updatesBeforeTap + 1);
     expect(dc.setAttachedCalls, [('c1', true)]);
     expect(dc.isAttached('c1'), isTrue);
 
@@ -326,13 +322,32 @@ void main() {
     expect(dc.setAttachedCalls.last, ('c1', false));
     expect(dc.isAttached('c1'), isFalse);
 
-    // Hidden when no active conversation.
+    // Hidden when disabled_by_admin.
+    dc.registrationError = 'disabled_by_admin';
+    dc.notify();
+    await tester.pump();
+    expect(find.text('Share this device'), findsNothing);
+
+    // Visible in a new chat when allowed; tapping arms and attaches once conversation is created.
+    dc.registrationError = null;
+    dc.registered = true;
+    dc.notify();
     ctrl.setSessionForTest(
       user: ctrl.user!,
       activeConversationId: '',
     );
+    await tester.pumpAndSettle();
+    expect(find.text('Share this device'), findsOneWidget);
+
+    await tester.tap(find.text('Share this device'));
     await tester.pump();
-    expect(find.text('Share this device'), findsNothing);
+    ctrl.setSessionForTest(
+      user: ctrl.user!,
+      activeConversationId: 'c2',
+    );
+    await tester.pump();
+    expect(dc.setAttachedCalls.last, ('c2', true));
+    expect(dc.isAttached('c2'), isTrue);
   });
 
   testWidgets('Composer pill works on narrow mobile width without overflow',
