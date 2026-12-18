@@ -282,236 +282,274 @@ class _ComposerBoxState extends State<ComposerBox> {
             ),
           ),
           const SizedBox(height: 4),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        if (widget.fileUploadsEnabled) ...[
-                          EnsembleThemedDropdown<_AttachChoice>(
-                            minWidth: 220,
-                            maxWidth: 260,
-                            onSelected: _handleAttachChoice,
-                            options: [
-                              if (Platform.isAndroid || Platform.isMacOS) ...[
-                                const ThemedSelectOption(
-                                  value: _AttachChoice.photoGallery,
-                                  label: 'Choose Photo',
-                                  description: 'Pick an image from your library',
-                                  icon: LucideIcons.image,
-                                ),
-                                if (Platform.isAndroid)
-                                  const ThemedSelectOption(
-                                    value: _AttachChoice.takePhoto,
-                                    label: 'Take Photo',
-                                    description: 'Capture with camera',
-                                    icon: LucideIcons.camera,
-                                  ),
-                              ],
-                              const ThemedSelectOption(
-                                value: _AttachChoice.pickFile,
-                                label: 'Choose File',
-                                description: 'Attach code, documents, or PDFs',
-                                icon: LucideIcons.filePlus,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final isCompact = constraints.maxWidth < 460;
+              final gap = isCompact ? 4.0 : 6.0;
+              final leftControls = <Widget>[
+                if (widget.fileUploadsEnabled)
+                  EnsembleThemedDropdown<_AttachChoice>(
+                    minWidth: 220,
+                    maxWidth: 260,
+                    onSelected: _handleAttachChoice,
+                    options: [
+                      if (Platform.isAndroid || Platform.isMacOS) ...[
+                        const ThemedSelectOption(
+                          value: _AttachChoice.photoGallery,
+                          label: 'Choose Photo',
+                          description: 'Pick an image from your library',
+                          icon: LucideIcons.image,
+                        ),
+                        if (Platform.isAndroid)
+                          const ThemedSelectOption(
+                            value: _AttachChoice.takePhoto,
+                            label: 'Take Photo',
+                            description: 'Capture with camera',
+                            icon: LucideIcons.camera,
+                          ),
+                      ],
+                      const ThemedSelectOption(
+                        value: _AttachChoice.pickFile,
+                        label: 'Choose File',
+                        description: 'Attach code, documents, or PDFs',
+                        icon: LucideIcons.filePlus,
+                      ),
+                    ],
+                    triggerBuilder: (_, toggle, isOpen) => Tooltip(
+                      message: 'Attach photo or file',
+                      child: InkWell(
+                        mouseCursor: SystemMouseCursors.click,
+                        onTap: toggle,
+                        borderRadius: BorderRadius.circular(999),
+                        child: Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            color: isOpen ? t.surfaceHover : Colors.transparent,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            LucideIcons.paperclip,
+                            size: 16.5,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (!usesAgentPermModes) ...[
+                  if (widget.fileUploadsEnabled) SizedBox(width: isCompact ? 4 : 4),
+                  _PermissionPillMenu(
+                    value: clampPermissionPolicy(
+                      widget.permissionPolicy,
+                      widget.maxPermissionPolicy,
+                    ),
+                    maxAllowed: widget.maxPermissionPolicy,
+                    compact: isCompact,
+                    onSelected: widget.onChangePermissionPolicy,
+                  ),
+                ],
+                if (modes != null && modes.isNotEmpty) ...[
+                  if (widget.fileUploadsEnabled || !usesAgentPermModes)
+                    SizedBox(width: gap),
+                  _ModePillMenu(
+                    modes: modes,
+                    currentModeId: widget.runtimeState!.modes!.currentModeId,
+                    usesPermIcons: usesAgentPermModes,
+                    compact: isCompact,
+                    onSelected: widget.onChangeMode,
+                  ),
+                ],
+                if (widget.canShareDevice) ...[
+                  if (widget.fileUploadsEnabled ||
+                      !usesAgentPermModes ||
+                      (modes != null && modes.isNotEmpty))
+                    SizedBox(width: gap),
+                  _ShareDevicePill(
+                    attached: widget.isDeviceShared,
+                    compact: isCompact,
+                    onTap: widget.onToggleShareDevice,
+                  ),
+                ],
+              ];
+
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: isCompact
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: leftControls,
+                            )
+                          : SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: leftControls,
                               ),
-                            ],
-                            triggerBuilder: (_, toggle, isOpen) => Tooltip(
-                              message: 'Attach photo or file',
-                              child: InkWell(
-                                mouseCursor: SystemMouseCursors.click,
-                                onTap: toggle,
-                                borderRadius: BorderRadius.circular(999),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _textCtrl,
+                    builder: (context, textVal, _) {
+                      final text = textVal.text;
+                      final hasContent =
+                          text.trim().isNotEmpty || hasAnyPendingReady;
+                      final canSend = !hasUploading && hasContent;
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          if (widget.contextUsage != null)
+                            _ContextRingButton(
+                              usage: widget.contextUsage!,
+                              draftText: text,
+                              autoCompactEnabled: widget.autoCompactEnabled,
+                              isStreaming: widget.isStreaming,
+                              hasConversation: widget.hasConversation,
+                              onCompact: widget.onCompactContext,
+                            ),
+                          if (widget.voiceInputEnabled &&
+                              !widget.isStreaming) ...[
+                            const SizedBox(width: 4),
+                            _MicButton(
+                              isRecording: widget.isRecordingVoice,
+                              isTranscribing: widget.transcribingVoice,
+                              onTap: widget.onToggleVoiceInput,
+                            ),
+                          ],
+                          if (widget.liveVoiceEnabled &&
+                              !widget.isStreaming &&
+                              (!hasContent || widget.isLiveCallActive)) ...[
+                            SizedBox(width: gap),
+                            SpringTapScale(
+                              onTap: widget.onToggleLiveCall,
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                width: 34,
+                                height: 34,
+                                decoration: BoxDecoration(
+                                  color: widget.isLiveCallActive
+                                      ? const Color(0xFFE11D48)
+                                      : t.text,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  widget.isLiveCallActive
+                                      ? LucideIcons.phoneOff
+                                      : LucideIcons.phone,
+                                  size: 16,
+                                  color: widget.isLiveCallActive
+                                      ? Colors.white
+                                      : t.bg,
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (widget.isStreaming && hasContent) ...[
+                            SizedBox(width: gap),
+                            SpringTapScale(
+                              onTap: () => widget.onSend(
+                                text,
+                                deliveryMode: _ctrlHeld ? 'queue' : 'steer',
+                              ),
+                              child: Container(
+                                height: 32,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: isCompact ? 9 : 12,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _ctrlHeld
+                                      ? const Color(0xFF059669)
+                                      : t.bg,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: _ctrlHeld
+                                      ? null
+                                      : Border.all(color: t.border),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _ctrlHeld
+                                          ? LucideIcons.listPlus
+                                          : LucideIcons.cornerDownRight,
+                                      size: 14,
+                                      color: _ctrlHeld ? Colors.white : t.text,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      _ctrlHeld ? 'Queue' : 'Steer',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: _ctrlHeld ? Colors.white : t.text,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (widget.isStreaming) ...[
+                            SizedBox(width: gap),
+                            SpringTapScale(
+                              onTap: widget.onCancelTurn,
+                              child: Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: t.text,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  LucideIcons.square,
+                                  size: 14,
+                                  color: t.bg,
+                                ),
+                              ),
+                            ),
+                          ] else if (!widget.liveVoiceEnabled ||
+                              hasContent) ...[
+                            SizedBox(width: gap),
+                            SpringTapScale(
+                              onTap: canSend
+                                  ? () =>
+                                      widget.onSend(text, deliveryMode: 'steer')
+                                  : null,
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 140),
+                                opacity: canSend ? 1.0 : 0.3,
                                 child: Container(
-                                  width: 32,
-                                  height: 32,
+                                  width: 36,
+                                  height: 36,
                                   decoration: BoxDecoration(
-                                    color: isOpen
-                                        ? t.surfaceHover
-                                        : Colors.transparent,
+                                    color: t.text,
                                     shape: BoxShape.circle,
                                   ),
                                   child: Icon(
-                                    LucideIcons.paperclip,
-                                    size: 16.5,
-                                    color: t.textSecondary,
+                                    LucideIcons.arrowUp,
+                                    size: 18,
+                                    color: t.bg,
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 4),
+                          ],
                         ],
-                        if (!usesAgentPermModes)
-                          _PermissionPillMenu(
-                            value: clampPermissionPolicy(
-                              widget.permissionPolicy,
-                              widget.maxPermissionPolicy,
-                            ),
-                            maxAllowed: widget.maxPermissionPolicy,
-                            onSelected: widget.onChangePermissionPolicy,
-                          ),
-                        if (modes != null && modes.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          _ModePillMenu(
-                            modes: modes,
-                            currentModeId:
-                                widget.runtimeState!.modes!.currentModeId,
-                            usesPermIcons: usesAgentPermModes,
-                            onSelected: widget.onChangeMode,
-                          ),
-                        ],
-                        if (widget.canShareDevice) ...[
-                          const SizedBox(width: 6),
-                          _ShareDevicePill(
-                            attached: widget.isDeviceShared,
-                            onTap: widget.onToggleShareDevice,
-                          ),
-                        ],
-                      ],
-                    ),
+                      );
+                    },
                   ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _textCtrl,
-                builder: (context, textVal, _) {
-                  final text = textVal.text;
-                  final hasContent = text.trim().isNotEmpty || hasAnyPendingReady;
-                  final canSend = !hasUploading && hasContent;
-                  return Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      if (widget.contextUsage != null)
-                        _ContextRingButton(
-                          usage: widget.contextUsage!,
-                          draftText: text,
-                          autoCompactEnabled: widget.autoCompactEnabled,
-                          isStreaming: widget.isStreaming,
-                          hasConversation: widget.hasConversation,
-                          onCompact: widget.onCompactContext,
-                        ),
-                      if (widget.voiceInputEnabled && !widget.isStreaming) ...[
-                        const SizedBox(width: 4),
-                        _MicButton(
-                          isRecording: widget.isRecordingVoice,
-                          isTranscribing: widget.transcribingVoice,
-                          onTap: widget.onToggleVoiceInput,
-                        ),
-                      ],
-                      if (widget.liveVoiceEnabled &&
-                          !widget.isStreaming &&
-                          (!hasContent || widget.isLiveCallActive)) ...[
-                        const SizedBox(width: 6),
-                        SpringTapScale(
-                          onTap: widget.onToggleLiveCall,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 200),
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: widget.isLiveCallActive
-                                  ? const Color(0xFFE11D48)
-                                  : t.text,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              widget.isLiveCallActive
-                                  ? LucideIcons.phoneOff
-                                  : LucideIcons.phone,
-                              size: 16,
-                              color: widget.isLiveCallActive ? Colors.white : t.bg,
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (widget.isStreaming && hasContent) ...[
-                        const SizedBox(width: 6),
-                        SpringTapScale(
-                          onTap: () => widget.onSend(
-                            text,
-                            deliveryMode: _ctrlHeld ? 'queue' : 'steer',
-                          ),
-                          child: Container(
-                            height: 32,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            decoration: BoxDecoration(
-                              color: _ctrlHeld ? const Color(0xFF059669) : t.bg,
-                              borderRadius: BorderRadius.circular(999),
-                              border: _ctrlHeld ? null : Border.all(color: t.border),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  _ctrlHeld
-                                      ? LucideIcons.listPlus
-                                      : LucideIcons.cornerDownRight,
-                                  size: 14,
-                                  color: _ctrlHeld ? Colors.white : t.text,
-                                ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  _ctrlHeld ? 'Queue' : 'Steer',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: _ctrlHeld ? Colors.white : t.text,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (widget.isStreaming) ...[
-                        const SizedBox(width: 6),
-                        SpringTapScale(
-                          onTap: widget.onCancelTurn,
-                          child: Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              color: t.text,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(LucideIcons.square, size: 14, color: t.bg),
-                          ),
-                        ),
-                      ] else if (!widget.liveVoiceEnabled || hasContent) ...[
-                        const SizedBox(width: 6),
-                        SpringTapScale(
-                          onTap: canSend
-                              ? () => widget.onSend(text, deliveryMode: 'steer')
-                              : null,
-                          child: AnimatedOpacity(
-                            duration: const Duration(milliseconds: 140),
-                            opacity: canSend ? 1.0 : 0.3,
-                            child: Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: t.text,
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(LucideIcons.arrowUp, size: 18, color: t.bg),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  );
-                },
-              ),
-            ],
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -721,10 +759,12 @@ class _ShareDevicePill extends StatelessWidget {
   const _ShareDevicePill({
     required this.attached,
     required this.onTap,
+    this.compact = false,
   });
 
   final bool attached;
   final VoidCallback? onTap;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -732,52 +772,70 @@ class _ShareDevicePill extends StatelessWidget {
     final accentFg =
         t.isDark ? EnsembleTokens.mint : const Color(0xFF047857);
     final fg = attached ? accentFg : t.textSecondary;
+    final iconData =
+        Platform.isAndroid ? LucideIcons.smartphone : LucideIcons.monitor;
 
-    return Tooltip(
-      message: attached
-          ? 'Sharing this device with the active chat — click to detach'
-          : 'Share this device so the assistant can run local tools in this chat',
-      child: InkWell(
-        mouseCursor: SystemMouseCursors.click,
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          height: 32,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: attached
-                ? EnsembleTokens.mint.withValues(alpha: 0.14)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
+    return Semantics(
+      button: true,
+      toggled: attached,
+      label: 'Share this device',
+      child: Tooltip(
+        message: attached
+            ? 'Sharing this device with the active chat — click to detach'
+            : 'Share this device so the assistant can run local tools in this chat',
+        child: InkWell(
+          key: const ValueKey('share-device-toggle'),
+          mouseCursor: SystemMouseCursors.click,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(999),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: compact ? 32 : null,
+            height: 32,
+            padding: compact
+                ? EdgeInsets.zero
+                : const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
               color: attached
-                  ? EnsembleTokens.mint.withValues(alpha: 0.55)
-                  : t.border,
+                  ? EnsembleTokens.mint.withValues(alpha: 0.14)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: attached
+                    ? EnsembleTokens.mint.withValues(alpha: 0.55)
+                    : t.border,
+              ),
             ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Icon(
-                Platform.isAndroid
-                    ? LucideIcons.smartphone
-                    : LucideIcons.monitor,
-                size: 13.5,
-                color: fg,
-              ),
-              const SizedBox(width: 5),
-              Text(
-                'Share this device',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: attached ? FontWeight.w600 : FontWeight.w500,
-                  height: 1.0,
-                  color: fg,
-                ),
-              ),
-            ],
+            child: compact
+                ? Center(
+                    child: Icon(
+                      iconData,
+                      size: 15,
+                      color: fg,
+                    ),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Icon(
+                        iconData,
+                        size: 13.5,
+                        color: fg,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Share this device',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight:
+                              attached ? FontWeight.w600 : FontWeight.w500,
+                          height: 1.0,
+                          color: fg,
+                        ),
+                      ),
+                    ],
+                  ),
           ),
         ),
       ),
@@ -790,11 +848,13 @@ class _PermissionPillMenu extends StatelessWidget {
     required this.value,
     required this.maxAllowed,
     required this.onSelected,
+    this.compact = false,
   });
 
   final PermissionPolicy value;
   final PermissionPolicy maxAllowed;
   final ValueChanged<PermissionPolicy> onSelected;
+  final bool compact;
 
   String _description(PermissionPolicy p) {
     switch (p) {
@@ -804,6 +864,17 @@ class _PermissionPillMenu extends StatelessWidget {
         return 'Auto-allow reads; ask before writes or commands';
       case PermissionPolicy.autoAll:
         return 'Run tools automatically without prompting';
+    }
+  }
+
+  IconData _iconFor(PermissionPolicy p) {
+    switch (p) {
+      case PermissionPolicy.ask:
+        return LucideIcons.shield;
+      case PermissionPolicy.autoRead:
+        return LucideIcons.eye;
+      case PermissionPolicy.autoAll:
+        return LucideIcons.zap;
     }
   }
 
@@ -824,48 +895,62 @@ class _PermissionPillMenu extends StatelessWidget {
             value: p,
             label: p.label,
             description: _description(p),
-            icon: p == PermissionPolicy.autoAll
-                ? LucideIcons.zap
-                : p == PermissionPolicy.autoRead
-                    ? LucideIcons.eye
-                    : LucideIcons.shield,
+            icon: _iconFor(p),
           ),
       ],
       onSelected: onSelected,
-      triggerBuilder: (_, toggle, isOpen) => InkWell(
-        mouseCursor: SystemMouseCursors.click,
-        onTap: toggle,
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          height: 32,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: isOpen ? t.surfaceHover : Colors.transparent,
+      triggerBuilder: (_, toggle, isOpen) => Semantics(
+        button: true,
+        label: 'Permissions: ${value.label}',
+        child: Tooltip(
+          message: 'Permissions: ${value.label}',
+          child: InkWell(
+            key: const ValueKey('permission-policy-toggle'),
+            mouseCursor: SystemMouseCursors.click,
+            onTap: toggle,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: t.border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Icon(LucideIcons.shield, size: 13.5, color: t.textSecondary),
-              const SizedBox(width: 5),
-              Text(
-                value == PermissionPolicy.ask
-                    ? 'Ask'
-                    : value == PermissionPolicy.autoRead
-                        ? 'Auto-read'
-                        : 'Auto-all',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  height: 1.0,
-                  color: t.textSecondary,
-                ),
+            child: Container(
+              height: 32,
+              padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
+              decoration: BoxDecoration(
+                color: isOpen ? t.surfaceHover : Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: t.border),
               ),
-              const SizedBox(width: 3),
-              Icon(LucideIcons.chevronDown, size: 12, color: t.textMuted),
-            ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Icon(
+                    compact ? _iconFor(value) : LucideIcons.shield,
+                    size: 13.5,
+                    color: t.textSecondary,
+                  ),
+                  if (!compact) ...[
+                    const SizedBox(width: 5),
+                    Text(
+                      value == PermissionPolicy.ask
+                          ? 'Ask'
+                          : value == PermissionPolicy.autoRead
+                              ? 'Auto-read'
+                              : 'Auto-all',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        height: 1.0,
+                        color: t.textSecondary,
+                      ),
+                    ),
+                  ],
+                  SizedBox(width: compact ? 2 : 3),
+                  Icon(
+                    LucideIcons.chevronDown,
+                    size: compact ? 11 : 12,
+                    color: t.textMuted,
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -879,12 +964,14 @@ class _ModePillMenu extends StatelessWidget {
     required this.currentModeId,
     required this.usesPermIcons,
     required this.onSelected,
+    this.compact = false,
   });
 
   final List<AcpModeOption> modes;
   final String currentModeId;
   final bool usesPermIcons;
   final ValueChanged<String> onSelected;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -908,42 +995,56 @@ class _ModePillMenu extends StatelessWidget {
           ),
       ],
       onSelected: onSelected,
-      triggerBuilder: (_, toggle, isOpen) => InkWell(
-        mouseCursor: SystemMouseCursors.click,
-        onTap: toggle,
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          height: 32,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: isOpen ? t.surfaceHover : Colors.transparent,
+      triggerBuilder: (_, toggle, isOpen) => Semantics(
+        button: true,
+        label: '${usesPermIcons ? 'Permissions' : 'Mode'}: ${current.name}',
+        child: Tooltip(
+          message: '${usesPermIcons ? 'Permissions' : 'Mode'}: ${current.name}',
+          child: InkWell(
+            key: const ValueKey('composer-mode-toggle'),
+            mouseCursor: SystemMouseCursors.click,
+            onTap: toggle,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: t.border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Icon(
-                usesPermIcons
-                    ? LucideIcons.shield
-                    : LucideIcons.slidersHorizontal,
-                size: 13.5,
-                color: t.textSecondary,
+            child: Container(
+              height: 32,
+              padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
+              decoration: BoxDecoration(
+                color: isOpen ? t.surfaceHover : Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: t.border),
               ),
-              const SizedBox(width: 6),
-              Text(
-                current.name,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  height: 1.0,
-                  color: t.textSecondary,
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Icon(
+                    usesPermIcons
+                        ? LucideIcons.shield
+                        : LucideIcons.slidersHorizontal,
+                    size: 13.5,
+                    color: t.textSecondary,
+                  ),
+                  if (!compact) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      current.name,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        height: 1.0,
+                        color: t.textSecondary,
+                      ),
+                    ),
+                  ],
+                  SizedBox(width: compact ? 2 : 3),
+                  Icon(
+                    LucideIcons.chevronDown,
+                    size: compact ? 11 : 12,
+                    color: t.textMuted,
+                  ),
+                ],
               ),
-              const SizedBox(width: 3),
-              Icon(LucideIcons.chevronDown, size: 12, color: t.textMuted),
-            ],
+            ),
           ),
         ),
       ),

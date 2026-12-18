@@ -56,6 +56,7 @@ class ModelPickerTrigger extends StatelessWidget {
         context: context,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
+        constraints: BoxConstraints(maxWidth: width),
         builder: (ctx) => _MobileModelPickerSheet(
           models: models,
           selectedModelId: selectedModelId,
@@ -281,6 +282,7 @@ class _MobileModelPickerSheet extends StatelessWidget {
       curve: EnsembleSprings.appleEase,
       padding: EdgeInsets.only(bottom: viewInsetsBottom),
       child: Container(
+        width: double.infinity,
         constraints: BoxConstraints(
           maxHeight: availH * 0.85,
         ),
@@ -629,24 +631,31 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          ModelIcon(iconKey: activeGroup.iconKey, size: 14),
-                          const SizedBox(width: 6),
-                          Text(
-                            activeGroup.label,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                              color: t.textMuted,
+                      Expanded(
+                        child: Row(
+                          children: [
+                            ModelIcon(iconKey: activeGroup.iconKey, size: 14),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                activeGroup.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  color: t.textMuted,
+                                ),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         '${activeGroup.models.length} ${activeGroup.models.length == 1 ? 'model' : 'models'}',
+                        maxLines: 1,
                         style: TextStyle(fontSize: 11, color: t.textMuted),
                       ),
                     ],
@@ -665,6 +674,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
+            width: double.infinity,
             height: 48,
             decoration: BoxDecoration(
               color: t.bg.withValues(alpha: 0.3),
@@ -686,6 +696,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 180),
                             curve: EnsembleSprings.appleEase,
+                            height: 34,
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             decoration: BoxDecoration(
                               color: active ? t.text : t.bg.withValues(alpha: 0.6),
@@ -693,6 +704,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                               border: active ? null : Border.all(color: t.border),
                             ),
                             child: Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
                                 ModelIcon(
                                   iconKey: g.iconKey,
@@ -702,6 +714,9 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                                 const SizedBox(width: 6),
                                 Text(
                                   g.label,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w500,
@@ -711,6 +726,8 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                                 const SizedBox(width: 5),
                                 Text(
                                   '${g.models.length}',
+                                  maxLines: 1,
+                                  softWrap: false,
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     color: active
@@ -960,8 +977,14 @@ class _SlidingThinkingPillRow extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final count = levels.isEmpty ? 1 : levels.length;
-          final slotWidth = constraints.maxWidth / count;
-          return SizedBox(
+          const minSlotWidth = 52.0;
+          final rawSlotWidth = constraints.maxWidth / count;
+          final needsScroll = rawSlotWidth < minSlotWidth;
+          final slotWidth = needsScroll ? minSlotWidth : rawSlotWidth;
+          final contentWidth = slotWidth * count;
+
+          final bar = SizedBox(
+            width: contentWidth,
             height: 28,
             child: Stack(
               children: [
@@ -985,21 +1008,33 @@ class _SlidingThinkingPillRow extends StatelessWidget {
                 Row(
                   children: [
                     for (final lvl in levels)
-                      Expanded(
+                      SizedBox(
+                        width: slotWidth,
+                        height: 28,
                         child: MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
                             behavior: HitTestBehavior.opaque,
                             onTap: () => onSelect(lvl),
-                          child: Center(
-                            child: AnimatedDefaultTextStyle(
-                              duration: const Duration(milliseconds: 180),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500,
-                                color: selected == lvl ? t.bg : t.textSecondary,
-                              ),
-                                child: Text(lvl.shortLabel),
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: AnimatedDefaultTextStyle(
+                                  duration: const Duration(milliseconds: 180),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                    color: selected == lvl
+                                        ? t.bg
+                                        : t.textSecondary,
+                                  ),
+                                  child: Text(
+                                    lvl.shortLabel,
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -1010,6 +1045,14 @@ class _SlidingThinkingPillRow extends StatelessWidget {
               ],
             ),
           );
+
+          if (needsScroll) {
+            return EnsembleHorizontalScroll(
+              allowMouseDrag: true,
+              child: bar,
+            );
+          }
+          return bar;
         },
       ),
     );

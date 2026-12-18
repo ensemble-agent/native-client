@@ -205,11 +205,16 @@ class _SettingsModalState extends State<SettingsModal> {
             ),
           ),
 
-          // Ensemble sliding pill tab bar
+          // Ensemble sliding pill tab bar (wraps cleanly on narrow/mobile screens)
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+            padding: EdgeInsets.fromLTRB(
+              isMobile ? 16 : 20,
+              0,
+              isMobile ? 16 : 20,
+              12,
+            ),
             child: Container(
-              height: 40,
+              width: double.infinity,
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
                 color: t.surface,
@@ -219,83 +224,167 @@ class _SettingsModalState extends State<SettingsModal> {
               child: LayoutBuilder(
                 builder: (_, constraints) {
                   final slotW = constraints.maxWidth / tabs.length;
-                  return Stack(
-                    children: [
-                      SpringSegmentedIndicator(
-                        activeIndex: clampedTab,
-                        slotWidth: slotW,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: t.popover,
+                  final useSegmentedRow = !isMobile && slotW >= 105;
+                  if (!useSegmentedRow) {
+                    return Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        for (var i = 0; i < tabs.length; i++)
+                          InkWell(
+                            mouseCursor: SystemMouseCursors.click,
                             borderRadius: BorderRadius.circular(9),
-                            border: Border.all(color: t.border),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x18000000),
-                                blurRadius: 4,
-                                offset: Offset(0, 1),
+                            onTap: () {
+                              if (i == clampedTab) return;
+                              setState(() {
+                                _slideDir = i > clampedTab ? 1 : -1;
+                                _tab = i;
+                              });
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              curve: EnsembleSprings.appleEase,
+                              height: 32,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
                               ),
-                            ],
+                              decoration: BoxDecoration(
+                                color: clampedTab == i
+                                    ? t.popover
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(9),
+                                border: clampedTab == i
+                                    ? Border.all(color: t.border)
+                                    : null,
+                                boxShadow: clampedTab == i
+                                    ? const [
+                                        BoxShadow(
+                                          color: Color(0x18000000),
+                                          blurRadius: 4,
+                                          offset: Offset(0, 1),
+                                        ),
+                                      ]
+                                    : null,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    tabs[i].icon,
+                                    size: 13.5,
+                                    color: clampedTab == i
+                                        ? t.text
+                                        : t.textSecondary,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      tabs[i].label,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        height: 1.0,
+                                        fontWeight: clampedTab == i
+                                            ? FontWeight.w600
+                                            : FontWeight.w500,
+                                        color: clampedTab == i
+                                            ? t.text
+                                            : t.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  }
+
+                  return SizedBox(
+                    height: 34,
+                    child: Stack(
+                      children: [
+                        SpringSegmentedIndicator(
+                          activeIndex: clampedTab,
+                          slotWidth: slotW,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: t.popover,
+                              borderRadius: BorderRadius.circular(9),
+                              border: Border.all(color: t.border),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x18000000),
+                                  blurRadius: 4,
+                                  offset: Offset(0, 1),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                      SizedBox.expand(
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (var i = 0; i < tabs.length; i++)
-                              Expanded(
-                                child: MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  child: GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: () {
-                                      if (i == clampedTab) return;
-                                      setState(() {
-                                        _slideDir = i > clampedTab ? 1 : -1;
-                                        _tab = i;
-                                      });
-                                    },
-                                  child: Center(
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.center,
-                                      children: [
-                                        Icon(
-                                          tabs[i].icon,
-                                          size: 13.5,
-                                          color: clampedTab == i
-                                              ? t.text
-                                              : t.textSecondary,
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Flexible(
-                                          child: Text(
-                                            tabs[i].label,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              height: 1.0,
-                                              fontWeight: clampedTab == i
-                                                  ? FontWeight.w600
-                                                  : FontWeight.w500,
+                        SizedBox.expand(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var i = 0; i < tabs.length; i++)
+                                Expanded(
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {
+                                        if (i == clampedTab) return;
+                                        setState(() {
+                                          _slideDir = i > clampedTab ? 1 : -1;
+                                          _tab = i;
+                                        });
+                                      },
+                                      child: Center(
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              tabs[i].icon,
+                                              size: 13.5,
                                               color: clampedTab == i
                                                   ? t.text
                                                   : t.textSecondary,
                                             ),
-                                          ),
+                                            const SizedBox(width: 5),
+                                            Flexible(
+                                              child: Text(
+                                                tabs[i].label,
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  height: 1.0,
+                                                  fontWeight: clampedTab == i
+                                                      ? FontWeight.w600
+                                                      : FontWeight.w500,
+                                                  color: clampedTab == i
+                                                      ? t.text
+                                                      : t.textSecondary,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ],
+                                      ),
                                     ),
                                   ),
                                 ),
-                                ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   );
                 },
               ),

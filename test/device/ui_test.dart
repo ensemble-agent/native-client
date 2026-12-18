@@ -387,7 +387,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('Share this device'), findsOneWidget);
+    expect(find.byKey(const ValueKey('share-device-toggle')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
