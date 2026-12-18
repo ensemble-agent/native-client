@@ -33,8 +33,7 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
     private var channel: MethodChannel? = null
     private var pendingNotificationPermissionResult: ((Boolean) -> Unit)? = null
     private var pendingSettingsRequest: PendingSettingsRequest? = null
-    private var activeDialog: AlertDialog? = null
-    private var activeDialogDismiss: (() -> Unit)? = null
+    private var activeDialogHandle: ActivePermissionDialogHandle? = null
     private var promptedNotificationsOnce = false
 
     init {
@@ -218,6 +217,11 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
                     buttonLabel = buttonLabel,
                     result = result,
                 )
+            }
+
+            "dismissPermissionDialog" -> {
+                dismissActiveDialog()
+                result.success(true)
             }
 
             "screen_capture" -> {
@@ -565,28 +569,35 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             return
         }
         dismissActiveDialog()
-        val resolved = AtomicBoolean(false)
-        fun complete(accepted: Boolean) {
-            if (resolved.compareAndSet(false, true)) {
-                activeDialog = null
-                activeDialogDismiss = null
+        var dialog: AlertDialog? = null
+        lateinit var handle: ActivePermissionDialogHandle
+        handle = ActivePermissionDialogHandle(
+            dismissView = {
+                val d = dialog
+                if (d != null && d.isShowing) {
+                    d.dismiss()
+                }
+            },
+            onResolve = { accepted ->
+                if (activeDialogHandle === handle) {
+                    activeDialogHandle = null
+                }
                 result.success(accepted)
-            }
-        }
-        activeDialogDismiss = { complete(false) }
-        val dialog = AlertDialog.Builder(act)
+            },
+        )
+        dialog = AlertDialog.Builder(act)
             .setTitle(title)
             .setMessage(message)
-            .setPositiveButton(positiveLabel) { _, _ -> complete(true) }
-            .setNegativeButton(negativeLabel) { _, _ -> complete(false) }
-            .setOnCancelListener { complete(false) }
-            .setOnDismissListener { complete(false) }
+            .setPositiveButton(positiveLabel) { _, _ -> handle.complete(true) }
+            .setNegativeButton(negativeLabel) { _, _ -> handle.complete(false) }
+            .setOnCancelListener { handle.complete(false) }
+            .setOnDismissListener { handle.complete(false) }
             .create()
-        activeDialog = dialog
+        activeDialogHandle = handle
         try {
             dialog.show()
         } catch (_: Throwable) {
-            complete(false)
+            handle.complete(false)
         }
     }
 
@@ -602,43 +613,41 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             return
         }
         dismissActiveDialog()
-        val resolved = AtomicBoolean(false)
-        fun complete() {
-            if (resolved.compareAndSet(false, true)) {
-                activeDialog = null
-                activeDialogDismiss = null
-                result.success(true)
-            }
-        }
-        activeDialogDismiss = { complete() }
-        val dialog = AlertDialog.Builder(act)
+        var dialog: AlertDialog? = null
+        lateinit var handle: ActivePermissionDialogHandle
+        handle = ActivePermissionDialogHandle(
+            dismissView = {
+                val d = dialog
+                if (d != null && d.isShowing) {
+                    d.dismiss()
+                }
+            },
+            onResolve = { accepted ->
+                if (activeDialogHandle === handle) {
+                    activeDialogHandle = null
+                }
+                result.success(accepted)
+            },
+        )
+        dialog = AlertDialog.Builder(act)
             .setTitle(title)
             .setMessage(message)
-            .setPositiveButton(buttonLabel) { _, _ -> complete() }
-            .setOnCancelListener { complete() }
-            .setOnDismissListener { complete() }
+            .setPositiveButton(buttonLabel) { _, _ -> handle.complete(true) }
+            .setOnCancelListener { handle.complete(true) }
+            .setOnDismissListener { handle.complete(false) }
             .create()
-        activeDialog = dialog
+        activeDialogHandle = handle
         try {
             dialog.show()
         } catch (_: Throwable) {
-            complete()
+            handle.complete(false)
         }
     }
 
     private fun dismissActiveDialog() {
-        val d = activeDialog
-        val dismissCb = activeDialogDismiss
-        activeDialog = null
-        activeDialogDismiss = null
-        if (d != null) {
-            try {
-                if (d.isShowing) {
-                    d.dismiss()
-                }
-            } catch (_: Throwable) {}
-        }
-        dismissCb?.invoke()
+        val handle = activeDialogHandle
+        activeDialogHandle = null
+        handle?.dismiss()
     }
 
     private fun accessibilityMissingHint(): String {
@@ -730,5 +739,31 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
     companion object {
         const val CHANNEL_NAME = "dev.ensemble.ensemble_client/device"
         const val REQUEST_CODE_POST_NOTIFICATIONS = 9202
+    }
+}
+
+/**
+ * Ensures an active permission prompt or summary dialog resolves its
+ * MethodChannel.Result exactly once even if dismissed programmatically,
+ * replaced by another dialog, or racing with OnDismissListener/OnCancelListener.
+ */
+internal class ActivePermissionDialogHandle(
+    private val dismissView: () -> Unit,
+    private val onResolve: (Boolean) -> Unit,
+) {
+    private val resolved = AtomicBoolean(false)
+
+    fun complete(accepted: Boolean): Boolean {
+        if (!resolved.compareAndSet(false, true)) return false
+        onResolve(accepted)
+        return true
+    }
+
+    fun dismiss(): Boolean {
+        if (resolved.get()) return false
+        try {
+            dismissView()
+        } catch (_: Throwable) {}
+        return complete(false)
     }
 }

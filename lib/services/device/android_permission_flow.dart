@@ -238,18 +238,28 @@ class AndroidPermissionFlow {
     final accepted = <AndroidPermissionStep>{};
     final skippedOrDenied = <AndroidPermissionStep>{};
 
+    var cancelled = false;
     for (final step in orderedSteps) {
-      if (shouldContinue != null && !shouldContinue()) break;
+      if (shouldContinue != null && !shouldContinue()) {
+        cancelled = true;
+        break;
+      }
       if (!_isStepNeeded(step, settings)) continue;
 
       final current = await _readStepStatus(step, settings);
-      if (shouldContinue != null && !shouldContinue()) break;
+      if (shouldContinue != null && !shouldContinue()) {
+        cancelled = true;
+        break;
+      }
       if (current.state != CapabilityState.missing) continue;
 
       prompted.add(step);
       final prompt = _buildPrompt(step, current);
       final userAccepted = await presentPrompt(prompt);
-      if (shouldContinue != null && !shouldContinue()) break;
+      if (shouldContinue != null && !shouldContinue()) {
+        cancelled = true;
+        break;
+      }
 
       if (!userAccepted) {
         skippedOrDenied.add(step);
@@ -258,12 +268,28 @@ class AndroidPermissionFlow {
 
       accepted.add(step);
       await _requestStep(step, settings);
-      if (shouldContinue != null && !shouldContinue()) break;
+      if (shouldContinue != null && !shouldContinue()) {
+        cancelled = true;
+        break;
+      }
 
       final after = await _readStepStatus(step, settings);
       if (after.state == CapabilityState.missing) {
         skippedOrDenied.add(step);
       }
+    }
+
+    if (cancelled || (shouldContinue != null && !shouldContinue())) {
+      return AndroidPermissionFlowResult(
+        promptedSteps: List<AndroidPermissionStep>.unmodifiable(prompted),
+        acceptedPromptSteps: Set<AndroidPermissionStep>.unmodifiable(accepted),
+        skippedOrDeniedSteps:
+            Set<AndroidPermissionStep>.unmodifiable(skippedOrDenied),
+        notificationsStatus:
+            const CapabilityStatus(CapabilityState.unsupported),
+        capabilityStatus: const <DeviceCapability, CapabilityStatus>{},
+        missingLabels: const <String>[],
+      );
     }
 
     final notificationsStatus = await readNotificationStatus();

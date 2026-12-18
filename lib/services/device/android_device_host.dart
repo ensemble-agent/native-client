@@ -258,6 +258,19 @@ class AndroidDeviceHost {
     }
   }
 
+  /// Dismisses any active Android permission rationale or summary dialog.
+  Future<void> dismissPermissionDialog() async {
+    if (!_isAndroid) return;
+    _ensureHandlerBound();
+    try {
+      await _channel.invokeMethod<dynamic>('dismissPermissionDialog');
+    } on MissingPluginException {
+      // Ignore if called before native plugin binding is ready.
+    } on PlatformException {
+      // Best-effort dialog dismissal.
+    }
+  }
+
   /// Stream emitted whenever Android MainActivity resumes.
   Stream<void> get appResumed {
     if (!_isAndroid) return const Stream.empty();

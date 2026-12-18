@@ -590,5 +590,196 @@ void main() {
       );
       expect(summaryCalls, 1);
     });
+
+    test('setAttached(false) mid-flow cancels pending flow with no events after detach and dismisses native dialog', () async {
+      final firstPromptCompleter = Completer<bool>();
+      final eventsAfterDetach = <String>[];
+      var detached = false;
+      var promptCalls = 0;
+
+      final methodCalls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        methodCalls.add(call);
+        return true;
+      });
+      final host = AndroidDeviceHost(channel: channel, isAndroid: true);
+      addTearDown(host.dispose);
+
+      final flow = AndroidPermissionFlow(
+        readNotificationStatus: () async =>
+            const CapabilityStatus(CapabilityState.missing),
+        requestNotificationPermission: () async {
+          if (detached) eventsAfterDetach.add('request:notifications');
+          return true;
+        },
+        readCapabilityStatus: (_) async =>
+            const CapabilityStatus(CapabilityState.missing),
+        requestCapabilityPermission: (cap) async {
+          if (detached) eventsAfterDetach.add('request:${cap.wire}');
+        },
+        presentPrompt: (prompt) {
+          promptCalls++;
+          if (promptCalls == 1) {
+            return firstPromptCompleter.future;
+          }
+          if (detached) eventsAfterDetach.add('prompt:${prompt.step.name}');
+          return Future<bool>.value(true);
+        },
+        presentSummary: (_, _) async {
+          if (detached) eventsAfterDetach.add('summary');
+        },
+      );
+
+      final sent = <Map<String, dynamic>>[];
+      final storage = await StorageService.create();
+      final controller = DeviceControlControllerImpl(
+        storage: storage,
+        sendWs: sent.add,
+        isWsConnected: () => true,
+        serverOriginProvider: () => Uri.parse('https://ensemble.example.com'),
+        sessionCookieProvider: () => null,
+        executor: _ScriptedAndroidExecutor(
+          statuses: {
+            for (final c in DeviceCapability.values)
+              c: const CapabilityStatus(CapabilityState.missing),
+          },
+        ),
+        platformOverride: DevicePlatform.android,
+        supportedOverride: true,
+        androidDeviceHost: host,
+        androidPermissionFlow: flow,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.setUser('u_1');
+      await controller.updateSettings(controller.settings.copyWith(enabled: true));
+      sent.clear();
+      methodCalls.clear();
+
+      final attachFuture = controller.setAttached('c_1', true);
+      await Future<void>.delayed(Duration.zero);
+      expect(promptCalls, 1);
+
+      detached = true;
+      await controller.setAttached('c_1', false);
+      await attachFuture;
+
+      expect(
+        methodCalls.where((c) => c.method == 'dismissPermissionDialog').length,
+        1,
+      );
+      expect(controller.isAttached('c_1'), isFalse);
+
+      // Even if the pending prompt later resolves accepted, the cancelled flow
+      // must stop immediately without requesting or prompting further.
+      firstPromptCompleter.complete(true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(eventsAfterDetach, isEmpty);
+      expect(controller.isAttached('c_1'), isFalse);
+      expect(sent.where((m) => m['type'] == 'device_attach'), isEmpty);
+    });
+
+    test('toggle off/on while prompt is pending starts a fresh flow and never reuses cancelled flow future', () async {
+      final firstFlowPrompt = Completer<bool>();
+      final secondFlowPrompt = Completer<bool>();
+      var promptCalls = 0;
+      var requestCalls = 0;
+
+      final methodCalls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        methodCalls.add(call);
+        return true;
+      });
+      final host = AndroidDeviceHost(channel: channel, isAndroid: true);
+      addTearDown(host.dispose);
+
+      var notifGranted = false;
+      final flow = AndroidPermissionFlow(
+        readNotificationStatus: () async => notifGranted
+            ? const CapabilityStatus(CapabilityState.granted)
+            : const CapabilityStatus(CapabilityState.missing),
+        requestNotificationPermission: () async {
+          requestCalls++;
+          notifGranted = true;
+          return true;
+        },
+        readCapabilityStatus: (_) async =>
+            const CapabilityStatus(CapabilityState.granted),
+        requestCapabilityPermission: (_) async {},
+        presentPrompt: (_) {
+          promptCalls++;
+          return promptCalls == 1
+              ? firstFlowPrompt.future
+              : secondFlowPrompt.future;
+        },
+        presentSummary: (_, _) async {},
+      );
+
+      final sent = <Map<String, dynamic>>[];
+      final storage = await StorageService.create();
+      final controller = DeviceControlControllerImpl(
+        storage: storage,
+        sendWs: sent.add,
+        isWsConnected: () => true,
+        serverOriginProvider: () => Uri.parse('https://ensemble.example.com'),
+        sessionCookieProvider: () => null,
+        executor: _ScriptedAndroidExecutor(
+          statuses: {
+            for (final c in DeviceCapability.values)
+              c: const CapabilityStatus(CapabilityState.granted),
+          },
+        ),
+        platformOverride: DevicePlatform.android,
+        supportedOverride: true,
+        androidDeviceHost: host,
+        androidPermissionFlow: flow,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.setUser('u_1');
+      await controller.updateSettings(controller.settings.copyWith(enabled: true));
+      sent.clear();
+      methodCalls.clear();
+
+      final c1Future = controller.setAttached('c_1', true);
+      await Future<void>.delayed(Duration.zero);
+      expect(promptCalls, 1);
+
+      await controller.updateSettings(controller.settings.copyWith(enabled: false));
+      await c1Future;
+      expect(
+        methodCalls.where((c) => c.method == 'dismissPermissionDialog'),
+        isNotEmpty,
+      );
+
+      await controller.updateSettings(controller.settings.copyWith(enabled: true));
+      final c2Future = controller.setAttached('c_2', true);
+      await Future<void>.delayed(Duration.zero);
+
+      // Fresh flow must have prompted immediately without waiting for firstFlowPrompt.
+      expect(promptCalls, 2);
+      expect(controller.isAttached('c_2'), isFalse);
+
+      // Complete the second flow while the old firstFlowPrompt is still unresolved.
+      secondFlowPrompt.complete(true);
+      await c2Future;
+
+      expect(requestCalls, 1);
+      expect(controller.isAttached('c_1'), isFalse);
+      expect(controller.isAttached('c_2'), isTrue);
+      expect(
+        sent.where((m) => m['type'] == 'device_attach').map((m) => m['conversationId']).toList(),
+        ['c_2'],
+      );
+
+      // Resolving the abandoned first prompt later must have no effect.
+      firstFlowPrompt.complete(true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(promptCalls, 2);
+      expect(requestCalls, 1);
+      expect(controller.isAttached('c_1'), isFalse);
+      expect(controller.isAttached('c_2'), isTrue);
+    });
   });
 }

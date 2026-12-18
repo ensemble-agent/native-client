@@ -64,6 +64,7 @@ void main() {
       isFalse,
     );
     await host.showPermissionSummary(title: 'Summary', message: 'Off');
+    await host.dismissPermissionDialog();
     expect(await host.notificationActions.isEmpty, isTrue);
     expect(await host.approvalActions.isEmpty, isTrue);
     expect(await host.appResumed.isEmpty, isTrue);
@@ -351,10 +352,12 @@ void main() {
       message: 'Screen capture is off.',
       buttonLabel: 'OK',
     );
+    await host.dismissPermissionDialog();
 
     expect(recorded.map((c) => c.method).toList(), [
       'showPermissionPrompt',
       'showPermissionSummary',
+      'dismissPermissionDialog',
     ]);
     expect(recorded[0].arguments, {
       'capability': 'accessibility',
