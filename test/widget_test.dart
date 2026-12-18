@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -309,6 +310,162 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     await ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
     expect(fakeApi.patchCount, 0);
     expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+  });
+
+  test('AppController ignores out-of-order patchConversation responses and preserves confirmed rollback', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final fakeApi = _FakePatchApiClient();
+    final ctrl = AppController(storage: storage, apiClient: fakeApi);
+    addTearDown(ctrl.dispose);
+
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c1',
+    );
+    ctrl.handleWsMessageForTest({
+      'type': 'conversation_updated',
+      'conversation': {
+        'id': 'c1',
+        'userId': 'u1',
+        'title': 'Antigravity chat',
+        'modelEntryId': 'm1',
+        'permissionPolicy': 'ask',
+        'containerStatus': 'none',
+        'createdAt': 1,
+        'updatedAt': 1,
+      },
+    });
+
+    final req1 = Completer<Conversation>();
+    final req2 = Completer<Conversation>();
+    final req3 = Completer<Conversation>();
+    final queue = <Completer<Conversation>>[req1, req2, req3];
+    fakeApi.onPatch = ({
+      required id,
+      modelEntryId,
+      permissionPolicy,
+      thinkingLevel,
+    }) =>
+        queue.removeAt(0).future;
+
+    // 1. User quickly toggles auto-all (req1) then auto-read (req2).
+    final f1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final f2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+
+    // 2. Newer req2 completes first with stored auto-read.
+    req2.complete(
+      const Conversation(
+        id: 'c1',
+        userId: 'u1',
+        title: 'Antigravity chat',
+        modelEntryId: 'm1',
+        permissionPolicy: PermissionPolicy.autoRead,
+        containerStatus: 'none',
+        createdAt: 1,
+        updatedAt: 3,
+      ),
+    );
+    await f2;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoRead);
+
+    // 3. Stale req1 completes later with auto-all: must NOT overwrite local or conversation.
+    req1.complete(
+      const Conversation(
+        id: 'c1',
+        userId: 'u1',
+        title: 'Antigravity chat',
+        modelEntryId: 'm1',
+        permissionPolicy: PermissionPolicy.autoAll,
+        containerStatus: 'none',
+        createdAt: 1,
+        updatedAt: 2,
+      ),
+    );
+    await f1;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoRead);
+
+    // 4. Subsequent failing selectModel must roll back to auto-read, not stale auto-all.
+    final f3 = ctrl.selectModel(
+      const UserModelOption(
+        id: 'm2',
+        displayName: 'Model 2',
+        iconKey: ModelIconKey.gemini,
+        defaultPermissionPolicy: PermissionPolicy.autoAll,
+      ),
+    );
+    req3.completeError(EnsembleApiException('Network error', 500));
+    await f3;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoRead);
+
+    // 5. Stale reqA error arriving after newer reqB started must NOT roll back reqB.
+    final reqA = Completer<Conversation>();
+    final reqB = Completer<Conversation>();
+    queue.addAll([reqA, reqB]);
+    final fA = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final fB = ctrl.setPermissionPolicy(PermissionPolicy.ask);
+    reqA.completeError(EnsembleApiException('Stale failure', 500));
+    await fA;
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+    reqB.complete(
+      const Conversation(
+        id: 'c1',
+        userId: 'u1',
+        title: 'Antigravity chat',
+        modelEntryId: 'm1',
+        permissionPolicy: PermissionPolicy.ask,
+        containerStatus: 'none',
+        createdAt: 1,
+        updatedAt: 4,
+      ),
+    );
+    await fB;
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.ask);
+
+    // 6. Even without activeConversation cached yet, rapid seq failure rolls back to confirmed ask.
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c_uncached',
+    );
+    final reqU1 = Completer<Conversation>();
+    final reqU2 = Completer<Conversation>();
+    queue.addAll([reqU1, reqU2]);
+    final fU1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final fU2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+    reqU2.completeError(EnsembleApiException('Failed', 500));
+    await fU2;
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+    reqU1.complete(
+      const Conversation(
+        id: 'c_uncached',
+        userId: 'u1',
+        title: 'Uncached',
+        modelEntryId: 'm1',
+        permissionPolicy: PermissionPolicy.autoAll,
+        containerStatus: 'none',
+        createdAt: 1,
+        updatedAt: 5,
+      ),
+    );
+    await fU1;
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
   });
 
   testWidgets('App shows AuthView when unauthenticated', (tester) async {
@@ -1112,6 +1269,12 @@ class _FakePatchApiClient extends EnsembleApiClient {
   bool shouldThrow = false;
   PermissionPolicy? lastPatchedPolicy;
   int patchCount = 0;
+  Future<Conversation> Function({
+    required String id,
+    String? modelEntryId,
+    PermissionPolicy? permissionPolicy,
+    ThinkingLevel? thinkingLevel,
+  })? onPatch;
 
   @override
   Future<Conversation> patchConversation(
@@ -1124,6 +1287,14 @@ class _FakePatchApiClient extends EnsembleApiClient {
   }) async {
     patchCount++;
     lastPatchedPolicy = permissionPolicy;
+    if (onPatch != null) {
+      return onPatch!(
+        id: id,
+        modelEntryId: modelEntryId,
+        permissionPolicy: permissionPolicy,
+        thinkingLevel: thinkingLevel,
+      );
+    }
     if (shouldThrow) {
       throw EnsembleApiException('Network error', 500);
     }

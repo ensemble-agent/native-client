@@ -195,6 +195,18 @@ class _ComposerBoxState extends State<ComposerBox> {
         )
         .toList();
 
+    final hasModes = allowedModes != null && allowedModes.isNotEmpty;
+
+    List<Widget> joinWithGap(List<Widget> items, double gap) {
+      if (items.length <= 1) return items;
+      return [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0) SizedBox(width: gap),
+          items[i],
+        ],
+      ];
+    }
+
     bool computeCanSend(String text) {
       final hasContent = text.trim().isNotEmpty || hasAnyPendingReady;
       return !hasUploading && hasContent;
@@ -305,269 +317,327 @@ class _ComposerBoxState extends State<ComposerBox> {
             builder: (context, constraints) {
               final isCompact = constraints.maxWidth < 460;
               final gap = isCompact ? 4.0 : 6.0;
-              final leftControls = <Widget>[
-                if (widget.fileUploadsEnabled)
-                  EnsembleThemedDropdown<_AttachChoice>(
-                    minWidth: 220,
-                    maxWidth: 260,
-                    onSelected: _handleAttachChoice,
-                    options: [
-                      if (Platform.isAndroid || Platform.isMacOS) ...[
-                        const ThemedSelectOption(
-                          value: _AttachChoice.photoGallery,
-                          label: 'Choose Photo',
-                          description: 'Pick an image from your library',
-                          icon: LucideIcons.image,
-                        ),
-                        if (Platform.isAndroid)
+
+              return ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _textCtrl,
+                builder: (context, textVal, _) {
+                  final text = textVal.text;
+                  final hasContent =
+                      text.trim().isNotEmpty || hasAnyPendingReady;
+                  final canSend = !hasUploading && hasContent;
+                  final showContext = widget.contextUsage != null;
+                  final showMic = widget.voiceInputEnabled && !widget.isStreaming;
+                  final showLiveCall = widget.liveVoiceEnabled &&
+                      !widget.isStreaming &&
+                      (!hasContent || widget.isLiveCallActive);
+                  final showSteer = widget.isStreaming && hasContent;
+                  final showStop = widget.isStreaming;
+                  final showSend = !widget.isStreaming &&
+                      (!widget.liveVoiceEnabled || hasContent);
+
+                  double estimateRowWidth({
+                    required bool overflowMode,
+                    required bool overflowContext,
+                  }) {
+                    final showMore = overflowMode || overflowContext;
+                    final leftWidths = <double>[
+                      if (widget.fileUploadsEnabled) 32.0,
+                      if (showPermissionPolicyControl)
+                        isCompact ? 46.0 : 108.0,
+                      if (hasModes && !overflowMode) isCompact ? 46.0 : 120.0,
+                      if (widget.canShareDevice) isCompact ? 32.0 : 138.0,
+                      if (showMore) 32.0,
+                    ];
+                    final rightWidths = <double>[
+                      if (showContext && !overflowContext) 32.0,
+                      if (showMic) 34.0,
+                      if (showLiveCall) 34.0,
+                      if (showSteer) isCompact ? 80.0 : 88.0,
+                      if (showStop || showSend) 36.0,
+                    ];
+                    double sideWidth(List<double> ws) => ws.isEmpty
+                        ? 0.0
+                        : ws.fold<double>(0.0, (a, b) => a + b) +
+                            gap * (ws.length - 1);
+                    final lw = sideWidth(leftWidths);
+                    final rw = sideWidth(rightWidths);
+                    if (lw == 0.0) return rw;
+                    if (rw == 0.0) return lw;
+                    return lw + 6.0 + rw;
+                  }
+
+                  var overflowMode = false;
+                  var overflowContext = false;
+                  final canOverflowMode =
+                      hasModes && showPermissionPolicyControl;
+                  if (isCompact &&
+                      estimateRowWidth(
+                            overflowMode: false,
+                            overflowContext: false,
+                          ) >
+                          constraints.maxWidth) {
+                    if (canOverflowMode) {
+                      overflowMode = true;
+                    }
+                    if (showContext &&
+                        overflowMode &&
+                        estimateRowWidth(
+                              overflowMode: overflowMode,
+                              overflowContext: false,
+                            ) >
+                            constraints.maxWidth) {
+                      overflowContext = true;
+                    }
+                  }
+
+                  final leftControls = <Widget>[
+                    if (widget.fileUploadsEnabled)
+                      EnsembleThemedDropdown<_AttachChoice>(
+                        minWidth: 220,
+                        maxWidth: 260,
+                        onSelected: _handleAttachChoice,
+                        options: [
+                          if (Platform.isAndroid || Platform.isMacOS) ...[
+                            const ThemedSelectOption(
+                              value: _AttachChoice.photoGallery,
+                              label: 'Choose Photo',
+                              description: 'Pick an image from your library',
+                              icon: LucideIcons.image,
+                            ),
+                            if (Platform.isAndroid)
+                              const ThemedSelectOption(
+                                value: _AttachChoice.takePhoto,
+                                label: 'Take Photo',
+                                description: 'Capture with camera',
+                                icon: LucideIcons.camera,
+                              ),
+                          ],
                           const ThemedSelectOption(
-                            value: _AttachChoice.takePhoto,
-                            label: 'Take Photo',
-                            description: 'Capture with camera',
-                            icon: LucideIcons.camera,
+                            value: _AttachChoice.pickFile,
+                            label: 'Choose File',
+                            description: 'Attach code, documents, or PDFs',
+                            icon: LucideIcons.filePlus,
                           ),
-                      ],
-                      const ThemedSelectOption(
-                        value: _AttachChoice.pickFile,
-                        label: 'Choose File',
-                        description: 'Attach code, documents, or PDFs',
-                        icon: LucideIcons.filePlus,
+                        ],
+                        triggerBuilder: (_, toggle, isOpen) => Tooltip(
+                          message: 'Attach photo or file',
+                          child: InkWell(
+                            key: const ValueKey('composer-attach-toggle'),
+                            mouseCursor: SystemMouseCursors.click,
+                            onTap: toggle,
+                            borderRadius: BorderRadius.circular(999),
+                            child: Container(
+                              width: 32,
+                              height: 32,
+                              decoration: BoxDecoration(
+                                color: isOpen
+                                    ? t.surfaceHover
+                                    : Colors.transparent,
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                LucideIcons.paperclip,
+                                size: 16.5,
+                                color: t.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                    ],
-                    triggerBuilder: (_, toggle, isOpen) => Tooltip(
-                      message: 'Attach photo or file',
-                      child: InkWell(
-                        mouseCursor: SystemMouseCursors.click,
-                        onTap: toggle,
-                        borderRadius: BorderRadius.circular(999),
-                        child: Container(
-                          width: 32,
-                          height: 32,
+                    if (showPermissionPolicyControl)
+                      _PermissionPillMenu(
+                        value: clampedPermissionPolicy,
+                        maxAllowed: widget.maxPermissionPolicy,
+                        compact: isCompact,
+                        onSelected: widget.onChangePermissionPolicy,
+                      ),
+                    if (hasModes && !overflowMode)
+                      _ModePillMenu(
+                        modes: allowedModes,
+                        currentModeId: modesState!.currentModeId,
+                        usesPermIcons: usesAgentPermModes,
+                        compact: isCompact,
+                        onSelected: widget.onChangeMode,
+                      ),
+                    if (widget.canShareDevice)
+                      _ShareDevicePill(
+                        attached: widget.isDeviceShared,
+                        compact: isCompact,
+                        onTap: widget.onToggleShareDevice,
+                      ),
+                    if (overflowMode || overflowContext)
+                      _ComposerMoreMenu(
+                        modes: overflowMode ? allowedModes : null,
+                        currentModeId: modesState?.currentModeId ?? '',
+                        onChangeMode: widget.onChangeMode,
+                        contextUsage:
+                            overflowContext ? widget.contextUsage : null,
+                        draftText: text,
+                        autoCompactEnabled: widget.autoCompactEnabled,
+                        isStreaming: widget.isStreaming,
+                        hasConversation: widget.hasConversation,
+                        onCompactContext: widget.onCompactContext,
+                      ),
+                  ];
+
+                  final leftRow = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: joinWithGap(leftControls, gap),
+                  );
+
+                  final rightControls = <Widget>[
+                    if (showContext && !overflowContext)
+                      _ContextRingButton(
+                        usage: widget.contextUsage!,
+                        draftText: text,
+                        autoCompactEnabled: widget.autoCompactEnabled,
+                        isStreaming: widget.isStreaming,
+                        hasConversation: widget.hasConversation,
+                        onCompact: widget.onCompactContext,
+                      ),
+                    if (showMic)
+                      _MicButton(
+                        isRecording: widget.isRecordingVoice,
+                        isTranscribing: widget.transcribingVoice,
+                        onTap: widget.onToggleVoiceInput,
+                      ),
+                    if (showLiveCall)
+                      SpringTapScale(
+                        key: const ValueKey('composer-live-call-toggle'),
+                        onTap: widget.onToggleLiveCall,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          width: 34,
+                          height: 34,
                           decoration: BoxDecoration(
-                            color: isOpen ? t.surfaceHover : Colors.transparent,
+                            color: widget.isLiveCallActive
+                                ? const Color(0xFFE11D48)
+                                : t.text,
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
-                            LucideIcons.paperclip,
-                            size: 16.5,
-                            color: t.textSecondary,
+                            widget.isLiveCallActive
+                                ? LucideIcons.phoneOff
+                                : LucideIcons.phone,
+                            size: 16,
+                            color: widget.isLiveCallActive
+                                ? Colors.white
+                                : t.bg,
                           ),
                         ),
                       ),
-                    ),
-                  ),
-                if (showPermissionPolicyControl) ...[
-                  if (widget.fileUploadsEnabled) SizedBox(width: isCompact ? 4 : 4),
-                  _PermissionPillMenu(
-                    value: clampedPermissionPolicy,
-                    maxAllowed: widget.maxPermissionPolicy,
-                    compact: isCompact,
-                    onSelected: widget.onChangePermissionPolicy,
-                  ),
-                ],
-                if (allowedModes != null && allowedModes.isNotEmpty) ...[
-                  if (widget.fileUploadsEnabled || showPermissionPolicyControl)
-                    SizedBox(width: gap),
-                  _ModePillMenu(
-                    modes: allowedModes,
-                    currentModeId: modesState!.currentModeId,
-                    usesPermIcons: usesAgentPermModes,
-                    compact: isCompact,
-                    onSelected: widget.onChangeMode,
-                  ),
-                ],
-                if (widget.canShareDevice) ...[
-                  if (widget.fileUploadsEnabled ||
-                      showPermissionPolicyControl ||
-                      (allowedModes != null && allowedModes.isNotEmpty))
-                    SizedBox(width: gap),
-                  _ShareDevicePill(
-                    attached: widget.isDeviceShared,
-                    compact: isCompact,
-                    onTap: widget.onToggleShareDevice,
-                  ),
-                ],
-              ];
-
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: isCompact
-                          ? FittedBox(
-                              fit: BoxFit.scaleDown,
-                              alignment: Alignment.centerLeft,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: leftControls,
+                    if (showSteer)
+                      SpringTapScale(
+                        key: const ValueKey('composer-steer-button'),
+                        onTap: () => widget.onSend(
+                          text,
+                          deliveryMode: _ctrlHeld ? 'queue' : 'steer',
+                        ),
+                        child: Container(
+                          height: 32,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isCompact ? 9 : 12,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _ctrlHeld
+                                ? const Color(0xFF059669)
+                                : t.bg,
+                            borderRadius: BorderRadius.circular(999),
+                            border: _ctrlHeld
+                                ? null
+                                : Border.all(color: t.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _ctrlHeld
+                                    ? LucideIcons.listPlus
+                                    : LucideIcons.cornerDownRight,
+                                size: 14,
+                                color: _ctrlHeld ? Colors.white : t.text,
                               ),
-                            )
-                          : SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: leftControls,
+                              const SizedBox(width: 5),
+                              Text(
+                                _ctrlHeld ? 'Queue' : 'Steer',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: _ctrlHeld ? Colors.white : t.text,
+                                ),
                               ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (showStop)
+                      SpringTapScale(
+                        key: const ValueKey('composer-stop-button'),
+                        onTap: widget.onCancelTurn,
+                        child: Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: t.text,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            LucideIcons.square,
+                            size: 14,
+                            color: t.bg,
+                          ),
+                        ),
+                      )
+                    else if (showSend)
+                      SpringTapScale(
+                        key: const ValueKey('composer-send-button'),
+                        onTap: canSend
+                            ? () => widget.onSend(text, deliveryMode: 'steer')
+                            : null,
+                        child: AnimatedOpacity(
+                          duration: const Duration(milliseconds: 140),
+                          opacity: canSend ? 1.0 : 0.3,
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: t.text,
+                              shape: BoxShape.circle,
                             ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _textCtrl,
-                    builder: (context, textVal, _) {
-                      final text = textVal.text;
-                      final hasContent =
-                          text.trim().isNotEmpty || hasAnyPendingReady;
-                      final canSend = !hasUploading && hasContent;
-                      return Row(
+                            child: Icon(
+                              LucideIcons.arrowUp,
+                              size: 18,
+                              color: t.bg,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ];
+
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: isCompact
+                              ? leftRow
+                              : SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: leftRow,
+                                ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Row(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          if (widget.contextUsage != null)
-                            _ContextRingButton(
-                              usage: widget.contextUsage!,
-                              draftText: text,
-                              autoCompactEnabled: widget.autoCompactEnabled,
-                              isStreaming: widget.isStreaming,
-                              hasConversation: widget.hasConversation,
-                              onCompact: widget.onCompactContext,
-                            ),
-                          if (widget.voiceInputEnabled &&
-                              !widget.isStreaming) ...[
-                            const SizedBox(width: 4),
-                            _MicButton(
-                              isRecording: widget.isRecordingVoice,
-                              isTranscribing: widget.transcribingVoice,
-                              onTap: widget.onToggleVoiceInput,
-                            ),
-                          ],
-                          if (widget.liveVoiceEnabled &&
-                              !widget.isStreaming &&
-                              (!hasContent || widget.isLiveCallActive)) ...[
-                            SizedBox(width: gap),
-                            SpringTapScale(
-                              onTap: widget.onToggleLiveCall,
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 200),
-                                width: 34,
-                                height: 34,
-                                decoration: BoxDecoration(
-                                  color: widget.isLiveCallActive
-                                      ? const Color(0xFFE11D48)
-                                      : t.text,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  widget.isLiveCallActive
-                                      ? LucideIcons.phoneOff
-                                      : LucideIcons.phone,
-                                  size: 16,
-                                  color: widget.isLiveCallActive
-                                      ? Colors.white
-                                      : t.bg,
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (widget.isStreaming && hasContent) ...[
-                            SizedBox(width: gap),
-                            SpringTapScale(
-                              onTap: () => widget.onSend(
-                                text,
-                                deliveryMode: _ctrlHeld ? 'queue' : 'steer',
-                              ),
-                              child: Container(
-                                height: 32,
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: isCompact ? 9 : 12,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: _ctrlHeld
-                                      ? const Color(0xFF059669)
-                                      : t.bg,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: _ctrlHeld
-                                      ? null
-                                      : Border.all(color: t.border),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      _ctrlHeld
-                                          ? LucideIcons.listPlus
-                                          : LucideIcons.cornerDownRight,
-                                      size: 14,
-                                      color: _ctrlHeld ? Colors.white : t.text,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      _ctrlHeld ? 'Queue' : 'Steer',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: _ctrlHeld ? Colors.white : t.text,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                          if (widget.isStreaming) ...[
-                            SizedBox(width: gap),
-                            SpringTapScale(
-                              onTap: widget.onCancelTurn,
-                              child: Container(
-                                width: 36,
-                                height: 36,
-                                decoration: BoxDecoration(
-                                  color: t.text,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  LucideIcons.square,
-                                  size: 14,
-                                  color: t.bg,
-                                ),
-                              ),
-                            ),
-                          ] else if (!widget.liveVoiceEnabled ||
-                              hasContent) ...[
-                            SizedBox(width: gap),
-                            SpringTapScale(
-                              onTap: canSend
-                                  ? () =>
-                                      widget.onSend(text, deliveryMode: 'steer')
-                                  : null,
-                              child: AnimatedOpacity(
-                                duration: const Duration(milliseconds: 140),
-                                opacity: canSend ? 1.0 : 0.3,
-                                child: Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: BoxDecoration(
-                                    color: t.text,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    LucideIcons.arrowUp,
-                                    size: 18,
-                                    color: t.bg,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      );
-                    },
-                  ),
-                ],
+                        children: joinWithGap(rightControls, gap),
+                      ),
+                    ],
+                  );
+                },
               );
             },
           ),
@@ -614,6 +684,7 @@ class _MicButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.tokens;
     return SpringTapScale(
+      key: const ValueKey('composer-mic-toggle'),
       onTap: isTranscribing ? null : onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
@@ -1072,6 +1143,193 @@ class _ModePillMenu extends StatelessWidget {
   }
 }
 
+class _ComposerMoreMenu extends StatelessWidget {
+  const _ComposerMoreMenu({
+    required this.modes,
+    required this.currentModeId,
+    required this.onChangeMode,
+    required this.contextUsage,
+    required this.draftText,
+    required this.autoCompactEnabled,
+    required this.isStreaming,
+    required this.hasConversation,
+    required this.onCompactContext,
+  });
+
+  final List<AcpModeOption>? modes;
+  final String currentModeId;
+  final ValueChanged<String> onChangeMode;
+  final ConversationContextUsage? contextUsage;
+  final String draftText;
+  final bool autoCompactEnabled;
+  final bool isStreaming;
+  final bool hasConversation;
+  final Future<void> Function() onCompactContext;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final hasModes = modes != null && modes!.isNotEmpty;
+    final hasContext = contextUsage != null;
+
+    return AnchoredPopoverButton(
+      popoverWidth: min(295.0, MediaQuery.sizeOf(context).width - 24.0),
+      targetAnchor: Alignment.topLeft,
+      followerAnchor: Alignment.bottomLeft,
+      offset: const Offset(0, -10),
+      popoverBuilder: (ctx, close) {
+        final popT = ctx.tokens;
+        final popW = min(295.0, MediaQuery.sizeOf(ctx).width - 24.0);
+        final maxH = min(440.0, MediaQuery.sizeOf(ctx).height * 0.65);
+        return Container(
+          width: popW,
+          constraints: BoxConstraints(maxHeight: maxH),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: popT.popover,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: popT.border),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x4D000000),
+                blurRadius: 28,
+                offset: Offset(0, 10),
+              ),
+            ],
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (hasModes) ...[
+                  Text(
+                    'Mode',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: popT.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final m in modes!) ...[
+                    InkWell(
+                      onTap: () {
+                        close();
+                        onChangeMode(m.id);
+                      },
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: m.id == currentModeId
+                              ? popT.surfaceHover
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              LucideIcons.slidersHorizontal,
+                              size: 14,
+                              color: m.id == currentModeId
+                                  ? popT.text
+                                  : popT.textSecondary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    m.name,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: m.id == currentModeId
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      color: popT.text,
+                                    ),
+                                  ),
+                                  if (m.description != null &&
+                                      m.description!.isNotEmpty)
+                                    Text(
+                                      m.description!,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: popT.textMuted,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            if (m.id == currentModeId)
+                              Icon(
+                                LucideIcons.check,
+                                size: 14,
+                                color: popT.text,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+                if (hasModes && hasContext) ...[
+                  Divider(height: 20, color: popT.border),
+                ],
+                if (hasContext)
+                  _ContextDetailsContent(
+                    usage: contextUsage!,
+                    draftText: draftText,
+                    autoCompactEnabled: autoCompactEnabled,
+                    isStreaming: isStreaming,
+                    hasConversation: hasConversation,
+                    onCompact: onCompactContext,
+                    onClose: close,
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+      builder: (_, toggle, isOpen) => Semantics(
+        button: true,
+        label: 'More composer options',
+        child: Tooltip(
+          message: 'More options',
+          child: InkWell(
+            key: const ValueKey('composer-more-toggle'),
+            mouseCursor: SystemMouseCursors.click,
+            onTap: toggle,
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: isOpen ? t.surfaceHover : Colors.transparent,
+                shape: BoxShape.circle,
+                border: Border.all(color: t.border),
+              ),
+              child: Center(
+                child: Icon(
+                  LucideIcons.ellipsis,
+                  size: 15,
+                  color: t.textSecondary,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ContextRingButton extends StatelessWidget {
   const _ContextRingButton({
     required this.usage,
@@ -1089,35 +1347,6 @@ class _ContextRingButton extends StatelessWidget {
   final bool hasConversation;
   final Future<void> Function() onCompact;
 
-  String _formatTokens(int n) {
-    if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
-    if (n >= 1000) {
-      return '${(n / 1000).toStringAsFixed(n >= 10000 ? 0 : 1)}k';
-    }
-    return '$n';
-  }
-
-  Color _segmentColor(String id) {
-    switch (id) {
-      case 'system':
-      case 'prompt':
-        return const Color(0xFF0EA5E9);
-      case 'history':
-      case 'messages':
-        return const Color(0xFF8B5CF6);
-      case 'files':
-      case 'attachments':
-        return const Color(0xFF10B981);
-      case 'tools':
-        return const Color(0xFF3B82F6);
-      case 'thinking':
-      case 'reasoning':
-        return const Color(0xFFF59E0B);
-      default:
-        return const Color(0xFFA1A1AA);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
@@ -1131,12 +1360,6 @@ class _ContextRingButton extends StatelessWidget {
         : pct >= max(50.0, usage.thresholdPercent - 20)
             ? const Color(0xFFF59E0B)
             : t.text;
-
-    final popRingColor = pct >= usage.thresholdPercent
-        ? const Color(0xFFF43F5E)
-        : pct >= max(50.0, usage.thresholdPercent - 20)
-            ? const Color(0xFFF59E0B)
-            : EnsembleTokens.mint;
 
     return AnchoredPopoverButton(
       popoverWidth: min(310.0, MediaQuery.sizeOf(context).width - 24.0),
@@ -1161,193 +1384,22 @@ class _ContextRingButton extends StatelessWidget {
               ),
             ],
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Context Window',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: popT.text,
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: popRingColor.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '${pct.toStringAsFixed(1)}%',
-                      style: TextStyle(
-                        fontFamily: 'JetBrainsMono',
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: popRingColor,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 3),
-              Text(
-                '${_formatTokens(totalUsed)} / ${_formatTokens(win)} tokens${autoCompactEnabled ? ' · Auto-compact at ${usage.thresholdPercent}%' : ''}',
-                style: TextStyle(fontSize: 11.5, color: popT.textMuted),
-              ),
-              const SizedBox(height: 10),
-              // Stacked multi-color progress bar with threshold marker
-              LayoutBuilder(
-                builder: (_, barConstraints) {
-                  final barW = barConstraints.maxWidth;
-                  final thrX =
-                      (usage.thresholdPercent / 100.0).clamp(0.05, 0.98) * barW;
-                  final nonEmptySegs =
-                      usage.segments.where((s) => s.tokens > 0 || s.percent > 0).toList();
-                  final rawSegWidths = [
-                    for (final s in nonEmptySegs)
-                      (max(0.8, s.percent) / 100.0) * barW,
-                  ];
-                  final totalSegW = rawSegWidths.fold<double>(0.0, (a, b) => a + b);
-                  final scale = totalSegW > barW && totalSegW > 0
-                      ? barW / totalSegW
-                      : 1.0;
-
-                  return SizedBox(
-                    height: 14,
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      alignment: Alignment.centerLeft,
-                      children: [
-                        Container(
-                          height: 10,
-                          width: barW,
-                          decoration: BoxDecoration(
-                            color: popT.bg,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: popT.border),
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(999),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                if (nonEmptySegs.isNotEmpty)
-                                  for (var i = 0; i < nonEmptySegs.length; i++)
-                                    SizedBox(
-                                      width: rawSegWidths[i] * scale,
-                                      height: 10,
-                                      child: ColoredBox(
-                                        color: _segmentColor(nonEmptySegs[i].key),
-                                      ),
-                                    )
-                                else if (totalUsed > 0)
-                                  SizedBox(
-                                    width: ((pct / 100.0) * barW).clamp(3.0, barW),
-                                    height: 10,
-                                    child: ColoredBox(color: popRingColor),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        if (autoCompactEnabled)
-                          Positioned(
-                            left: thrX,
-                            top: 0,
-                            child: Container(
-                              width: 2,
-                              height: 14,
-                              decoration: BoxDecoration(
-                                color: popT.text.withValues(alpha: 0.72),
-                                borderRadius: BorderRadius.circular(2),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(height: 12),
-              for (final seg in usage.segments)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 5),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: _segmentColor(seg.key),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          seg.label,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: popT.textSecondary,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '${_formatTokens(seg.tokens)} (${seg.percent}%)',
-                        style: TextStyle(
-                          fontFamily: 'JetBrainsMono',
-                          fontSize: 11,
-                          color: popT.text,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              if (hasConversation && usage.canCompact && !isStreaming) ...[
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      close();
-                      onCompact();
-                    },
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: popT.text,
-                      side: BorderSide(color: popT.border),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      padding: const EdgeInsets.symmetric(vertical: 9),
-                    ),
-                    icon: Icon(
-                      LucideIcons.minimize2,
-                      size: 13.5,
-                      color: popT.text,
-                    ),
-                    label: const Text(
-                      'Compact Context',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ),
-              ],
-            ],
+          child: _ContextDetailsContent(
+            usage: usage,
+            draftText: draftText,
+            autoCompactEnabled: autoCompactEnabled,
+            isStreaming: isStreaming,
+            hasConversation: hasConversation,
+            onCompact: onCompact,
+            onClose: close,
           ),
         );
       },
       builder: (_, toggle, isOpen) => Tooltip(
         message:
-            'Context: ${_formatTokens(totalUsed)} / ${_formatTokens(win)} (${pct.toStringAsFixed(1)}%)',
+            'Context: ${_formatContextTokens(totalUsed)} / ${_formatContextTokens(win)} (${pct.toStringAsFixed(1)}%)',
         child: InkWell(
+          key: const ValueKey('composer-context-toggle'),
           mouseCursor: SystemMouseCursors.click,
           onTap: toggle,
           borderRadius: BorderRadius.circular(999),
@@ -1374,6 +1426,253 @@ class _ContextRingButton extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+String _formatContextTokens(int n) {
+  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+  if (n >= 1000) {
+    return '${(n / 1000).toStringAsFixed(n >= 10000 ? 0 : 1)}k';
+  }
+  return '$n';
+}
+
+class _ContextDetailsContent extends StatelessWidget {
+  const _ContextDetailsContent({
+    required this.usage,
+    required this.draftText,
+    required this.autoCompactEnabled,
+    required this.isStreaming,
+    required this.hasConversation,
+    required this.onCompact,
+    required this.onClose,
+  });
+
+  final ConversationContextUsage usage;
+  final String draftText;
+  final bool autoCompactEnabled;
+  final bool isStreaming;
+  final bool hasConversation;
+  final Future<void> Function() onCompact;
+  final VoidCallback onClose;
+
+  Color _segmentColor(String id) {
+    switch (id) {
+      case 'system':
+      case 'prompt':
+        return const Color(0xFF0EA5E9);
+      case 'history':
+      case 'messages':
+        return const Color(0xFF8B5CF6);
+      case 'files':
+      case 'attachments':
+        return const Color(0xFF10B981);
+      case 'tools':
+        return const Color(0xFF3B82F6);
+      case 'thinking':
+      case 'reasoning':
+        return const Color(0xFFF59E0B);
+      default:
+        return const Color(0xFFA1A1AA);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final popT = context.tokens;
+    final draftTokens = draftText.isEmpty ? 0 : (draftText.length / 4).ceil();
+    final totalUsed = usage.usedTokens + draftTokens;
+    final win = max(1, usage.contextWindowTokens);
+    final pct = ((totalUsed / win) * 100).clamp(0.0, 100.0);
+    final popRingColor = pct >= usage.thresholdPercent
+        ? const Color(0xFFF43F5E)
+        : pct >= max(50.0, usage.thresholdPercent - 20)
+            ? const Color(0xFFF59E0B)
+            : EnsembleTokens.mint;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'Context Window',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: popT.text,
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 7,
+                vertical: 2,
+              ),
+              decoration: BoxDecoration(
+                color: popRingColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '${pct.toStringAsFixed(1)}%',
+                style: TextStyle(
+                  fontFamily: 'JetBrainsMono',
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: popRingColor,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Text(
+          '${_formatContextTokens(totalUsed)} / ${_formatContextTokens(win)} tokens${autoCompactEnabled ? ' · Auto-compact at ${usage.thresholdPercent}%' : ''}',
+          style: TextStyle(fontSize: 11.5, color: popT.textMuted),
+        ),
+        const SizedBox(height: 10),
+        // Stacked multi-color progress bar with threshold marker
+        LayoutBuilder(
+          builder: (_, barConstraints) {
+            final barW = barConstraints.maxWidth;
+            final thrX =
+                (usage.thresholdPercent / 100.0).clamp(0.05, 0.98) * barW;
+            final nonEmptySegs = usage.segments
+                .where((s) => s.tokens > 0 || s.percent > 0)
+                .toList();
+            final rawSegWidths = [
+              for (final s in nonEmptySegs)
+                (max(0.8, s.percent) / 100.0) * barW,
+            ];
+            final totalSegW =
+                rawSegWidths.fold<double>(0.0, (a, b) => a + b);
+            final scale = totalSegW > barW && totalSegW > 0
+                ? barW / totalSegW
+                : 1.0;
+
+            return SizedBox(
+              height: 14,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.centerLeft,
+                children: [
+                  Container(
+                    height: 10,
+                    width: barW,
+                    decoration: BoxDecoration(
+                      color: popT.bg,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: popT.border),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (nonEmptySegs.isNotEmpty)
+                            for (var i = 0; i < nonEmptySegs.length; i++)
+                              SizedBox(
+                                width: rawSegWidths[i] * scale,
+                                height: 10,
+                                child: ColoredBox(
+                                  color: _segmentColor(nonEmptySegs[i].key),
+                                ),
+                              )
+                          else if (totalUsed > 0)
+                            SizedBox(
+                              width: ((pct / 100.0) * barW).clamp(3.0, barW),
+                              height: 10,
+                              child: ColoredBox(color: popRingColor),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (autoCompactEnabled)
+                    Positioned(
+                      left: thrX,
+                      top: 0,
+                      child: Container(
+                        width: 2,
+                        height: 14,
+                        decoration: BoxDecoration(
+                          color: popT.text.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+        for (final seg in usage.segments)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 5),
+            child: Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: _segmentColor(seg.key),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    seg.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: popT.textSecondary,
+                    ),
+                  ),
+                ),
+                Text(
+                  '${_formatContextTokens(seg.tokens)} (${seg.percent}%)',
+                  style: TextStyle(
+                    fontFamily: 'JetBrainsMono',
+                    fontSize: 11,
+                    color: popT.text,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (hasConversation && usage.canCompact && !isStreaming) ...[
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () {
+                onClose();
+                onCompact();
+              },
+              style: OutlinedButton.styleFrom(
+                foregroundColor: popT.text,
+                side: BorderSide(color: popT.border),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 9),
+              ),
+              icon: Icon(
+                LucideIcons.minimize2,
+                size: 13.5,
+                color: popT.text,
+              ),
+              label: const Text(
+                'Compact Context',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
