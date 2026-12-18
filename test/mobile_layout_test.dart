@@ -428,5 +428,87 @@ void main() {
       expect((tabRects.first.center.dy - tabRects.last.center.dy).abs(), lessThan(2.0));
       expect(tester.takeException(), isNull);
     });
+
+    for (final entry in const [
+      (name: 'desktop 1280x900', size: Size(1280, 900)),
+      (name: 'tablet 900x1000', size: Size(900, 1000)),
+    ]) {
+      testWidgets(
+          'ModelPicker popover shows all 7 thinking levels with zero horizontal scroll at ${entry.name}',
+          (tester) async {
+        tester.view.physicalSize = entry.size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        ThinkingLevel? selectedThinking = ThinkingLevel.medium;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildEnsembleTheme(dark: true),
+            home: Scaffold(
+              body: SafeArea(
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: ModelPickerTrigger(
+                    models: _testModels,
+                    selectedModelId: 'gem-pro',
+                    thinkingLevel: selectedThinking,
+                    splitByProvider: true,
+                    onSelectModel: (_) {},
+                    onSelectThinkingLevel: (lvl) => selectedThinking = lvl,
+                    onManageVisibility: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byType(ModelPickerTrigger));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('Providers'), findsOneWidget);
+
+        // No horizontal scrollables inside the thinking-level section.
+        final thinkingSection = find
+            .ancestor(
+              of: find.text('Thinking level'),
+              matching: find.byType(Column),
+            )
+            .first;
+        final horizontalScrollables = find.descendant(
+          of: thinkingSection,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Scrollable &&
+                (w.axisDirection == AxisDirection.left ||
+                    w.axisDirection == AxisDirection.right),
+          ),
+        );
+        expect(horizontalScrollables, findsNothing);
+
+        final thinkingSectionRect = tester.getRect(thinkingSection);
+
+        // All 7 levels are visible inside the popover bounds and do not overlap.
+        final levelRects = <Rect>[];
+        for (final lvl in ThinkingLevel.values) {
+          final finder = find.text(lvl.shortLabel).last;
+          expect(finder, findsOneWidget);
+          final rect = tester.getRect(finder);
+          expect(rect.left, greaterThanOrEqualTo(thinkingSectionRect.left));
+          expect(rect.right, lessThanOrEqualTo(thinkingSectionRect.right));
+          levelRects.add(rect);
+        }
+        _expectNoOverlaps(levelRects, reason: 'desktop thinking levels ${entry.name}');
+
+        // Last thinking level ('Max') is directly tappable without scrolling.
+        await tester.tap(find.text(ThinkingLevel.max.shortLabel).last);
+        await tester.pumpAndSettle();
+        expect(selectedThinking, ThinkingLevel.max);
+        expect(tester.takeException(), isNull);
+      });
+    }
   });
 }

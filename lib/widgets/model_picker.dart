@@ -935,6 +935,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                   _SlidingThinkingPillRow(
                     levels: levels,
                     selected: _thinking,
+                    isMobile: widget.isMobile,
                     onSelect: (lvl) {
                       setState(() => _thinking = lvl);
                       widget.onSelectThinkingLevel(lvl);
@@ -954,11 +955,13 @@ class _SlidingThinkingPillRow extends StatelessWidget {
   const _SlidingThinkingPillRow({
     required this.levels,
     required this.selected,
+    required this.isMobile,
     required this.onSelect,
   });
 
   final List<ThinkingLevel> levels;
   final ThinkingLevel? selected;
+  final bool isMobile;
   final ValueChanged<ThinkingLevel> onSelect;
 
   @override
@@ -979,46 +982,41 @@ class _SlidingThinkingPillRow extends StatelessWidget {
           final count = levels.isEmpty ? 1 : levels.length;
           const minSlotWidth = 52.0;
           final rawSlotWidth = constraints.maxWidth / count;
-          final needsScroll = rawSlotWidth < minSlotWidth;
+          final needsScroll = isMobile && rawSlotWidth < minSlotWidth;
           final slotWidth = needsScroll ? minSlotWidth : rawSlotWidth;
-          final contentWidth = slotWidth * count;
 
-          final bar = SizedBox(
-            width: contentWidth,
-            height: 28,
-            child: Stack(
-              children: [
-                SpringSegmentedIndicator(
-                  activeIndex: idx,
-                  slotWidth: slotWidth,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: t.text,
-                      borderRadius: BorderRadius.circular(9),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x26000000),
-                          blurRadius: 4,
-                          offset: Offset(0, 1),
-                        ),
-                      ],
+          if (!needsScroll) {
+            return SizedBox(
+              height: 28,
+              child: Stack(
+                children: [
+                  SpringSegmentedIndicator(
+                    activeIndex: idx,
+                    slotWidth: slotWidth,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: t.text,
+                        borderRadius: BorderRadius.circular(9),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x26000000),
+                            blurRadius: 4,
+                            offset: Offset(0, 1),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                Row(
-                  children: [
-                    for (final lvl in levels)
-                      SizedBox(
-                        width: slotWidth,
-                        height: 28,
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () => onSelect(lvl),
-                            child: Center(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                  Row(
+                    children: [
+                      for (final lvl in levels)
+                        Expanded(
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => onSelect(lvl),
+                              child: Center(
                                 child: AnimatedDefaultTextStyle(
                                   duration: const Duration(milliseconds: 180),
                                   style: TextStyle(
@@ -1028,31 +1026,85 @@ class _SlidingThinkingPillRow extends StatelessWidget {
                                         ? t.bg
                                         : t.textSecondary,
                                   ),
-                                  child: Text(
-                                    lvl.shortLabel,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    overflow: TextOverflow.ellipsis,
+                                  child: Text(lvl.shortLabel),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            );
+          }
+
+          final contentWidth = slotWidth * count;
+          return EnsembleHorizontalScroll(
+            allowMouseDrag: true,
+            child: SizedBox(
+              width: contentWidth,
+              height: 28,
+              child: Stack(
+                children: [
+                  SpringSegmentedIndicator(
+                    activeIndex: idx,
+                    slotWidth: slotWidth,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: t.text,
+                        borderRadius: BorderRadius.circular(9),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x26000000),
+                            blurRadius: 4,
+                            offset: Offset(0, 1),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      for (final lvl in levels)
+                        SizedBox(
+                          width: slotWidth,
+                          height: 28,
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => onSelect(lvl),
+                              child: Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                                  child: AnimatedDefaultTextStyle(
+                                    duration: const Duration(milliseconds: 180),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                      color: selected == lvl
+                                          ? t.bg
+                                          : t.textSecondary,
+                                    ),
+                                    child: Text(
+                                      lvl.shortLabel,
+                                      maxLines: 1,
+                                      softWrap: false,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
           );
-
-          if (needsScroll) {
-            return EnsembleHorizontalScroll(
-              allowMouseDrag: true,
-              child: bar,
-            );
-          }
-          return bar;
         },
       ),
     );
