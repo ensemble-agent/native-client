@@ -361,7 +361,15 @@ void main() {
                 permissionPolicy: PermissionPolicy.ask,
                 maxPermissionPolicy: PermissionPolicy.autoAll,
                 runtimeState: null,
-                contextUsage: null,
+                contextUsage: const ConversationContextUsage(
+                  usedTokens: 12000,
+                  contextWindowTokens: 128000,
+                  usedPercent: 9.4,
+                  thresholdPercent: 80,
+                  source: 'estimated',
+                  compactedCount: 0,
+                  canCompact: true,
+                ),
                 autoCompactEnabled: true,
                 hasConversation: true,
                 canShareDevice: true,
@@ -392,6 +400,16 @@ void main() {
       expect(find.text('Share this device'), findsOneWidget);
       expect(find.text('Ask'), findsOneWidget);
       expect(tester.takeException(), isNull);
+
+      // Desktop Context->Mic gap stays 4dp while Mic->LiveCall stays 6dp (#64).
+      final contextRect =
+          tester.getRect(find.byKey(const ValueKey('composer-context-toggle')));
+      final micRect =
+          tester.getRect(find.byKey(const ValueKey('composer-mic-toggle')));
+      final liveRect = tester
+          .getRect(find.byKey(const ValueKey('composer-live-call-toggle')));
+      expect(micRect.left - contextRect.right, closeTo(4.0, 0.01));
+      expect(liveRect.left - micRect.right, closeTo(6.0, 0.01));
 
       SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({});

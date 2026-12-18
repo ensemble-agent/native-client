@@ -496,13 +496,18 @@ class _ComposerBoxState extends State<ComposerBox> {
                         hasConversation: widget.hasConversation,
                         onCompact: widget.onCompactContext,
                       ),
-                    if (showMic)
+                    if (showMic) ...[
+                      if (showContext && !overflowContext)
+                        const SizedBox(width: 4),
                       _MicButton(
                         isRecording: widget.isRecordingVoice,
                         isTranscribing: widget.transcribingVoice,
                         onTap: widget.onToggleVoiceInput,
                       ),
-                    if (showLiveCall)
+                    ],
+                    if (showLiveCall) ...[
+                      if ((showContext && !overflowContext) || showMic)
+                        SizedBox(width: gap),
                       SpringTapScale(
                         key: const ValueKey('composer-live-call-toggle'),
                         onTap: widget.onToggleLiveCall,
@@ -527,7 +532,12 @@ class _ComposerBoxState extends State<ComposerBox> {
                           ),
                         ),
                       ),
-                    if (showSteer)
+                    ],
+                    if (showSteer) ...[
+                      if ((showContext && !overflowContext) ||
+                          showMic ||
+                          showLiveCall)
+                        SizedBox(width: gap),
                       SpringTapScale(
                         key: const ValueKey('composer-steer-button'),
                         onTap: () => widget.onSend(
@@ -571,7 +581,13 @@ class _ComposerBoxState extends State<ComposerBox> {
                           ),
                         ),
                       ),
-                    if (showStop)
+                    ],
+                    if (showStop) ...[
+                      if ((showContext && !overflowContext) ||
+                          showMic ||
+                          showLiveCall ||
+                          showSteer)
+                        SizedBox(width: gap),
                       SpringTapScale(
                         key: const ValueKey('composer-stop-button'),
                         onTap: widget.onCancelTurn,
@@ -588,8 +604,13 @@ class _ComposerBoxState extends State<ComposerBox> {
                             color: t.bg,
                           ),
                         ),
-                      )
-                    else if (showSend)
+                      ),
+                    ] else if (showSend) ...[
+                      if ((showContext && !overflowContext) ||
+                          showMic ||
+                          showLiveCall ||
+                          showSteer)
+                        SizedBox(width: gap),
                       SpringTapScale(
                         key: const ValueKey('composer-send-button'),
                         onTap: canSend
@@ -613,6 +634,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                           ),
                         ),
                       ),
+                    ],
                   ];
 
                   return Row(
@@ -633,7 +655,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.center,
-                        children: joinWithGap(rightControls, gap),
+                        children: rightControls,
                       ),
                     ],
                   );
