@@ -10,6 +10,7 @@ import 'package:ensemble_client/services/storage_service.dart';
 import 'package:ensemble_client/state/app_controller.dart';
 import 'package:ensemble_client/state/device_control_controller.dart';
 import 'package:ensemble_client/state/device_control_controller_impl.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -65,9 +66,13 @@ class _FakeExecutor implements DeviceExecutor {
 }
 
 class _FakeAndroidDeviceHost extends AndroidDeviceHost {
+  _FakeAndroidDeviceHost() : super(isAndroid: true);
+
   final List<String> events = [];
   final StreamController<String> actionsController =
       StreamController<String>.broadcast();
+  final StreamController<AndroidApprovalAction> approvalActionsController =
+      StreamController<AndroidApprovalAction>.broadcast();
 
   @override
   Future<void> startForeground({required String status}) async {
@@ -78,8 +83,12 @@ class _FakeAndroidDeviceHost extends AndroidDeviceHost {
   Future<void> updateForeground({
     required String status,
     int pendingApprovals = 0,
+    String? approvalId,
+    String? approvalTitle,
+    String? approvalSummary,
+    int? approvalTimeoutMs,
   }) async {
-    events.add('update:$status:$pendingApprovals');
+    events.add('update:$status:$pendingApprovals:${approvalId ?? ''}');
   }
 
   @override
@@ -89,6 +98,10 @@ class _FakeAndroidDeviceHost extends AndroidDeviceHost {
 
   @override
   Stream<String> get notificationActions => actionsController.stream;
+
+  @override
+  Stream<AndroidApprovalAction> get approvalActions =>
+      approvalActionsController.stream;
 }
 
 Future<void> _pumpUntil(
@@ -815,10 +828,14 @@ void main() {
       app.deviceControl = custom;
       expect(app.deviceControl, same(custom));
     });
-    test('wires DeviceControlControllerImpl and AndroidDeviceHost lifecycle', () async {
+    test('wires DeviceControlControllerImpl and AndroidDeviceHost lifecycle via bindController', () async {
       final storage = await StorageService.create();
       final fakeHost = _FakeAndroidDeviceHost();
-      addTearDown(fakeHost.actionsController.close);
+      addTearDown(() async {
+        await fakeHost.actionsController.close();
+        await fakeHost.approvalActionsController.close();
+        await fakeHost.dispose();
+      });
 
       final app = AppController(
         storage: storage,
@@ -841,12 +858,113 @@ void main() {
       await impl.setAttached('c_1', true);
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(fakeHost.events, contains('start:Remote control active'));
+      expect(fakeHost.events, contains('update:Remote control active:0:'));
 
       // Notification 'stop' action triggers stopAll -> stopForeground.
       fakeHost.actionsController.add('stop');
       await _pumpUntil(() => impl.attachedConversationIds.isEmpty);
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(fakeHost.events.last, 'stop');
+    });
+
+    test('forwards pending approval fields to AndroidDeviceHost and resolves via onApprovalAction (#31)', () async {
+      const channel = MethodChannel('test.ensemble.device/app_controller_31');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final host = AndroidDeviceHost(channel: channel, isAndroid: true);
+      addTearDown(host.dispose);
+
+      final storage = await StorageService.create();
+      final app = AppController(
+        storage: storage,
+        androidDeviceHost: host,
+      );
+      addTearDown(app.dispose);
+      await app.init();
+
+      final controller = DeviceControlControllerImpl(
+        storage: storage,
+        sendWs: (_) {},
+        isWsConnected: () => true,
+        serverOriginProvider: () => Uri.parse('https://example.test'),
+        sessionCookieProvider: () => null,
+        executor: _FakeExecutor(),
+        supportedOverride: true,
+      );
+      app.deviceControl = controller;
+      addTearDown(controller.dispose);
+
+      await controller.setUser('u_1');
+      await controller.updateSettings(
+        controller.settings.copyWith(
+          enabled: true,
+          approvalMode: ApprovalMode.approveAll,
+        ),
+      );
+      controller.handleWsMessage({
+        'type': 'device_registered',
+        'deviceId': controller.deviceId,
+      });
+      await controller.setAttached('c_1', true);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(
+        calls.where((c) => c.method == 'startForeground'),
+        isNotEmpty,
+      );
+
+      // Enqueue a tool call requiring approval and check updateForeground includes approval metadata.
+      controller.handleWsMessage({
+        'type': 'device_tool_call',
+        'requestId': 'req_fg_1',
+        'deviceId': controller.deviceId,
+        'conversationId': 'c_1',
+        'tool': 'fs_delete',
+        'args': {'path': 'tmp.txt'},
+        'timeoutMs': 15000,
+      });
+      await _pumpUntil(() => controller.pendingApprovals.isNotEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      final approvalUpdates = calls
+          .where(
+            (c) =>
+                c.method == 'updateForeground' &&
+                (c.arguments as Map)['approvalId'] == 'req_fg_1',
+          )
+          .toList();
+      expect(approvalUpdates, isNotEmpty);
+      final args = approvalUpdates.last.arguments as Map;
+      expect(args['pendingApprovals'], 1);
+      expect(args['approvalTitle'], 'fs_delete');
+      expect(args['approvalSummary'], isNotEmpty);
+      expect(args['approvalTimeoutMs'], isA<int>());
+
+      // Simulate native notification Allow tap -> routes to resolveApproval.
+      const codec = StandardMethodCodec();
+      await messenger.handlePlatformMessage(
+        channel.name,
+        codec.encodeMethodCall(
+          const MethodCall('onApprovalAction', {
+            'approvalId': 'req_fg_1',
+            'decision': 'allow',
+          }),
+        ),
+        (_) {},
+      );
+      await _pumpUntil(() => controller.pendingApprovals.isEmpty);
+
+      // Detach triggers stopForeground so projection stops cleanly.
+      await controller.setAttached('c_1', false);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(calls.where((c) => c.method == 'stopForeground'), isNotEmpty);
     });
   });
 }

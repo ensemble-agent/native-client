@@ -49,7 +49,8 @@ class DeviceControlControllerImpl extends DeviceControlController {
     _executor = executor ??
         CompositeExecutor([
           ShellFsExecutor(availableToolsProvider: _advertisedToolNames),
-          Platform.isAndroid ? AndroidDeviceExecutor() : DesktopGuiExecutor(),
+          DesktopGuiExecutor(),
+          AndroidDeviceExecutor(),
         ]);
   }
 

@@ -75,12 +75,8 @@ class AppController extends ChangeNotifier {
       _deviceControlImpl = impl;
       _ownsDeviceControl = true;
     }
-    _deviceControl.addListener(_syncAndroidForegroundService);
-    _androidNotifSub = _androidDeviceHost.notificationActions.listen((action) {
-      if (action == 'stop') {
-        unawaited(this.deviceControl.stopAll());
-      }
-    });
+    _deviceControl.addListener(_syncAndroidForegroundLifecycle);
+    _androidDeviceHost.bindController(_deviceControl);
     if (_storage.hasDarkModePreference()) {
       _setDarkModeValue(_storage.getDarkMode());
     } else if (!Platform.isLinux) {
@@ -132,7 +128,8 @@ class AppController extends ChangeNotifier {
   DeviceControlController get deviceControl => _deviceControl;
   set deviceControl(DeviceControlController value) {
     if (identical(_deviceControl, value)) return;
-    _deviceControl.removeListener(_syncAndroidForegroundService);
+    _deviceControl.removeListener(_syncAndroidForegroundLifecycle);
+    _androidDeviceHost.unbindController();
     if (_ownsDeviceControl) {
       _deviceControl.dispose();
     }
@@ -140,13 +137,11 @@ class AppController extends ChangeNotifier {
     _deviceControlImpl =
         value is DeviceControlControllerImpl ? value : null;
     _ownsDeviceControl = false;
-    _deviceControl.addListener(_syncAndroidForegroundService);
+    _deviceControl.addListener(_syncAndroidForegroundLifecycle);
+    _androidDeviceHost.bindController(_deviceControl);
   }
   final AndroidDeviceHost _androidDeviceHost;
-  StreamSubscription<String>? _androidNotifSub;
   bool _androidForegroundRunning = false;
-  String _lastAndroidFgStatus = '';
-  int _lastAndroidFgPending = -1;
 
   Listenable get authListenable => _authNotifier;
   Listenable get assistantListenable => _assistantNotifier;
@@ -2072,7 +2067,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void _syncAndroidForegroundService() {
+  void _syncAndroidForegroundLifecycle() {
     if (!Platform.isAndroid &&
         identical(_androidDeviceHost, AndroidDeviceHost.instance)) {
       return;
@@ -2081,42 +2076,18 @@ class AppController extends ChangeNotifier {
     if (!attached) {
       if (_androidForegroundRunning) {
         _androidForegroundRunning = false;
-        _lastAndroidFgStatus = '';
-        _lastAndroidFgPending = -1;
         unawaited(_androidDeviceHost.stopForeground());
       }
       return;
     }
 
-    final activity = deviceControl.currentActivity;
-    final status = activity != null
-        ? '${activity.tool}: ${activity.summary}'
-        : 'Remote control active';
-    final pending = deviceControl.pendingApprovals.length;
-
     if (!_androidForegroundRunning) {
       _androidForegroundRunning = true;
-      _lastAndroidFgStatus = status;
-      _lastAndroidFgPending = pending;
+      final activity = deviceControl.currentActivity;
+      final status = activity != null
+          ? '${activity.tool}: ${activity.summary}'
+          : 'Remote control active';
       unawaited(_androidDeviceHost.startForeground(status: status));
-      if (pending > 0) {
-        unawaited(
-          _androidDeviceHost.updateForeground(
-            status: status,
-            pendingApprovals: pending,
-          ),
-        );
-      }
-    } else if (status != _lastAndroidFgStatus ||
-        pending != _lastAndroidFgPending) {
-      _lastAndroidFgStatus = status;
-      _lastAndroidFgPending = pending;
-      unawaited(
-        _androidDeviceHost.updateForeground(
-          status: status,
-          pendingApprovals: pending,
-        ),
-      );
     }
   }
 
@@ -2190,8 +2161,12 @@ class AppController extends ChangeNotifier {
     _toastTimer?.cancel();
     _syncTimer?.cancel();
     _draftSaveTimer?.cancel();
-    unawaited(_androidNotifSub?.cancel());
-    _deviceControl.removeListener(_syncAndroidForegroundService);
+    _deviceControl.removeListener(_syncAndroidForegroundLifecycle);
+    _androidDeviceHost.unbindController();
+    if (_androidForegroundRunning) {
+      _androidForegroundRunning = false;
+      unawaited(_androidDeviceHost.stopForeground());
+    }
     if (_ownsDeviceControl) {
       _deviceControl.dispose();
     }
