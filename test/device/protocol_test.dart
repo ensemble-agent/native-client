@@ -28,6 +28,7 @@ void main() {
         'execution_failed',
         'device_offline',
         'outside_scope',
+        'already_exists',
       },
     );
     expect(
@@ -40,6 +41,8 @@ void main() {
         'fs_write',
         'fs_delete',
         'fs_download',
+        'fs_transfer_download',
+        'fs_transfer_upload',
         'screen_capture',
         'input_click',
         'input_type',

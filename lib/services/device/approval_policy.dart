@@ -937,6 +937,7 @@ class ApprovalPolicy {
 
       case 'fs_write':
       case 'fs_download':
+      case 'fs_transfer_download':
         final rawPathArg = call.args['path'];
         final rawPath = rawPathArg is String ? rawPathArg : '';
         final inside = rawPath.isNotEmpty &&

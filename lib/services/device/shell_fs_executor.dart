@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../../models/device_protocol.dart';
 import 'approval_policy.dart';
 import 'device_executor.dart';
+import 'transfer_executor.dart';
 
 const int kMaxTextOutputBytes = 256 * 1024;
 const int kMaxFsReadBytes = 4 * 1024 * 1024;
@@ -19,10 +20,13 @@ class ShellFsExecutor implements DeviceExecutor {
     List<String> Function()? availableToolsProvider,
     HttpClient Function()? httpClientFactory,
   })  : _availableToolsProvider = availableToolsProvider,
-        _httpClientFactory = httpClientFactory;
+        _httpClientFactory = httpClientFactory,
+        _transferExecutor =
+            TransferExecutor(httpClientFactory: httpClientFactory);
 
   final List<String> Function()? _availableToolsProvider;
   final HttpClient Function()? _httpClientFactory;
+  final TransferExecutor _transferExecutor;
 
   @override
   Set<String> get supportedTools => <String>{
@@ -33,6 +37,8 @@ class ShellFsExecutor implements DeviceExecutor {
         'fs_write',
         'fs_delete',
         'fs_download',
+        'fs_transfer_download',
+        'fs_transfer_upload',
         if (!Platform.isAndroid) 'app_launch',
       };
 
@@ -77,6 +83,9 @@ class ShellFsExecutor implements DeviceExecutor {
         return _fsDelete(call, ctx);
       case 'fs_download':
         return _fsDownload(call, ctx);
+      case 'fs_transfer_download':
+      case 'fs_transfer_upload':
+        return _transferExecutor.execute(call, ctx);
       case 'app_launch':
         if (Platform.isAndroid) {
           return DeviceToolResult.error(
