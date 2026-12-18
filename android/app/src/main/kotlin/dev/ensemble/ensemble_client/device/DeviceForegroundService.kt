@@ -17,11 +17,9 @@ import dev.ensemble.ensemble_client.MainActivity
 import dev.ensemble.ensemble_client.R
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class DeviceForegroundService : Service() {
-
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var stopFallbackRunnable: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,13 +32,8 @@ class DeviceForegroundService : Service() {
         ensureChannels()
         val action = intent?.action
         when (action) {
-            ACTION_STOP -> {
-                handleUserStopAction()
-                return START_NOT_STICKY
-            }
             ACTION_STOP_SERVICE -> {
-                stopFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
-                stopFallbackRunnable = null
+                cancelStopFallback()
                 stopForegroundAndSelf()
                 return START_NOT_STICKY
             }
@@ -54,26 +47,49 @@ class DeviceForegroundService : Service() {
                         status = status,
                         includeMediaProjection = true,
                     )
-                    updateApprovalNotification(pending)
+                    updateApprovalNotification(
+                        pendingApprovals = pending,
+                        approvalId = currentApprovalId,
+                        approvalTitle = currentApprovalTitle,
+                        approvalSummary = currentApprovalSummary,
+                        approvalTimeoutMs = currentApprovalTimeoutMs,
+                    )
                 } finally {
                     projectionReadyLatch?.countDown()
                 }
                 return START_NOT_STICKY
             }
             ACTION_START, ACTION_UPDATE -> {
-                stopFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
-                stopFallbackRunnable = null
+                cancelStopFallback()
                 val status = intent.getStringExtra(EXTRA_STATUS) ?: ""
                 val pending = intent.getIntExtra(EXTRA_PENDING_APPROVALS, 0)
+                val approvalId = intent.getStringExtra(EXTRA_APPROVAL_ID)
+                val approvalTitle = intent.getStringExtra(EXTRA_APPROVAL_TITLE)
+                val approvalSummary = intent.getStringExtra(EXTRA_APPROVAL_SUMMARY)
+                val approvalTimeoutMs = if (intent.hasExtra(EXTRA_APPROVAL_TIMEOUT_MS)) {
+                    intent.getLongExtra(EXTRA_APPROVAL_TIMEOUT_MS, DEFAULT_APPROVAL_TIMEOUT_MS)
+                } else {
+                    DEFAULT_APPROVAL_TIMEOUT_MS
+                }
                 currentStatus = status
                 currentPendingApprovals = pending
+                currentApprovalId = approvalId
+                currentApprovalTitle = approvalTitle
+                currentApprovalSummary = approvalSummary
+                currentApprovalTimeoutMs = approvalTimeoutMs
                 val includeProjection =
                     EnsembleApplication.deviceChannelHandler(this).hasMediaProjectionConsent()
                 startForegroundWithType(
                     status = status,
                     includeMediaProjection = includeProjection,
                 )
-                updateApprovalNotification(pending)
+                updateApprovalNotification(
+                    pendingApprovals = pending,
+                    approvalId = approvalId,
+                    approvalTitle = approvalTitle,
+                    approvalSummary = approvalSummary,
+                    approvalTimeoutMs = approvalTimeoutMs,
+                )
                 if (includeProjection) {
                     projectionReadyLatch?.countDown()
                 }
@@ -90,29 +106,18 @@ class DeviceForegroundService : Service() {
         startRequested = false
         isRunning = false
         isRunningWithMediaProjection = false
-        stopFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
-        stopFallbackRunnable = null
-        cancelApprovalNotification()
+        cancelStopFallback()
+        cancelApprovalTimeout()
+        cancelApprovalNotification(this)
         super.onDestroy()
-    }
-
-    private fun handleUserStopAction() {
-        val handler = EnsembleApplication.deviceChannelHandler(this)
-        handler.releaseScreenCapture()
-        handler.notifyNotificationAction("stop")
-        // Dart's stopAll() normally calls stopForeground(); this fallback ensures we
-        // still stop cleanly if the Flutter engine isn't active.
-        val fallback = Runnable { stopForegroundAndSelf() }
-        stopFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
-        stopFallbackRunnable = fallback
-        mainHandler.postDelayed(fallback, 1_500L)
     }
 
     private fun stopForegroundAndSelf() {
         startRequested = false
         isRunning = false
         isRunningWithMediaProjection = false
-        cancelApprovalNotification()
+        cancelApprovalTimeout()
+        cancelApprovalNotification(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -179,10 +184,10 @@ class DeviceForegroundService : Service() {
         }
 
         val openPendingIntent = buildOpenActivityPendingIntent(requestCode = 101)
-        val stopIntent = Intent(this, DeviceForegroundService::class.java).apply {
-            action = ACTION_STOP
+        val stopIntent = Intent(this, DeviceNotificationReceiver::class.java).apply {
+            action = ACTION_NOTIF_STOP
         }
-        val stopPendingIntent = PendingIntent.getService(
+        val stopPendingIntent = PendingIntent.getBroadcast(
             this,
             102,
             stopIntent,
@@ -214,38 +219,93 @@ class DeviceForegroundService : Service() {
             .build()
     }
 
-    private fun updateApprovalNotification(pendingApprovals: Int) {
+    private fun updateApprovalNotification(
+        pendingApprovals: Int,
+        approvalId: String?,
+        approvalTitle: String?,
+        approvalSummary: String?,
+        approvalTimeoutMs: Long,
+    ) {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         if (pendingApprovals <= 0) {
+            cancelApprovalTimeout()
             nm.cancel(NOTIFICATION_ID_APPROVAL)
             return
         }
-        val text = if (pendingApprovals == 1) {
-            "1 remote control action requires your approval."
+
+        val title = if (!approvalTitle.isNullOrBlank()) {
+            "Approval needed · $approvalTitle"
         } else {
-            "$pendingApprovals remote control actions require your approval."
+            "Approval needed"
         }
+        val text = when {
+            !approvalSummary.isNullOrBlank() && pendingApprovals == 1 -> approvalSummary
+            !approvalSummary.isNullOrBlank() ->
+                "$approvalSummary (+${pendingApprovals - 1} more)"
+            pendingApprovals == 1 -> "1 remote control action requires your approval."
+            else -> "$pendingApprovals remote control actions require your approval."
+        }
+
         val openPendingIntent = buildOpenActivityPendingIntent(requestCode = 104)
+        val allowIntent = Intent(this, DeviceNotificationReceiver::class.java).apply {
+            action = ACTION_APPROVAL_ALLOW
+            if (!approvalId.isNullOrBlank()) {
+                putExtra(EXTRA_APPROVAL_ID, approvalId)
+            }
+        }
+        val denyIntent = Intent(this, DeviceNotificationReceiver::class.java).apply {
+            action = ACTION_APPROVAL_DENY
+            if (!approvalId.isNullOrBlank()) {
+                putExtra(EXTRA_APPROVAL_ID, approvalId)
+            }
+        }
+        val allowPendingIntent = PendingIntent.getBroadcast(
+            this,
+            201,
+            allowIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val denyPendingIntent = PendingIntent.getBroadcast(
+            this,
+            202,
+            denyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val allowAction = Notification.Action.Builder(
+            null,
+            "Allow",
+            allowPendingIntent,
+        ).build()
+        val denyAction = Notification.Action.Builder(
+            null,
+            "Deny",
+            denyPendingIntent,
+        ).build()
+
         val notification = Notification.Builder(this, CHANNEL_APPROVAL)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Approval needed")
+            .setContentTitle(title)
             .setContentText(text)
-            .setAutoCancel(true)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(false)
             .setCategory(Notification.CATEGORY_CALL)
             .setContentIntent(openPendingIntent)
+            .addAction(allowAction)
+            .addAction(denyAction)
             .build()
         nm.notify(NOTIFICATION_ID_APPROVAL, notification)
-    }
 
-    private fun cancelApprovalNotification() {
-        val nm = getSystemService(NotificationManager::class.java) ?: return
-        nm.cancel(NOTIFICATION_ID_APPROVAL)
+        scheduleApprovalTimeout(
+            appContext = applicationContext,
+            approvalId = approvalId,
+            timeoutMs = approvalTimeoutMs,
+        )
     }
 
     private fun buildOpenActivityPendingIntent(requestCode: Int): PendingIntent {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_NOTIFICATION_ACTION, "open")
         }
         return PendingIntent.getActivity(
             this,
@@ -263,20 +323,48 @@ class DeviceForegroundService : Service() {
 
         const val ACTION_START = "dev.ensemble.ensemble_client.device.ACTION_START"
         const val ACTION_UPDATE = "dev.ensemble.ensemble_client.device.ACTION_UPDATE"
-        const val ACTION_STOP = "dev.ensemble.ensemble_client.device.ACTION_STOP"
         const val ACTION_STOP_SERVICE = "dev.ensemble.ensemble_client.device.ACTION_STOP_SERVICE"
         const val ACTION_PROMOTE_PROJECTION =
             "dev.ensemble.ensemble_client.device.ACTION_PROMOTE_PROJECTION"
 
+        const val ACTION_NOTIF_STOP = "dev.ensemble.ensemble_client.device.ACTION_NOTIF_STOP"
+        const val ACTION_APPROVAL_ALLOW = "dev.ensemble.ensemble_client.device.ACTION_APPROVAL_ALLOW"
+        const val ACTION_APPROVAL_DENY = "dev.ensemble.ensemble_client.device.ACTION_APPROVAL_DENY"
+
         const val EXTRA_STATUS = "status"
         const val EXTRA_PENDING_APPROVALS = "pendingApprovals"
-        const val EXTRA_NOTIFICATION_ACTION = "ensemble.device_notification_action"
+        const val EXTRA_APPROVAL_ID = "approvalId"
+        const val EXTRA_APPROVAL_TITLE = "approvalTitle"
+        const val EXTRA_APPROVAL_SUMMARY = "approvalSummary"
+        const val EXTRA_APPROVAL_TIMEOUT_MS = "approvalTimeoutMs"
+        private const val DEFAULT_APPROVAL_TIMEOUT_MS = 120_000L
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val approvalEpoch = AtomicLong(0)
+
+        @Volatile
+        private var stopFallbackRunnable: Runnable? = null
+
+        @Volatile
+        private var approvalTimeoutRunnable: Runnable? = null
 
         @Volatile
         private var currentStatus: String = ""
 
         @Volatile
         private var currentPendingApprovals: Int = 0
+
+        @Volatile
+        private var currentApprovalId: String? = null
+
+        @Volatile
+        private var currentApprovalTitle: String? = null
+
+        @Volatile
+        private var currentApprovalSummary: String? = null
+
+        @Volatile
+        private var currentApprovalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS
 
         @Volatile
         private var startRequested: Boolean = false
@@ -300,12 +388,32 @@ class DeviceForegroundService : Service() {
             context.startForegroundService(intent)
         }
 
-        fun update(context: Context, status: String, pendingApprovals: Int) {
+        fun update(
+            context: Context,
+            status: String,
+            pendingApprovals: Int,
+            approvalId: String? = null,
+            approvalTitle: String? = null,
+            approvalSummary: String? = null,
+            approvalTimeoutMs: Long? = null,
+        ) {
             startRequested = true
             val intent = Intent(context, DeviceForegroundService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_STATUS, status)
                 putExtra(EXTRA_PENDING_APPROVALS, pendingApprovals)
+                if (!approvalId.isNullOrBlank()) {
+                    putExtra(EXTRA_APPROVAL_ID, approvalId)
+                }
+                if (!approvalTitle.isNullOrBlank()) {
+                    putExtra(EXTRA_APPROVAL_TITLE, approvalTitle)
+                }
+                if (!approvalSummary.isNullOrBlank()) {
+                    putExtra(EXTRA_APPROVAL_SUMMARY, approvalSummary)
+                }
+                if (approvalTimeoutMs != null && approvalTimeoutMs > 0L) {
+                    putExtra(EXTRA_APPROVAL_TIMEOUT_MS, approvalTimeoutMs)
+                }
             }
             context.startForegroundService(intent)
         }
@@ -315,9 +423,14 @@ class DeviceForegroundService : Service() {
             startRequested = false
             currentStatus = ""
             currentPendingApprovals = 0
+            currentApprovalId = null
+            currentApprovalTitle = null
+            currentApprovalSummary = null
+            currentApprovalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS
+            cancelApprovalTimeout()
+            cancelApprovalNotification(context)
             if (!shouldStopService) {
                 val nm = context.getSystemService(NotificationManager::class.java)
-                nm?.cancel(NOTIFICATION_ID_APPROVAL)
                 nm?.cancel(NOTIFICATION_ID_ACTIVE)
                 return
             }
@@ -325,6 +438,70 @@ class DeviceForegroundService : Service() {
                 action = ACTION_STOP_SERVICE
             }
             context.startService(intent)
+        }
+
+        fun handleStopAction(appContext: Context) {
+            val handler = EnsembleApplication.deviceChannelHandler(appContext)
+            handler.releaseScreenCapture()
+            cancelApprovalTimeout()
+            cancelApprovalNotification(appContext)
+            handler.notifyNotificationAction("stop")
+            // Dart's stopAll() normally calls stopForeground(); this fallback ensures we
+            // still stop cleanly if the Flutter engine isn't active.
+            val fallback = Runnable { stop(appContext) }
+            cancelStopFallback()
+            stopFallbackRunnable = fallback
+            mainHandler.postDelayed(fallback, 1_500L)
+        }
+
+        fun handleApprovalAction(appContext: Context, approvalId: String?, decision: String) {
+            cancelApprovalTimeout()
+            cancelApprovalNotification(appContext)
+            val effectiveId = approvalId?.takeIf { it.isNotBlank() } ?: currentApprovalId
+            if (effectiveId == currentApprovalId) {
+                currentApprovalId = null
+            }
+            val normalizedDecision = if (decision == "allow") "allow" else "deny"
+            EnsembleApplication.deviceChannelHandler(appContext)
+                .notifyApprovalAction(effectiveId, normalizedDecision)
+        }
+
+        private fun scheduleApprovalTimeout(
+            appContext: Context,
+            approvalId: String?,
+            timeoutMs: Long,
+        ) {
+            cancelApprovalTimeout()
+            val epoch = approvalEpoch.incrementAndGet()
+            val effectiveDelay = timeoutMs.coerceAtLeast(1_000L)
+            val runnable = Runnable {
+                if (approvalEpoch.get() != epoch) return@Runnable
+                cancelApprovalNotification(appContext)
+                val targetId = approvalId?.takeIf { it.isNotBlank() } ?: currentApprovalId
+                if (targetId == currentApprovalId) {
+                    currentApprovalId = null
+                }
+                EnsembleApplication.deviceChannelHandler(appContext)
+                    .notifyApprovalAction(targetId, "deny", timedOut = true)
+            }
+            approvalTimeoutRunnable = runnable
+            mainHandler.postDelayed(runnable, effectiveDelay)
+        }
+
+        private fun cancelApprovalTimeout() {
+            approvalEpoch.incrementAndGet()
+            approvalTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            approvalTimeoutRunnable = null
+        }
+
+        private fun cancelStopFallback() {
+            stopFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+            stopFallbackRunnable = null
+        }
+
+        private fun cancelApprovalNotification(context: Context) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm?.cancel(NOTIFICATION_ID_APPROVAL)
         }
 
         /**

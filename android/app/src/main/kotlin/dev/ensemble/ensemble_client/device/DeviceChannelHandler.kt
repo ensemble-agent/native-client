@@ -63,6 +63,23 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
         }
     }
 
+    fun notifyApprovalAction(
+        approvalId: String?,
+        decision: String,
+        timedOut: Boolean = false,
+    ) {
+        mainHandler.post {
+            channel?.invokeMethod(
+                "onApprovalAction",
+                mapOf(
+                    "approvalId" to approvalId,
+                    "decision" to decision,
+                    "timedOut" to timedOut,
+                ),
+            )
+        }
+    }
+
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         return screenCaptureManager.handleActivityResult(requestCode, resultCode, data)
     }
@@ -92,7 +109,19 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             "updateForeground" -> {
                 val status = call.argument<String>("status") ?: ""
                 val pending = (call.argument<Number>("pendingApprovals")?.toInt() ?: 0).coerceAtLeast(0)
-                DeviceForegroundService.update(appContext, status, pending)
+                val approvalId = call.argument<String>("approvalId")
+                val approvalTitle = call.argument<String>("approvalTitle")
+                val approvalSummary = call.argument<String>("approvalSummary")
+                val approvalTimeoutMs = call.argument<Number>("approvalTimeoutMs")?.toLong()
+                DeviceForegroundService.update(
+                    context = appContext,
+                    status = status,
+                    pendingApprovals = pending,
+                    approvalId = approvalId,
+                    approvalTitle = approvalTitle,
+                    approvalSummary = approvalSummary,
+                    approvalTimeoutMs = approvalTimeoutMs,
+                )
                 result.success(true)
             }
 
@@ -216,10 +245,11 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
                 val service = requireAccessibility(result) ?: return
                 val maxDepth = call.argument<Number>("maxDepth")?.toInt() ?: 25
                 val packageName = call.argument<String>("packageName")?.takeIf { it.isNotBlank() }
+                val timeoutMs = call.argument<Number>("timeoutMs")?.toInt() ?: 120_000
                 val metrics = screenCaptureManager.getScreenMetrics(Display.DEFAULT_DISPLAY)
                 val w = metrics?.width ?: 1080
                 val h = metrics?.height ?: 1920
-                service.dumpUiTree(maxDepth, packageName, w, h) { res ->
+                service.dumpUiTree(maxDepth, packageName, w, h, timeoutMs) { res ->
                     replyResult(result, res) { jsonStr ->
                         mapOf("json" to jsonStr)
                     }
@@ -251,16 +281,29 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             }
 
             "app_install" -> {
+                val requestId = call.argument<String>("requestId") ?: ""
                 val path = call.argument<String>("path") ?: ""
                 val timeoutMs = call.argument<Number>("timeoutMs")?.toInt() ?: 120_000
                 AppManager.install(
                     appContext = appContext,
                     activityProvider = { activityRef?.get() },
+                    requestId = requestId,
                     apkPath = path,
                     timeoutMs = timeoutMs,
                 ) { res ->
                     replyResult(result, res) { it }
                 }
+            }
+
+            "cancelTool" -> {
+                val requestId = call.argument<String>("requestId") ?: ""
+                val tool = call.argument<String>("tool") ?: ""
+                val cancelled = if (tool.isEmpty() || tool == "app_install") {
+                    AppManager.cancelInstall(appContext, requestId)
+                } else {
+                    false
+                }
+                result.success(cancelled)
             }
 
             else -> result.notImplemented()
@@ -285,17 +328,17 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             "screen" -> {
                 if (screenCaptureManager.hasMediaProjectionConsent()) {
                     mapOf("state" to "granted", "hint" to null)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    EnsembleAccessibilityService.isEnabled(appContext)
+                ) {
+                    mapOf(
+                        "state" to "granted",
+                        "hint" to "Using Accessibility screenshot fallback (Android 11+).",
+                    )
                 } else {
-                    val fallbackNote = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                        EnsembleAccessibilityService.isEnabled(appContext)
-                    ) {
-                        " (Accessibility screenshot fallback is available on Android 11+)"
-                    } else {
-                        ""
-                    }
                     mapOf(
                         "state" to "missing",
-                        "hint" to "Grant screen capture permission so Ensemble can capture frames.$fallbackNote",
+                        "hint" to "Grant screen capture permission so Ensemble can capture frames.",
                     )
                 }
             }

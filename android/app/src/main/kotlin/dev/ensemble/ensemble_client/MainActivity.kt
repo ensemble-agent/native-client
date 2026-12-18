@@ -21,7 +21,6 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
-import dev.ensemble.ensemble_client.device.DeviceForegroundService
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -145,7 +144,6 @@ class MainActivity : FlutterActivity() {
         registerDisplayListener()
         enableHighRefreshRate()
         handleAssistantIntent(intent)
-        handleDeviceNotificationIntent(intent)
     }
 
     override fun onAttachedToWindow() {
@@ -281,14 +279,6 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleAssistantIntent(intent)
-        handleDeviceNotificationIntent(intent)
-    }
-
-    private fun handleDeviceNotificationIntent(intent: Intent?) {
-        val action = intent?.getStringExtra(DeviceForegroundService.EXTRA_NOTIFICATION_ACTION)
-        if (!action.isNullOrEmpty()) {
-            EnsembleApplication.deviceChannelHandler(applicationContext).notifyNotificationAction(action)
-        }
     }
 
     @Suppress("DEPRECATION")

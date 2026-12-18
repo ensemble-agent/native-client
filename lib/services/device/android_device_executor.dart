@@ -177,7 +177,12 @@ class AndroidDeviceExecutor implements DeviceExecutor {
       }
     }
 
-    ctx.cancel.whenCancelled.then((_) => onCancel());
+    ctx.cancel.whenCancelled.then((_) {
+      if (!completer.isCompleted && call.tool == 'app_install') {
+        unawaited(_cancelNativeTool(call));
+      }
+      onCancel();
+    });
     future.then(
       (result) {
         if (!completer.isCompleted) {
@@ -215,6 +220,22 @@ class AndroidDeviceExecutor implements DeviceExecutor {
       };
     } catch (e) {
       return _mapError(e, call.requestId);
+    }
+  }
+
+  Future<void> _cancelNativeTool(DeviceToolCall call) async {
+    try {
+      await _channel.invokeMethod<dynamic>(
+        'cancelTool',
+        <String, dynamic>{
+          'requestId': call.requestId,
+          'tool': call.tool,
+        },
+      );
+    } on MissingPluginException {
+      // Ignore when native plugin is unavailable (e.g. unit tests).
+    } on PlatformException {
+      // Best-effort cancellation.
     }
   }
 
@@ -430,11 +451,16 @@ class AndroidDeviceExecutor implements DeviceExecutor {
       return _invalidArgs(call, 'maxDepth must be a positive integer.');
     }
 
+    if (call.timeoutMs <= 0) {
+      return _invalidArgs(call, 'ui_tree timeoutMs must be a positive integer.');
+    }
+
     final packageName = call.args['packageName']?.toString();
     final res = await _channel.invokeMapMethod<String, dynamic>(
       'ui_tree',
       <String, dynamic>{
         'maxDepth': maxDepth,
+        'timeoutMs': call.timeoutMs,
         if (packageName != null && packageName.isNotEmpty)
           'packageName': packageName,
       },
@@ -509,10 +535,14 @@ class AndroidDeviceExecutor implements DeviceExecutor {
     if (path is! String || path.trim().isEmpty) {
       return _invalidArgs(call, 'app_install requires non-empty string path.');
     }
+    if (call.timeoutMs <= 0) {
+      return _invalidArgs(call, 'app_install timeoutMs must be a positive integer.');
+    }
 
     final res = await _channel.invokeMapMethod<String, dynamic>(
       'app_install',
       <String, dynamic>{
+        'requestId': call.requestId,
         'path': path.trim(),
         'timeoutMs': call.timeoutMs,
       },

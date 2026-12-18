@@ -209,7 +209,16 @@ class ScreenCaptureManager(private val appContext: Context) {
         val safeMaxWidth = maxWidth.coerceAtLeast(1)
 
         if (hasMediaProjectionConsent() && displayId == Display.DEFAULT_DISPLAY) {
-            captureWithMediaProjection(metrics, displayId, safeMaxWidth, callback)
+            captureWithMediaProjection(metrics, displayId, safeMaxWidth) { projRes ->
+                if (projRes.isFailure &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    EnsembleAccessibilityService.instance != null
+                ) {
+                    captureWithAccessibility(metrics, displayId, safeMaxWidth, callback)
+                } else {
+                    callback(projRes)
+                }
+            }
             return
         }
 
@@ -218,34 +227,7 @@ class ScreenCaptureManager(private val appContext: Context) {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             accessibility != null
         ) {
-            accessibility.takeAccessibilityScreenshot { res ->
-                res.fold(
-                    onSuccess = { bitmap ->
-                        try {
-                            val frame = encodeFrame(
-                                source = bitmap,
-                                screenWidth = metrics.width,
-                                screenHeight = metrics.height,
-                                maxWidth = safeMaxWidth,
-                                displayId = displayId,
-                            )
-                            callback(Result.success(frame))
-                        } catch (t: Throwable) {
-                            callback(
-                                Result.failure(
-                                    DeviceToolException(
-                                        DeviceErrorCodes.EXECUTION_FAILED,
-                                        t.message ?: "Failed to encode screenshot.",
-                                    ),
-                                ),
-                            )
-                        } finally {
-                            bitmap.recycle()
-                        }
-                    },
-                    onFailure = { err -> callback(Result.failure(err)) },
-                )
-            }
+            captureWithAccessibility(metrics, displayId, safeMaxWidth, callback)
             return
         }
 
@@ -257,6 +239,54 @@ class ScreenCaptureManager(private val appContext: Context) {
                 ),
             ),
         )
+    }
+
+    private fun captureWithAccessibility(
+        metrics: ScreenMetrics,
+        displayId: Int,
+        maxWidth: Int,
+        callback: (Result<CapturedFrame>) -> Unit,
+    ) {
+        val accessibility = EnsembleAccessibilityService.instance
+        if (accessibility == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            callback(
+                Result.failure(
+                    DeviceToolException(
+                        DeviceErrorCodes.CAPABILITY_DISABLED,
+                        "Screen capture permission is not granted.",
+                    ),
+                ),
+            )
+            return
+        }
+        accessibility.takeAccessibilityScreenshot { res ->
+            res.fold(
+                onSuccess = { bitmap ->
+                    try {
+                        val frame = encodeFrame(
+                            source = bitmap,
+                            screenWidth = metrics.width,
+                            screenHeight = metrics.height,
+                            maxWidth = maxWidth,
+                            displayId = displayId,
+                        )
+                        callback(Result.success(frame))
+                    } catch (t: Throwable) {
+                        callback(
+                            Result.failure(
+                                DeviceToolException(
+                                    DeviceErrorCodes.EXECUTION_FAILED,
+                                    t.message ?: "Failed to encode screenshot.",
+                                ),
+                            ),
+                        )
+                    } finally {
+                        bitmap.recycle()
+                    }
+                },
+                onFailure = { err -> callback(Result.failure(err)) },
+            )
+        }
     }
 
     private fun captureWithMediaProjection(

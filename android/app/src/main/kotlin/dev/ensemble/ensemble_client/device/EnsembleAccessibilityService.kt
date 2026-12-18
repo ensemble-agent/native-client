@@ -20,14 +20,36 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class EnsembleAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val uiTreeExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "EnsembleUiTree").apply { isDaemon = true }
+    }
     private val snapshotLock = Any()
     private var snapshotSeq: Long = 0
     private val snapshotNodes = mutableMapOf<String, AccessibilityNodeInfo>()
+
+    private data class UiSnapshotNode(
+        val id: String,
+        val className: String?,
+        val text: String?,
+        val desc: String?,
+        val resourceId: String?,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+        val clickable: Boolean,
+        val editable: Boolean,
+        val scrollable: Boolean,
+        val children: List<UiSnapshotNode>,
+    )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -52,6 +74,7 @@ class EnsembleAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         clearSnapshot()
+        uiTreeExecutor.shutdownNow()
         if (instance === this) {
             instance = null
         }
@@ -347,73 +370,176 @@ class EnsembleAccessibilityService : AccessibilityService() {
         packageName: String?,
         screenWidth: Int,
         screenHeight: Int,
+        timeoutMs: Int = 120_000,
         callback: (Result<String>) -> Unit,
     ) {
-        mainHandler.post {
-            try {
-                val roots = collectWindowRoots(packageName)
+        if (timeoutMs <= 0) {
+            callback(
+                Result.failure(
+                    DeviceToolException(
+                        DeviceErrorCodes.INVALID_ARGS,
+                        "ui_tree timeoutMs must be a positive integer.",
+                    ),
+                ),
+            )
+            return
+        }
+
+        val completed = AtomicBoolean(false)
+        val cancelled = AtomicBoolean(false)
+        val futureRef = AtomicReference<Future<*>?>(null)
+
+        val timeoutRunnable = Runnable {
+            cancelled.set(true)
+            futureRef.get()?.cancel(true)
+            if (completed.compareAndSet(false, true)) {
+                callback(
+                    Result.failure(
+                        DeviceToolException(
+                            DeviceErrorCodes.TIMEOUT,
+                            "ui_tree timed out after ${timeoutMs}ms.",
+                        ),
+                    ),
+                )
+            }
+        }
+        mainHandler.postDelayed(timeoutRunnable, timeoutMs.toLong())
+
+        try {
+            futureRef.set(uiTreeExecutor.submit {
                 try {
                     val boundedMaxDepth = maxDepth.coerceIn(1, 50)
+                    val seq: Long
+                    synchronized(snapshotLock) {
+                        snapshotSeq += 1
+                        seq = snapshotSeq
+                    }
+                    val counter = IntArray(1)
+                    val newNodes = HashMap<String, AccessibilityNodeInfo>()
+                    val rootSnapshot: UiSnapshotNode
+                    val roots = collectWindowRoots(packageName)
+                    try {
+                        rootSnapshot = when {
+                            roots.isEmpty() -> UiSnapshotNode(
+                                id = "empty",
+                                className = null,
+                                text = null,
+                                desc = null,
+                                resourceId = null,
+                                left = 0,
+                                top = 0,
+                                right = 0,
+                                bottom = 0,
+                                clickable = false,
+                                editable = false,
+                                scrollable = false,
+                                children = emptyList(),
+                            )
+                            roots.size == 1 -> snapshotNode(
+                                node = roots[0],
+                                depth = 0,
+                                maxDepth = boundedMaxDepth,
+                                seq = seq,
+                                counter = counter,
+                                newNodes = newNodes,
+                                cancelled = cancelled,
+                            )
+                            else -> {
+                                val children = ArrayList<UiSnapshotNode>(roots.size)
+                                for (r in roots) {
+                                    if (cancelled.get() || Thread.currentThread().isInterrupted) break
+                                    children.add(
+                                        snapshotNode(
+                                            node = r,
+                                            depth = 1,
+                                            maxDepth = boundedMaxDepth,
+                                            seq = seq,
+                                            counter = counter,
+                                            newNodes = newNodes,
+                                            cancelled = cancelled,
+                                        ),
+                                    )
+                                }
+                                UiSnapshotNode(
+                                    id = "root",
+                                    className = "WindowList",
+                                    text = null,
+                                    desc = null,
+                                    resourceId = null,
+                                    left = 0,
+                                    top = 0,
+                                    right = screenWidth,
+                                    bottom = screenHeight,
+                                    clickable = false,
+                                    editable = false,
+                                    scrollable = false,
+                                    children = children,
+                                )
+                            }
+                        }
+                    } finally {
+                        for (r in roots) {
+                            recycleNode(r)
+                        }
+                    }
+
+                    if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                        for (n in newNodes.values) {
+                            recycleNode(n)
+                        }
+                        return@submit
+                    }
+
+                    val oldNodes: List<AccessibilityNodeInfo>
+                    synchronized(snapshotLock) {
+                        oldNodes = snapshotNodes.values.toList()
+                        snapshotNodes.clear()
+                        snapshotNodes.putAll(newNodes)
+                    }
+                    for (n in oldNodes) {
+                        recycleNode(n)
+                    }
+
                     var depthLimit = boundedMaxDepth
                     var jsonStr = ""
                     while (depthLimit >= 1) {
-                        clearSnapshot()
-                        val seq: Long
-                        synchronized(snapshotLock) {
-                            snapshotSeq += 1
-                            seq = snapshotSeq
+                        if (cancelled.get() || Thread.currentThread().isInterrupted) {
+                            return@submit
                         }
-                        val counter = IntArray(1)
-                        val rootJson: JSONObject = when {
-                            roots.isEmpty() -> JSONObject().apply {
-                                put("id", "empty")
-                                put("class", JSONObject.NULL)
-                                put("text", JSONObject.NULL)
-                                put("desc", JSONObject.NULL)
-                                put("resourceId", JSONObject.NULL)
-                                put("bounds", JSONArray(listOf(0, 0, 0, 0)))
-                                put("clickable", false)
-                                put("editable", false)
-                                put("scrollable", false)
-                                put("children", JSONArray())
-                            }
-                            roots.size == 1 -> serializeNode(roots[0], 0, depthLimit, seq, counter)
-                            else -> JSONObject().apply {
-                                put("id", "root")
-                                put("class", "WindowList")
-                                put("text", JSONObject.NULL)
-                                put("desc", JSONObject.NULL)
-                                put("resourceId", JSONObject.NULL)
-                                put("bounds", JSONArray(listOf(0, 0, screenWidth, screenHeight)))
-                                put("clickable", false)
-                                put("editable", false)
-                                put("scrollable", false)
-                                val children = JSONArray()
-                                for (r in roots) {
-                                    children.put(serializeNode(r, 1, depthLimit, seq, counter))
-                                }
-                                put("children", children)
-                            }
-                        }
-                        jsonStr = rootJson.toString()
+                        jsonStr = serializeSnapshot(rootSnapshot, depth = 0, maxDepth = depthLimit).toString()
                         if (jsonStr.toByteArray(Charsets.UTF_8).size <= MAX_UI_TREE_BYTES || depthLimit == 1) {
                             break
                         }
                         depthLimit = (depthLimit * 3) / 4
                         if (depthLimit >= boundedMaxDepth) depthLimit -= 1
                     }
-                    callback(Result.success(jsonStr))
-                } finally {
-                    for (r in roots) {
-                        recycleNode(r)
+
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    if (!cancelled.get() && completed.compareAndSet(false, true)) {
+                        callback(Result.success(jsonStr))
+                    }
+                } catch (t: Throwable) {
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    if (!cancelled.get() && completed.compareAndSet(false, true)) {
+                        callback(
+                            Result.failure(
+                                DeviceToolException(
+                                    DeviceErrorCodes.EXECUTION_FAILED,
+                                    t.message ?: "Failed to inspect UI tree.",
+                                ),
+                            ),
+                        )
                     }
                 }
-            } catch (t: Throwable) {
+            })
+        } catch (t: Throwable) {
+            mainHandler.removeCallbacks(timeoutRunnable)
+            if (completed.compareAndSet(false, true)) {
                 callback(
                     Result.failure(
                         DeviceToolException(
                             DeviceErrorCodes.EXECUTION_FAILED,
-                            t.message ?: "Failed to inspect UI tree.",
+                            t.message ?: "Failed to schedule UI tree inspection.",
                         ),
                     ),
                 )
@@ -668,40 +794,73 @@ class EnsembleAccessibilityService : AccessibilityService() {
         return result
     }
 
-    private fun serializeNode(
+    private fun snapshotNode(
         node: AccessibilityNodeInfo,
         depth: Int,
         maxDepth: Int,
         seq: Long,
         counter: IntArray,
-    ): JSONObject {
+        newNodes: MutableMap<String, AccessibilityNodeInfo>,
+        cancelled: AtomicBoolean,
+    ): UiSnapshotNode {
         val id = "n_${seq}_${counter[0]++}"
-        synchronized(snapshotLock) {
-            snapshotNodes[id] = cloneNode(node)
-        }
+        newNodes[id] = cloneNode(node)
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val childrenJson = JSONArray()
-        if (depth < maxDepth) {
-            for (i in 0 until node.childCount) {
+        val children = if (depth < maxDepth && !cancelled.get() && !Thread.currentThread().isInterrupted) {
+            val count = node.childCount
+            val list = ArrayList<UiSnapshotNode>(count)
+            for (i in 0 until count) {
+                if (cancelled.get() || Thread.currentThread().isInterrupted) break
                 val child = node.getChild(i) ?: continue
                 try {
-                    childrenJson.put(serializeNode(child, depth + 1, maxDepth, seq, counter))
+                    list.add(snapshotNode(child, depth + 1, maxDepth, seq, counter, newNodes, cancelled))
                 } finally {
                     recycleNode(child)
                 }
             }
+            list
+        } else {
+            emptyList()
+        }
+        return UiSnapshotNode(
+            id = id,
+            className = node.className?.toString(),
+            text = node.text?.toString(),
+            desc = node.contentDescription?.toString(),
+            resourceId = node.viewIdResourceName,
+            left = rect.left,
+            top = rect.top,
+            right = rect.right,
+            bottom = rect.bottom,
+            clickable = node.isClickable,
+            editable = node.isEditable,
+            scrollable = node.isScrollable,
+            children = children,
+        )
+    }
+
+    private fun serializeSnapshot(
+        node: UiSnapshotNode,
+        depth: Int,
+        maxDepth: Int,
+    ): JSONObject {
+        val childrenJson = JSONArray()
+        if (depth < maxDepth) {
+            for (child in node.children) {
+                childrenJson.put(serializeSnapshot(child, depth + 1, maxDepth))
+            }
         }
         return JSONObject().apply {
-            put("id", id)
-            put("class", node.className?.toString() ?: JSONObject.NULL)
-            put("text", node.text?.toString() ?: JSONObject.NULL)
-            put("desc", node.contentDescription?.toString() ?: JSONObject.NULL)
-            put("resourceId", node.viewIdResourceName ?: JSONObject.NULL)
-            put("bounds", JSONArray(listOf(rect.left, rect.top, rect.right, rect.bottom)))
-            put("clickable", node.isClickable)
-            put("editable", node.isEditable)
-            put("scrollable", node.isScrollable)
+            put("id", node.id)
+            put("class", node.className ?: JSONObject.NULL)
+            put("text", node.text ?: JSONObject.NULL)
+            put("desc", node.desc ?: JSONObject.NULL)
+            put("resourceId", node.resourceId ?: JSONObject.NULL)
+            put("bounds", JSONArray(listOf(node.left, node.top, node.right, node.bottom)))
+            put("clickable", node.clickable)
+            put("editable", node.editable)
+            put("scrollable", node.scrollable)
             put("children", childrenJson)
         }
     }

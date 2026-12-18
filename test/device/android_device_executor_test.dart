@@ -247,6 +247,7 @@ void main() {
     final treeCall = recorded.firstWhere((c) => c.method == 'ui_tree');
     expect(treeCall.arguments, {
       'maxDepth': 10,
+      'timeoutMs': 120000,
       'packageName': 'dev.ensemble.app',
     });
   });
@@ -294,7 +295,7 @@ void main() {
       isTrue,
     );
     final installRes = await executor.execute(
-      makeCall('app_install', {'path': '/data/local/tmp/app.apk'}, 90000),
+      makeCall('app_install', {'path': '/data/local/tmp/app.apk'}, 1500),
       makeCtx(),
     );
     expect(installRes.ok, isTrue);
@@ -305,8 +306,9 @@ void main() {
       ['input_type', 'input_key', 'ui_action', 'app_launch', 'app_install'],
     );
     expect(recorded.last.arguments, {
+      'requestId': 'req_1',
       'path': '/data/local/tmp/app.apk',
-      'timeoutMs': 90000,
+      'timeoutMs': 1500,
     });
   });
 
@@ -373,6 +375,21 @@ void main() {
     );
     expect(
       (await executor.execute(makeCall('app_install', {'path': ''}), makeCtx()))
+          .error
+          ?.code,
+      DeviceErrorCode.invalidArgs,
+    );
+    expect(
+      (await executor.execute(
+        makeCall('app_install', {'path': '/tmp/app.apk'}, 0),
+        makeCtx(),
+      ))
+          .error
+          ?.code,
+      DeviceErrorCode.invalidArgs,
+    );
+    expect(
+      (await executor.execute(makeCall('ui_tree', {}, 0), makeCtx()))
           .error
           ?.code,
       DeviceErrorCode.invalidArgs,
@@ -516,5 +533,35 @@ void main() {
     final midRes = await pendingFuture;
     expect(midRes.ok, isFalse);
     expect(midRes.error?.code, DeviceErrorCode.cancelled);
+
+    // Cancelling app_install mid-flight notifies native cancelTool to abandon session.
+    final recordedCancels = <MethodCall>[];
+    final neverFinishesInstall = Completer<dynamic>();
+    messenger.setMockMethodCallHandler(channel, (call) {
+      if (call.method == 'app_install') {
+        return neverFinishesInstall.future;
+      }
+      if (call.method == 'cancelTool') {
+        recordedCancels.add(call);
+        return Future<bool>.value(true);
+      }
+      return Future<dynamic>.value(null);
+    });
+
+    final installToken = CancellationToken();
+    final installFuture = executor.execute(
+      makeCall('app_install', {'path': '/tmp/app.apk'}, 5000),
+      makeCtx(cancel: installToken),
+    );
+    installToken.cancel();
+    final installCancelRes = await installFuture;
+    await Future<void>.delayed(Duration.zero);
+    expect(installCancelRes.ok, isFalse);
+    expect(installCancelRes.error?.code, DeviceErrorCode.cancelled);
+    expect(recordedCancels.length, 1);
+    expect(recordedCancels.single.arguments, {
+      'requestId': 'req_1',
+      'tool': 'app_install',
+    });
   });
 }
