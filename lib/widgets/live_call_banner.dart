@@ -2,6 +2,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
+import '../services/audio_route_service.dart';
 import '../theme/ensemble_theme.dart';
 import 'spring_animations.dart';
 
@@ -12,12 +13,18 @@ class LiveCallBanner extends StatelessWidget {
     required this.onToggleMute,
     required this.onInterrupt,
     required this.onEndCall,
+    this.audioRoute,
+    this.onToggleSpeaker,
+    this.onSelectAudioRoute,
   });
 
   final LiveVoiceState state;
   final VoidCallback onToggleMute;
   final VoidCallback onInterrupt;
   final VoidCallback onEndCall;
+  final AudioRouteState? audioRoute;
+  final VoidCallback? onToggleSpeaker;
+  final ValueChanged<AudioRoute>? onSelectAudioRoute;
 
   @override
   Widget build(BuildContext context) {
@@ -134,6 +141,16 @@ class LiveCallBanner extends StatelessWidget {
                       ),
                     ),
                   ],
+                  if (audioRoute != null &&
+                      audioRoute!.canSwitchRoute &&
+                      (onToggleSpeaker != null || onSelectAudioRoute != null)) ...[
+                    const SizedBox(width: 6),
+                    _AudioRouteButton(
+                      audioRoute: audioRoute!,
+                      onToggleSpeaker: onToggleSpeaker,
+                      onSelectAudioRoute: onSelectAudioRoute,
+                    ),
+                  ],
                   const SizedBox(width: 6),
                   InkWell(
                     mouseCursor: SystemMouseCursors.click,
@@ -200,6 +217,142 @@ class LiveCallBanner extends StatelessWidget {
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AudioRouteButton extends StatelessWidget {
+  const _AudioRouteButton({
+    required this.audioRoute,
+    this.onToggleSpeaker,
+    this.onSelectAudioRoute,
+  });
+
+  final AudioRouteState audioRoute;
+  final VoidCallback? onToggleSpeaker;
+  final ValueChanged<AudioRoute>? onSelectAudioRoute;
+
+  static IconData _iconForRoute(AudioRoute route) {
+    switch (route) {
+      case AudioRoute.speaker:
+        return LucideIcons.volume2;
+      case AudioRoute.earpiece:
+        return LucideIcons.phone;
+      case AudioRoute.headset:
+        return LucideIcons.headphones;
+      case AudioRoute.bluetooth:
+        return LucideIcons.bluetooth;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final active = audioRoute.activeRoute;
+    final isSpeaker = active == AudioRoute.speaker;
+    final isHeadset = audioRoute.isHeadset;
+    final iconColor = isSpeaker || isHeadset ? EnsembleTokens.indigo : t.text;
+    final bgColor =
+        isSpeaker || isHeadset ? EnsembleTokens.indigo.withValues(alpha: 0.16) : t.surface;
+    final borderColor =
+        isSpeaker || isHeadset ? EnsembleTokens.indigo.withValues(alpha: 0.45) : t.border;
+
+    final buttonVisual = Container(
+      width: 34,
+      height: 34,
+      decoration: BoxDecoration(
+        color: bgColor,
+        shape: BoxShape.circle,
+        border: Border.all(color: borderColor),
+      ),
+      child: Icon(
+        _iconForRoute(active),
+        size: 15,
+        color: iconColor,
+      ),
+    );
+
+    if (audioRoute.availableRoutes.length > 2 && onSelectAudioRoute != null) {
+      return Tooltip(
+        message: 'Audio output: ${active.label}',
+        child: Semantics(
+          button: true,
+          label: 'Audio output: ${active.label}',
+          child: PopupMenuButton<AudioRoute>(
+            key: const Key('live-call-audio-route-menu'),
+            tooltip: '',
+            padding: EdgeInsets.zero,
+            onSelected: onSelectAudioRoute,
+            color: t.popover,
+            itemBuilder: (_) => [
+              for (final route in audioRoute.availableRoutes)
+                PopupMenuItem<AudioRoute>(
+                  value: route,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _iconForRoute(route),
+                        size: 15,
+                        color: route == active ? EnsembleTokens.indigo : t.text,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        route.label,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight:
+                              route == active ? FontWeight.w600 : FontWeight.w400,
+                          color: route == active ? EnsembleTokens.indigo : t.text,
+                        ),
+                      ),
+                      if (route == active) ...[
+                        const SizedBox(width: 8),
+                        const Icon(
+                          LucideIcons.check,
+                          size: 14,
+                          color: EnsembleTokens.indigo,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+            child: buttonVisual,
+          ),
+        ),
+      );
+    }
+
+    final targetLabel = isSpeaker ? 'Switch to earpiece' : 'Switch to speaker';
+    final tooltip = audioRoute.headsetConnected
+        ? 'Audio output: ${active.label}'
+        : targetLabel;
+
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: 'Audio output: ${active.label}',
+        child: InkWell(
+          key: const Key('live-call-audio-route-toggle'),
+          mouseCursor: SystemMouseCursors.click,
+          onTap: onToggleSpeaker ??
+              (onSelectAudioRoute != null
+                  ? () {
+                      final next = isSpeaker
+                          ? audioRoute.availableRoutes.firstWhere(
+                              (r) => r != AudioRoute.speaker,
+                              orElse: () => active,
+                            )
+                          : AudioRoute.speaker;
+                      onSelectAudioRoute!(next);
+                    }
+                  : null),
+          borderRadius: BorderRadius.circular(999),
+          child: buttonVisual,
         ),
       ),
     );

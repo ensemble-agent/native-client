@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     private val audioLock = Any()
+    private var audioChannel: MethodChannel? = null
+    private lateinit var audioRouteManager: AudioRouteManager
     private var liveAudioTrack: AudioTrack? = null
     private var audioQueue: LinkedBlockingQueue<ByteArray>? = null
     private var audioThread: Thread? = null
@@ -95,13 +97,22 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL)
-            .setMethodCallHandler { call, result ->
+        if (!::audioRouteManager.isInitialized) {
+            audioRouteManager = AudioRouteManager(applicationContext) { state ->
+                try {
+                    audioChannel?.invokeMethod("audioRouteChanged", state)
+                } catch (_: Throwable) {}
+            }
+        }
+        val createdAudioChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, AUDIO_CHANNEL)
+        audioChannel = createdAudioChannel
+        createdAudioChannel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "initLivePlayback" -> {
                         val sampleRate = call.argument<Int>("sampleRate") ?: 24000
                         initLiveAudioTrack(sampleRate)
-                        result.success(true)
+                        result.success(audioRouteManager.getState())
                     }
 
                     "feedPcm16" -> {
@@ -120,6 +131,15 @@ class MainActivity : FlutterActivity() {
                     "stopLivePlayback" -> {
                         stopLiveAudioTrack()
                         result.success(true)
+                    }
+
+                    "getAudioRouteState" -> {
+                        result.success(audioRouteManager.getState())
+                    }
+
+                    "setAudioRoute" -> {
+                        val route = call.argument<String>("route") ?: AudioRouteManager.ROUTE_SPEAKER
+                        result.success(audioRouteManager.setRoute(route))
                     }
 
                     else -> result.notImplemented()
@@ -318,7 +338,10 @@ class MainActivity : FlutterActivity() {
 
     private fun initLiveAudioTrack(sampleRate: Int) {
         synchronized(audioLock) {
-            stopLiveAudioTrackLocked()
+            stopLiveAudioTrackLocked(restoreRoute = false)
+            if (::audioRouteManager.isInitialized) {
+                audioRouteManager.enterCall()
+            }
             val minBuf = AudioTrack.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_OUT_MONO,
@@ -412,11 +435,11 @@ class MainActivity : FlutterActivity() {
 
     private fun stopLiveAudioTrack() {
         synchronized(audioLock) {
-            stopLiveAudioTrackLocked()
+            stopLiveAudioTrackLocked(restoreRoute = true)
         }
     }
 
-    private fun stopLiveAudioTrackLocked() {
+    private fun stopLiveAudioTrackLocked(restoreRoute: Boolean = true) {
         audioRunning.set(false)
         audioThread?.interrupt()
         audioThread = null
@@ -430,6 +453,9 @@ class MainActivity : FlutterActivity() {
                 track.flush()
                 track.release()
             } catch (_: Throwable) {}
+        }
+        if (restoreRoute && ::audioRouteManager.isInitialized) {
+            audioRouteManager.exitCall()
         }
     }
 

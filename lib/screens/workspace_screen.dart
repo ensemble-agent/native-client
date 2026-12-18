@@ -12,6 +12,7 @@ import '../widgets/container_progress_banner.dart';
 import '../widgets/device_activity_log.dart';
 import '../widgets/device_approval_dialog.dart';
 import '../widgets/device_control_banner.dart';
+import '../services/audio_route_service.dart';
 import '../widgets/live_call_banner.dart';
 import '../widgets/message_item.dart';
 import '../widgets/model_picker.dart';
@@ -611,11 +612,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 valueListenable: ctrl.liveVoiceNotifier,
                 builder: (_, liveState, _) {
                   if (liveState == null) return const SizedBox.shrink();
-                  return LiveCallBanner(
-                    state: liveState,
-                    onToggleMute: ctrl.toggleLiveCallMute,
-                    onInterrupt: ctrl.interruptLiveCall,
-                    onEndCall: ctrl.stopLiveVoiceCall,
+                  return ValueListenableBuilder<AudioRouteState>(
+                    valueListenable: ctrl.audioRouteNotifier,
+                    builder: (_, routeState, _) {
+                      return LiveCallBanner(
+                        state: liveState,
+                        audioRoute: routeState,
+                        onToggleSpeaker: ctrl.toggleLiveCallSpeaker,
+                        onSelectAudioRoute: ctrl.setLiveCallAudioRoute,
+                        onToggleMute: ctrl.toggleLiveCallMute,
+                        onInterrupt: ctrl.interruptLiveCall,
+                        onEndCall: ctrl.stopLiveVoiceCall,
+                      );
+                    },
                   );
                 },
               ),

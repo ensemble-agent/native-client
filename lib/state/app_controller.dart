@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import '../models/ensemble_types.dart';
+import '../services/audio_route_service.dart';
 import '../services/device/android_device_host.dart';
 import '../services/display_refresh_logger.dart';
 import '../services/ensemble_api_client.dart';
@@ -220,6 +221,8 @@ class AppController extends ChangeNotifier {
   StreamSubscription<Uint8List>? _liveMicSub;
   DateTime? _liveEchoTailUntil;
   bool _livePlaybackInitialized = false;
+  final AudioRouteService _audioRouteService =
+      AudioRouteService(channel: _audioChannel);
 
   // Getters
   EnsembleApiClient get apiClient => _api;
@@ -227,6 +230,9 @@ class AppController extends ChangeNotifier {
   bool get isRecordingVoice => _isRecordingVoice;
   bool get transcribingVoice => _transcribingVoice;
   LiveVoiceState? get liveVoiceState => liveVoiceNotifier.value;
+  ValueNotifier<AudioRouteState> get audioRouteNotifier =>
+      _audioRouteService.stateNotifier;
+  AudioRouteState get audioRouteState => _audioRouteService.state;
   bool get isLiveCallActive {
     final s = liveVoiceNotifier.value;
     return s != null && s.status != 'closed' && s.status != 'error';
@@ -917,8 +923,26 @@ class AppController extends ChangeNotifier {
 
       if (Platform.isAndroid) {
         try {
-          await _audioChannel.invokeMethod('initLivePlayback', {'sampleRate': 24000});
+          _audioRouteService.attach();
+          final rawRoute = await _audioChannel
+              .invokeMethod<Object?>('initLivePlayback', {'sampleRate': 24000});
+          if (seq != _liveCallSeq) {
+            unawaited(
+              _audioChannel
+                  .invokeMethod<void>('stopLivePlayback')
+                  .catchError((_) {}),
+            );
+            _audioRouteService.detach();
+            _audioRouteService.reset();
+            unawaited(ws.close());
+            return;
+          }
           _livePlaybackInitialized = true;
+          if (rawRoute is Map) {
+            _audioRouteService.applyRawState(rawRoute);
+          } else {
+            unawaited(_audioRouteService.refresh());
+          }
         } catch (e) {
           debugPrint('initLivePlayback unavailable: $e');
         }
@@ -1104,6 +1128,14 @@ class AppController extends ChangeNotifier {
     _setLiveVoiceState(s.copyWith(muted: !s.muted, micLevel: 0));
   }
 
+  Future<void> toggleLiveCallSpeaker() async {
+    await _audioRouteService.toggleSpeaker();
+  }
+
+  Future<void> setLiveCallAudioRoute(AudioRoute route) async {
+    await _audioRouteService.setRoute(route);
+  }
+
   void interruptLiveCall() {
     if (Platform.isAndroid && _livePlaybackInitialized) {
       try {
@@ -1156,6 +1188,8 @@ class AppController extends ChangeNotifier {
         await _audioChannel.invokeMethod('stopLivePlayback');
       } catch (_) {}
     }
+    _audioRouteService.detach();
+    _audioRouteService.reset();
   }
 
   Future<void> refreshModels() async {
