@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -622,6 +623,454 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     await r1;
     expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
     expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+  });
+
+  test('AppController guards stale refetch (#66), quiet sync (#67), dispose (#68), and multi-patch bursts', () async {
+    Future<void> pumpMicrotasks() async {
+      for (var i = 0; i < 8; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    Conversation conv(String id, PermissionPolicy p) => Conversation(
+          id: id,
+          userId: 'u1',
+          title: 'Chat $id',
+          modelEntryId: 'm1',
+          permissionPolicy: p,
+          containerStatus: 'none',
+          createdAt: 1,
+          updatedAt: 2,
+        );
+
+    ConversationDetailResponse detail(String id, PermissionPolicy p) =>
+        ConversationDetailResponse(
+          conversation: conv(id, p),
+          messages: const [],
+          runtimeState: null,
+          artifacts: const [],
+        );
+
+    Future<AppController> makeCtrl(_FakePatchApiClient api) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final ctrl = AppController(storage: storage, apiClient: api);
+      ctrl.setSessionForTest(
+        user: const UserPublic(
+          id: 'u1',
+          username: 'tester',
+          email: 'tester@example.com',
+          role: 'user',
+          createdAt: 1,
+        ),
+        activeConversationId: 'c1',
+      );
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'Chat c1',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'ask',
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+      return ctrl;
+    }
+
+    // 1. #66: old burst refetch returning after newer patch completes must not overwrite newer state.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      final dOld = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [dOld];
+
+      final f1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final f2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      patches[0].complete(conv('c1', PermissionPolicy.autoAll));
+      await pumpMicrotasks();
+      patches[1].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+      expect(api.detailCalls, 1);
+
+      final f3 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      patches[2].complete(conv('c1', PermissionPolicy.autoRead));
+      await f3;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+
+      dOld.complete(detail('c1', PermissionPolicy.autoAll));
+      await Future.wait([f1, f2]);
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoRead);
+    }
+
+    // 2. #67: quiet sync detail response captured before a patch must not overwrite completed patch.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      api.conversationsResult = [conv('c1', PermissionPolicy.ask)];
+      final dSync = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [dSync];
+
+      final sync = ctrl.syncFromBackground(quiet: true);
+      await pumpMicrotasks();
+      expect(api.detailCalls, 1);
+
+      final p = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      patches[0].complete(conv('c1', PermissionPolicy.autoAll));
+      await p;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+      dSync.complete(detail('c1', PermissionPolicy.ask));
+      await sync;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+    }
+
+    // 3. #68: patch success and failure+refetch settling after dispose throw no errors.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      final f = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      ctrl.dispose();
+      patches[0].complete(conv('c1', PermissionPolicy.autoAll));
+      await f;
+    }
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      final d = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [d];
+      final f = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      ctrl.dispose();
+      patches[0].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+      d.complete(detail('c1', PermissionPolicy.ask));
+      await f;
+    }
+
+    // 4. Three overlapping patches (mixed outcomes -> refetch wins; refetch fails -> best success wins) + switch-refetch.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      final d1 = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [d1];
+
+      final f1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final f2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      final f3 = ctrl.setPermissionPolicy(PermissionPolicy.ask);
+      patches[0].complete(conv('c1', PermissionPolicy.autoAll));
+      await pumpMicrotasks();
+      patches[2].complete(conv('c1', PermissionPolicy.ask));
+      await pumpMicrotasks();
+      patches[1].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+      d1.complete(detail('c1', PermissionPolicy.autoAll));
+      await Future.wait([f1, f2, f3]);
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+
+      // Refetch failing falls back to oldest succeeded patch when newer two fail.
+      final g1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final g2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      final g3 = ctrl.setPermissionPolicy(PermissionPolicy.ask);
+      patches[3].complete(conv('c1', PermissionPolicy.autoAll));
+      await pumpMicrotasks();
+      patches[4].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+      patches[5].completeError(EnsembleApiException('Network error', 500));
+      await Future.wait([g1, g2, g3]);
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+
+      // Refetch returning after user switched to c2 does not clobber c2's active UI.
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c2',
+          'userId': 'u1',
+          'title': 'Chat c2',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'auto-read',
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+      final dRefetchC1 = Completer<ConversationDetailResponse>();
+      final dOpenC2 = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [dRefetchC1];
+      api.detailQueues['c2'] = [dOpenC2];
+      final s1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final s2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      patches[6].complete(conv('c1', PermissionPolicy.autoAll));
+      await pumpMicrotasks();
+      patches[7].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+
+      final op2 = ctrl.openConversation('c2');
+      await pumpMicrotasks();
+      dOpenC2.complete(detail('c2', PermissionPolicy.autoRead));
+      await op2;
+      dRefetchC1.complete(detail('c1', PermissionPolicy.autoAll));
+      await Future.wait([s1, s2]);
+      expect(ctrl.activeConversationId, 'c2');
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+      expect(
+        ctrl.conversations.firstWhere((c) => c.id == 'c1').permissionPolicy,
+        PermissionPolicy.autoAll,
+      );
+    }
+  });
+
+  test('AppController randomized interleaving keeps UI policy equal to server stored policy (200 iterations)', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final rng = Random(20261218);
+
+    final serverPolicy = <String, PermissionPolicy>{
+      'c1': PermissionPolicy.ask,
+      'c2': PermissionPolicy.autoRead,
+    };
+    final serverModel = <String, String>{'c1': 'm1', 'c2': 'm1'};
+    final inFlightOps = <Future<void>>[];
+
+    Future<void> delayTicks(int ticks) async {
+      for (var i = 0; i < ticks; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    final api = _FakePatchApiClient();
+    api.onPatch = ({
+      required id,
+      modelEntryId,
+      permissionPolicy,
+      thinkingLevel,
+    }) async {
+      final reqDelay = rng.nextInt(4);
+      final resDelay = rng.nextInt(4);
+      final shouldFail = rng.nextInt(10) < 3;
+      await delayTicks(reqDelay);
+      if (shouldFail) {
+        await delayTicks(resDelay);
+        throw EnsembleApiException('Transient failure', 500);
+      }
+      if (modelEntryId != null) {
+        serverModel[id] = modelEntryId;
+      }
+      if (permissionPolicy != null) {
+        // Occasionally clamp server-side to simulate maxPermissionPolicy restrictions.
+        serverPolicy[id] = (permissionPolicy == PermissionPolicy.autoAll &&
+                rng.nextInt(5) == 0)
+            ? PermissionPolicy.autoRead
+            : permissionPolicy;
+      }
+      final snapshot = Conversation(
+        id: id,
+        userId: 'u1',
+        title: 'Chat $id',
+        modelEntryId: serverModel[id]!,
+        permissionPolicy: serverPolicy[id]!,
+        containerStatus: 'none',
+        createdAt: 1,
+        updatedAt: 2,
+      );
+      await delayTicks(resDelay);
+      return snapshot;
+    };
+    api.onFetchDetail = (id) async {
+      await delayTicks(rng.nextInt(4));
+      final snapshot = Conversation(
+        id: id,
+        userId: 'u1',
+        title: 'Chat $id',
+        modelEntryId: serverModel[id]!,
+        permissionPolicy: serverPolicy[id]!,
+        containerStatus: 'none',
+        createdAt: 1,
+        updatedAt: 2,
+      );
+      await delayTicks(rng.nextInt(4));
+      return ConversationDetailResponse(
+        conversation: snapshot,
+        messages: const [],
+        runtimeState: null,
+        artifacts: const [],
+      );
+    };
+    api.onFetchConversations = () async {
+      await delayTicks(rng.nextInt(3));
+      final list = [
+        for (final id in ['c1', 'c2'])
+          Conversation(
+            id: id,
+            userId: 'u1',
+            title: 'Chat $id',
+            modelEntryId: serverModel[id]!,
+            permissionPolicy: serverPolicy[id]!,
+            containerStatus: 'none',
+            createdAt: 1,
+            updatedAt: 2,
+          ),
+      ];
+      await delayTicks(rng.nextInt(3));
+      return list;
+    };
+
+    final ctrl = AppController(storage: storage, apiClient: api);
+    addTearDown(ctrl.dispose);
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'user',
+        createdAt: 1,
+      ),
+      activeConversationId: 'c1',
+    );
+    for (final id in ['c1', 'c2']) {
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': id,
+          'userId': 'u1',
+          'title': 'Chat $id',
+          'modelEntryId': serverModel[id],
+          'permissionPolicy': serverPolicy[id]!.wire,
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+    }
+
+    const policies = PermissionPolicy.values;
+    const models = [
+      UserModelOption(
+        id: 'm1',
+        displayName: 'Model 1',
+        iconKey: ModelIconKey.gemini,
+        defaultPermissionPolicy: PermissionPolicy.ask,
+      ),
+      UserModelOption(
+        id: 'm2',
+        displayName: 'Model 2',
+        iconKey: ModelIconKey.claude,
+        defaultPermissionPolicy: PermissionPolicy.autoRead,
+      ),
+    ];
+
+    for (var i = 0; i < 200; i++) {
+      final op = rng.nextInt(10);
+      if (op < 5) {
+        inFlightOps.add(
+          ctrl.setPermissionPolicy(policies[rng.nextInt(policies.length)]),
+        );
+      } else if (op < 7) {
+        inFlightOps.add(ctrl.selectModel(models[rng.nextInt(models.length)]));
+      } else if (op < 9) {
+        inFlightOps.add(ctrl.syncFromBackground(quiet: true));
+      } else {
+        final target = rng.nextBool() ? 'c1' : 'c2';
+        inFlightOps.add(ctrl.openConversation(target));
+      }
+
+      if (rng.nextInt(3) == 0) {
+        await delayTicks(1 + rng.nextInt(2));
+      }
+      if (inFlightOps.length >= 12) {
+        await Future.wait(inFlightOps.toList());
+        inFlightOps.clear();
+        expect(
+          ctrl.permissionPolicy,
+          serverPolicy[ctrl.activeConversationId],
+          reason: 'mismatch after wave at iter $i',
+        );
+        expect(
+          ctrl.activeConversation?.permissionPolicy,
+          serverPolicy[ctrl.activeConversationId],
+          reason: 'active conv mismatch after wave at iter $i',
+        );
+      }
+    }
+
+    await Future.wait(inFlightOps);
+    expect(ctrl.permissionPolicy, serverPolicy[ctrl.activeConversationId]);
+    expect(
+      ctrl.activeConversation?.permissionPolicy,
+      serverPolicy[ctrl.activeConversationId],
+    );
+    for (final c in ctrl.conversations) {
+      expect(c.permissionPolicy, serverPolicy[c.id]);
+    }
   });
 
   testWidgets('App shows AuthView when unauthenticated', (tester) async {
@@ -1431,11 +1880,33 @@ class _FakePatchApiClient extends EnsembleApiClient {
     PermissionPolicy? permissionPolicy,
     ThinkingLevel? thinkingLevel,
   })? onPatch;
+  Future<ConversationDetailResponse> Function(String id)? onFetchDetail;
+  Future<List<Conversation>> Function()? onFetchConversations;
   final Map<String, Completer<ConversationDetailResponse>> detailCompleters =
       <String, Completer<ConversationDetailResponse>>{};
+  final Map<String, List<Completer<ConversationDetailResponse>>> detailQueues =
+      <String, List<Completer<ConversationDetailResponse>>>{};
+  int detailCalls = 0;
+  List<Conversation>? conversationsResult;
+
+  @override
+  Future<List<Conversation>> fetchConversations() async {
+    if (onFetchConversations != null) {
+      return onFetchConversations!();
+    }
+    return conversationsResult ?? const [];
+  }
 
   @override
   Future<ConversationDetailResponse> fetchConversationDetail(String id) {
+    detailCalls++;
+    if (onFetchDetail != null) {
+      return onFetchDetail!(id);
+    }
+    final queue = detailQueues[id];
+    if (queue != null && queue.isNotEmpty) {
+      return queue.removeAt(0).future;
+    }
     final c = detailCompleters[id];
     if (c == null) {
       return Future.error(StateError('no detail completer for $id'));
