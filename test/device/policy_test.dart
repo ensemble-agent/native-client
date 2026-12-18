@@ -152,6 +152,8 @@ void main() {
         _call('app_launch', args: {'target': 'https://example.com'}),
         _call('fs_write', args: {'path': '$workDir/new.txt', 'content': 'ok'}),
         _call('fs_download', args: {'url': 'https://x/a', 'path': '$workDir/a.bin'}),
+        _call('fs_transfer_upload', args: {'url': '/api/device-transfers/tok', 'path': '$outsideDir/readme.md', 'maxBytes': 1024}),
+        _call('fs_transfer_download', args: {'url': '/api/device-transfers/tok', 'path': '$workDir/a.bin', 'kind': 'file', 'overwrite': false, 'maxBytes': 1024}),
         _call('shell_exec', args: {'command': 'git status'}),
         _call('shell_exec', args: {'command': 'flutter test && dart analyze'}),
       ]) {
@@ -176,6 +178,7 @@ void main() {
         _call('app_install', args: {'path': '$workDir/app.apk'}),
         _call('fs_write', args: {'path': '$outsideDir/file.txt', 'content': 'x'}),
         _call('fs_download', args: {'url': 'https://x/a', 'path': '$outsideDir/a.bin'}),
+        _call('fs_transfer_download', args: {'url': '/api/device-transfers/tok', 'path': '$outsideDir/a.bin', 'kind': 'file', 'overwrite': false, 'maxBytes': 1024}),
         _call('shell_exec', args: {'command': 'curl https://example.com'}),
         _call('shell_exec', args: {'command': 'ls && custom_bin'}),
         _call('shell_exec', args: {'command': r'echo $(whoami)'}),

@@ -62,7 +62,8 @@ enum DeviceErrorCode {
   cancelled('cancelled'),
   executionFailed('execution_failed'),
   deviceOffline('device_offline'),
-  outsideScope('outside_scope');
+  outsideScope('outside_scope'),
+  alreadyExists('already_exists');
 
   const DeviceErrorCode(this.wire);
   final String wire;
@@ -536,6 +537,51 @@ const Map<String, DeviceToolDescriptor> kDeviceToolCatalogue = {
         'path': <String, dynamic>{'type': 'string'},
       },
       'required': <String>['url', 'path'],
+      'additionalProperties': false,
+    },
+  ),
+  'fs_transfer_download': DeviceToolDescriptor(
+    name: 'fs_transfer_download',
+    description:
+        'Download a file or tar archive from the Ensemble server transfer endpoint to a local path.',
+    capability: DeviceCapability.files,
+    risk: DeviceToolRisk.write,
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'url': <String, dynamic>{'type': 'string'},
+        'path': <String, dynamic>{'type': 'string'},
+        'kind': <String, dynamic>{
+          'type': 'string',
+          'enum': <String>['file', 'tar'],
+        },
+        'overwrite': <String, dynamic>{'type': 'boolean'},
+        'maxBytes': <String, dynamic>{
+          'type': 'integer',
+          'minimum': 1,
+        },
+      },
+      'required': <String>['url', 'path', 'kind', 'overwrite', 'maxBytes'],
+      'additionalProperties': false,
+    },
+  ),
+  'fs_transfer_upload': DeviceToolDescriptor(
+    name: 'fs_transfer_upload',
+    description:
+        'Upload a local file or directory (as a tar archive) to the Ensemble server transfer endpoint.',
+    capability: DeviceCapability.files,
+    risk: DeviceToolRisk.read,
+    inputSchema: <String, dynamic>{
+      'type': 'object',
+      'properties': <String, dynamic>{
+        'url': <String, dynamic>{'type': 'string'},
+        'path': <String, dynamic>{'type': 'string'},
+        'maxBytes': <String, dynamic>{
+          'type': 'integer',
+          'minimum': 1,
+        },
+      },
+      'required': <String>['url', 'path', 'maxBytes'],
       'additionalProperties': false,
     },
   ),
