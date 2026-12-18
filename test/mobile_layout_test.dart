@@ -361,7 +361,15 @@ void main() {
                 permissionPolicy: PermissionPolicy.ask,
                 maxPermissionPolicy: PermissionPolicy.autoAll,
                 runtimeState: null,
-                contextUsage: null,
+                contextUsage: const ConversationContextUsage(
+                  usedTokens: 12000,
+                  contextWindowTokens: 128000,
+                  usedPercent: 9.4,
+                  thresholdPercent: 80,
+                  source: 'estimated',
+                  compactedCount: 0,
+                  canCompact: true,
+                ),
                 autoCompactEnabled: true,
                 hasConversation: true,
                 canShareDevice: true,
@@ -392,6 +400,16 @@ void main() {
       expect(find.text('Share this device'), findsOneWidget);
       expect(find.text('Ask'), findsOneWidget);
       expect(tester.takeException(), isNull);
+
+      // Desktop Context->Mic gap stays 4dp while Mic->LiveCall stays 6dp (#64).
+      final contextRect =
+          tester.getRect(find.byKey(const ValueKey('composer-context-toggle')));
+      final micRect =
+          tester.getRect(find.byKey(const ValueKey('composer-mic-toggle')));
+      final liveRect = tester
+          .getRect(find.byKey(const ValueKey('composer-live-call-toggle')));
+      expect(micRect.left - contextRect.right, closeTo(4.0, 0.01));
+      expect(liveRect.left - micRect.right, closeTo(6.0, 0.01));
 
       SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({});
@@ -510,5 +528,438 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+
+    testWidgets(
+        'ComposerBox at 360dp keeps Tool Permissions control visible for Antigravity modes and hides it for matched bypass modes',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const antigravityModes = [
+        AcpModeOption(id: 'default', name: 'Default'),
+        AcpModeOption(id: 'accept-edits', name: 'Accept edits'),
+        AcpModeOption(id: 'auto', name: 'Auto'),
+        AcpModeOption(id: 'plan', name: 'Plan'),
+      ];
+      const claudeModes = [
+        AcpModeOption(id: 'default', name: 'Default'),
+        AcpModeOption(id: 'acceptEdits', name: 'Accept Edits'),
+        AcpModeOption(id: 'bypassPermissions', name: 'Bypass Permissions'),
+      ];
+
+      PermissionPolicy? lastPolicy;
+
+      Widget buildComposer({
+        required List<AcpModeOption> modes,
+        required String currentModeId,
+        required PermissionPolicy policy,
+        PermissionPolicy maxPermissionPolicy = PermissionPolicy.autoAll,
+        bool isStreaming = false,
+        String input = '',
+        int inputRevision = 0,
+      }) {
+        return MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: ComposerBox(
+                  input: input,
+                  inputRevision: inputRevision,
+                  isStreaming: isStreaming,
+                  fileUploadsEnabled: true,
+                  voiceInputEnabled: true,
+                  liveVoiceEnabled: true,
+                  isRecordingVoice: false,
+                  transcribingVoice: false,
+                  isLiveCallActive: false,
+                  pendingAttachments: const [],
+                  permissionPolicy: policy,
+                  maxPermissionPolicy: maxPermissionPolicy,
+                  runtimeState: SessionRuntimeState(
+                    conversationId: 'c1',
+                    status: isStreaming ? 'streaming' : 'idle',
+                    containerStatus: 'none',
+                    modes: AcpModeState(
+                      currentModeId: currentModeId,
+                      availableModes: modes,
+                    ),
+                  ),
+                  contextUsage: const ConversationContextUsage(
+                    usedTokens: 12000,
+                    contextWindowTokens: 128000,
+                    usedPercent: 9.4,
+                    thresholdPercent: 80,
+                    source: 'estimated',
+                    compactedCount: 0,
+                    canCompact: true,
+                  ),
+                  autoCompactEnabled: true,
+                  hasConversation: true,
+                  canShareDevice: true,
+                  isDeviceShared: false,
+                  onToggleShareDevice: () {},
+                  onInputChanged: (_) {},
+                  onSend: (_, {deliveryMode = 'steer'}) {},
+                  onCancelTurn: () {},
+                  onChangePermissionPolicy: (p) => lastPolicy = p,
+                  onChangeMode: (_) {},
+                  onAttachBytes: ({
+                    required name,
+                    required bytes,
+                    mimeType,
+                    filePath,
+                  }) async {},
+                  onRemoveAttachment: (_) {},
+                  onCompactContext: () async {},
+                  onToggleVoiceInput: () {},
+                  onToggleLiveCall: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // Antigravity modes in 'auto' mode still show Tool Permissions control at 360dp.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: antigravityModes,
+          currentModeId: 'auto',
+          policy: PermissionPolicy.ask,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final horizontalScrollables = find.descendant(
+        of: find.byType(ComposerBox),
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is Scrollable &&
+              (w.axisDirection == AxisDirection.left ||
+                  w.axisDirection == AxisDirection.right),
+        ),
+      );
+      expect(horizontalScrollables, findsNothing);
+
+      final permFinder = find.byKey(const ValueKey('permission-policy-toggle'));
+      final modeFinder = find.byKey(const ValueKey('composer-mode-toggle'));
+      final shareFinder = find.byKey(const ValueKey('share-device-toggle'));
+      expect(permFinder, findsOneWidget);
+      expect(modeFinder, findsOneWidget);
+      expect(shareFinder, findsOneWidget);
+      expect(find.bySemanticsLabel('Mode: Auto'), findsOneWidget);
+
+      final permRect = tester.getRect(permFinder);
+      final modeRect = tester.getRect(modeFinder);
+      final shareRect = tester.getRect(shareFinder);
+      expect((permRect.center.dy - shareRect.center.dy).abs(), lessThan(4.0));
+      expect((modeRect.center.dy - shareRect.center.dy).abs(), lessThan(4.0));
+      expect(shareRect.right, lessThanOrEqualTo(360.0));
+      _expectNoOverlaps(
+        [permRect, modeRect, shareRect],
+        reason: 'antigravity 360dp composer toggles',
+      );
+
+      // One tap opens Tool Permissions and lets the user pick Auto-approve all.
+      await tester.tap(permFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Auto-approve all').last);
+      await tester.pumpAndSettle();
+      expect(lastPolicy, PermissionPolicy.autoAll);
+
+      // Also fits while streaming with Steer + Stop buttons actually rendered at 360dp,
+      // keeping permission + remote control one tap away and moving lower-priority controls into More.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: antigravityModes,
+          currentModeId: 'auto',
+          policy: PermissionPolicy.autoAll,
+          isStreaming: true,
+          input: 'Refine this',
+          inputRevision: 1,
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Steer'), findsOneWidget);
+      expect(permFinder, findsOneWidget);
+      expect(shareFinder, findsOneWidget);
+      expect(find.byKey(const ValueKey('composer-more-toggle')), findsOneWidget);
+
+      // Claude modes with matching bypassPermissions policy hide the duplicate control
+      // and treat the mode pill as the permission control.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: claudeModes,
+          currentModeId: 'default',
+          policy: PermissionPolicy.ask,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(permFinder, findsNothing);
+      expect(modeFinder, findsOneWidget);
+      expect(find.bySemanticsLabel('Permissions: Default'), findsOneWidget);
+
+      // Restricted maxPermissionPolicy filters out disallowed modes from the menu.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: claudeModes,
+          currentModeId: 'default',
+          policy: PermissionPolicy.ask,
+          maxPermissionPolicy: PermissionPolicy.ask,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(modeFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('Bypass Permissions'), findsNothing);
+      expect(find.text('Accept Edits'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // Claude/Codex mode diverging from stored policy keeps Tool Permissions visible.
+      await tester.pumpWidget(
+        buildComposer(
+          modes: claudeModes,
+          currentModeId: 'bypassPermissions',
+          policy: PermissionPolicy.ask,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(permFinder, findsOneWidget);
+      expect(modeFinder, findsOneWidget);
+      expect(find.bySemanticsLabel('Mode: Bypass Permissions'), findsOneWidget);
+    });
+
+    testWidgets(
+        'ComposerBox at 360x640 with every control in streaming and live-call states keeps all tap targets >= 32x32 with zero FittedBox and zero overflow',
+        (tester) async {
+      const antigravityModes = [
+        AcpModeOption(id: 'default', name: 'Default'),
+        AcpModeOption(id: 'accept-edits', name: 'Accept edits'),
+        AcpModeOption(id: 'auto', name: 'Auto'),
+        AcpModeOption(id: 'plan', name: 'Plan'),
+      ];
+
+      String? selectedMode;
+      PermissionPolicy? selectedPolicy;
+      var shareTaps = 0;
+
+      Widget buildFullComposer({
+        required bool isStreaming,
+        required bool isLiveCallActive,
+      }) {
+        return MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: ComposerBox(
+                  input: 'Refine this',
+                  inputRevision: 1,
+                  isStreaming: isStreaming,
+                  fileUploadsEnabled: true,
+                  voiceInputEnabled: true,
+                  liveVoiceEnabled: true,
+                  isRecordingVoice: false,
+                  transcribingVoice: false,
+                  isLiveCallActive: isLiveCallActive,
+                  pendingAttachments: const [],
+                  permissionPolicy: PermissionPolicy.ask,
+                  maxPermissionPolicy: PermissionPolicy.autoAll,
+                  runtimeState: SessionRuntimeState(
+                    conversationId: 'c1',
+                    status: isStreaming ? 'streaming' : 'idle',
+                    containerStatus: 'none',
+                    modes: const AcpModeState(
+                      currentModeId: 'auto',
+                      availableModes: antigravityModes,
+                    ),
+                  ),
+                  contextUsage: const ConversationContextUsage(
+                    usedTokens: 12000,
+                    contextWindowTokens: 128000,
+                    usedPercent: 9.4,
+                    thresholdPercent: 80,
+                    source: 'estimated',
+                    compactedCount: 0,
+                    canCompact: true,
+                    segments: [
+                      ContextBreakdownSegment(
+                        key: 'history',
+                        label: 'History',
+                        tokens: 12000,
+                        percent: 9.4,
+                      ),
+                    ],
+                  ),
+                  autoCompactEnabled: true,
+                  hasConversation: true,
+                  canShareDevice: true,
+                  isDeviceShared: false,
+                  onToggleShareDevice: () => shareTaps++,
+                  onInputChanged: (_) {},
+                  onSend: (_, {deliveryMode = 'steer'}) {},
+                  onCancelTurn: () {},
+                  onChangePermissionPolicy: (p) => selectedPolicy = p,
+                  onChangeMode: (m) => selectedMode = m,
+                  onAttachBytes: ({
+                    required name,
+                    required bytes,
+                    mimeType,
+                    filePath,
+                  }) async {},
+                  onRemoveAttachment: (_) {},
+                  onCompactContext: () async {},
+                  onToggleVoiceInput: () {},
+                  onToggleLiveCall: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      void assertMinTapTargets(List<Finder> finders, double maxRight) {
+        final rects = <Rect>[];
+        for (final f in finders) {
+          expect(f, findsOneWidget);
+          final r = tester.getRect(f);
+          expect(r.width, greaterThanOrEqualTo(32.0),
+              reason: '$f width < 32: $r');
+          expect(r.height, greaterThanOrEqualTo(32.0),
+              reason: '$f height < 32: $r');
+          expect(r.left, greaterThanOrEqualTo(0.0));
+          expect(r.right, lessThanOrEqualTo(maxRight));
+          rects.add(r);
+        }
+        _expectNoOverlaps(rects, reason: 'composer bar at $maxRight');
+      }
+
+      // 1. 360x640 streaming with Steer + Stop + all controls enabled.
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        buildFullComposer(isStreaming: true, isLiveCallActive: false),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byType(ComposerBox),
+          matching: find.byType(FittedBox),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(ComposerBox),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Scrollable &&
+                (w.axisDirection == AxisDirection.left ||
+                    w.axisDirection == AxisDirection.right),
+          ),
+        ),
+        findsNothing,
+      );
+
+      final attachFinder = find.byKey(const ValueKey('composer-attach-toggle'));
+      final permFinder = find.byKey(const ValueKey('permission-policy-toggle'));
+      final shareFinder = find.byKey(const ValueKey('share-device-toggle'));
+      final moreFinder = find.byKey(const ValueKey('composer-more-toggle'));
+      final steerFinder = find.byKey(const ValueKey('composer-steer-button'));
+      final stopFinder = find.byKey(const ValueKey('composer-stop-button'));
+      final modeFinder = find.byKey(const ValueKey('composer-mode-toggle'));
+      final contextFinder = find.byKey(const ValueKey('composer-context-toggle'));
+
+      assertMinTapTargets(
+        [attachFinder, permFinder, shareFinder, moreFinder, steerFinder, stopFinder],
+        360.0,
+      );
+
+      // Permission and Remote Control remain 1 tap away.
+      await tester.tap(shareFinder);
+      await tester.pump();
+      expect(shareTaps, 1);
+
+      await tester.tap(permFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Auto-approve all').last);
+      await tester.pumpAndSettle();
+      expect(selectedPolicy, PermissionPolicy.autoAll);
+
+      // Lower-priority controls (Mode + Context) are accessible in the More popover.
+      await tester.tap(moreFinder);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Mode'), findsOneWidget);
+      expect(find.text('Context Window'), findsOneWidget);
+      await tester.tap(find.text('Plan').last);
+      await tester.pumpAndSettle();
+      expect(selectedMode, 'plan');
+
+      // 2. 360x640 idle with active Live Call + Mic + Send + all controls.
+      await tester.pumpWidget(
+        buildFullComposer(isStreaming: false, isLiveCallActive: true),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.descendant(
+          of: find.byType(ComposerBox),
+          matching: find.byType(FittedBox),
+        ),
+        findsNothing,
+      );
+      final micFinder = find.byKey(const ValueKey('composer-mic-toggle'));
+      final liveFinder = find.byKey(const ValueKey('composer-live-call-toggle'));
+      final sendFinder = find.byKey(const ValueKey('composer-send-button'));
+      assertMinTapTargets(
+        [
+          attachFinder,
+          permFinder,
+          shareFinder,
+          moreFinder,
+          contextFinder,
+          micFinder,
+          liveFinder,
+          sendFinder,
+        ],
+        360.0,
+      );
+
+      // 3. 412x915 streaming keeps all controls directly on the bar with no More menu.
+      tester.view.physicalSize = const Size(412, 915);
+      await tester.pumpWidget(
+        buildFullComposer(isStreaming: true, isLiveCallActive: false),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(moreFinder, findsNothing);
+      assertMinTapTargets(
+        [
+          attachFinder,
+          permFinder,
+          modeFinder,
+          shareFinder,
+          contextFinder,
+          steerFinder,
+          stopFinder,
+        ],
+        412.0,
+      );
+    });
   });
 }

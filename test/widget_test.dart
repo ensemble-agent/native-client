@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -73,7 +75,7 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     );
   });
 
-  test('permission clamping respects maxPermissionPolicy', () {
+  test('permission clamping, mode visibility, and policy derivation match web contract', () {
     expect(
       clampPermissionPolicy(PermissionPolicy.autoAll, PermissionPolicy.autoRead),
       PermissionPolicy.autoRead,
@@ -86,6 +88,1331 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
       derivePermissionPolicyForMode('bypassPermissions', PermissionPolicy.ask),
       PermissionPolicy.autoAll,
     );
+    expect(
+      derivePermissionPolicyForMode('auto', PermissionPolicy.autoAll),
+      PermissionPolicy.ask,
+    );
+    expect(
+      derivePermissionPolicyForMode('auto-approve', PermissionPolicy.autoAll),
+      PermissionPolicy.ask,
+    );
+    expect(
+      derivePermissionPolicyForMode('default', PermissionPolicy.autoRead),
+      PermissionPolicy.autoRead,
+    );
+    expect(
+      derivePermissionPolicyForMode('plan', PermissionPolicy.ask),
+      PermissionPolicy.autoRead,
+    );
+
+    const antigravityModes = [
+      AcpModeOption(id: 'default', name: 'Default'),
+      AcpModeOption(id: 'accept-edits', name: 'Accept edits'),
+      AcpModeOption(id: 'auto', name: 'Auto'),
+      AcpModeOption(id: 'plan', name: 'Plan'),
+    ];
+    const claudeModes = [
+      AcpModeOption(id: 'default', name: 'Default'),
+      AcpModeOption(id: 'acceptEdits', name: 'Accept Edits'),
+      AcpModeOption(id: 'bypassPermissions', name: 'Bypass Permissions'),
+    ];
+    const codexModes = [
+      AcpModeOption(id: 'read-only', name: 'Read Only'),
+      AcpModeOption(id: 'auto', name: 'Auto'),
+      AcpModeOption(id: 'agent-full-access', name: 'Full Access'),
+    ];
+
+    expect(hasFullAutoPermissionMode(null), isFalse);
+    expect(hasFullAutoPermissionMode(const []), isFalse);
+    expect(hasFullAutoPermissionMode(antigravityModes), isFalse);
+    expect(hasFullAutoPermissionMode(claudeModes), isTrue);
+    expect(hasFullAutoPermissionMode(codexModes), isTrue);
+
+    expect(
+      shouldShowPermissionPolicyControl(null, null, PermissionPolicy.ask),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        antigravityModes,
+        'auto',
+        PermissionPolicy.ask,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        antigravityModes,
+        'auto',
+        PermissionPolicy.autoAll,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        claudeModes,
+        'default',
+        PermissionPolicy.ask,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        claudeModes,
+        'bypassPermissions',
+        PermissionPolicy.autoAll,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        claudeModes,
+        '',
+        PermissionPolicy.ask,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        codexModes,
+        'agent-full-access',
+        PermissionPolicy.ask,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldShowPermissionPolicyControl(
+        claudeModes,
+        'default',
+        PermissionPolicy.autoAll,
+      ),
+      isTrue,
+    );
+  });
+
+  test('AppController reconciles and rolls back permissionPolicy on patchConversation', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final fakeApi = _FakePatchApiClient();
+    final ctrl = AppController(storage: storage, apiClient: fakeApi);
+    addTearDown(ctrl.dispose);
+
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c1',
+    );
+    ctrl.handleWsMessageForTest({
+      'type': 'conversation_updated',
+      'conversation': {
+        'id': 'c1',
+        'userId': 'u1',
+        'title': 'Antigravity chat',
+        'modelEntryId': 'm1',
+        'permissionPolicy': 'ask',
+        'containerStatus': 'none',
+        'createdAt': 1,
+        'updatedAt': 1,
+      },
+    });
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+
+    // Server returns a different stored policy (e.g. clamped to ask): UI must match server.
+    fakeApi.nextResult = const Conversation(
+      id: 'c1',
+      userId: 'u1',
+      title: 'Antigravity chat',
+      modelEntryId: 'm1',
+      permissionPolicy: PermissionPolicy.ask,
+      containerStatus: 'none',
+      createdAt: 1,
+      updatedAt: 2,
+    );
+    await ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    expect(fakeApi.lastPatchedPolicy, PermissionPolicy.autoAll);
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+
+    // Server accepts auto-all: local policy matches auto-all.
+    fakeApi.nextResult = const Conversation(
+      id: 'c1',
+      userId: 'u1',
+      title: 'Antigravity chat',
+      modelEntryId: 'm1',
+      permissionPolicy: PermissionPolicy.autoAll,
+      containerStatus: 'none',
+      createdAt: 1,
+      updatedAt: 3,
+    );
+    await ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+    // Patch fails: local policy rolls back to previous stored conversation policy.
+    fakeApi.shouldThrow = true;
+    await ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+    // Model switch patch fails: local policy rolls back to previous stored policy.
+    await ctrl.selectModel(
+      const UserModelOption(
+        id: 'm2',
+        displayName: 'Safe Model',
+        iconKey: ModelIconKey.claude,
+        defaultPermissionPolicy: PermissionPolicy.ask,
+      ),
+    );
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+    // Model switch succeeds with server-clamped policy: reconciles to server response.
+    fakeApi.shouldThrow = false;
+    fakeApi.nextResult = const Conversation(
+      id: 'c1',
+      userId: 'u1',
+      title: 'Antigravity chat',
+      modelEntryId: 'm2',
+      permissionPolicy: PermissionPolicy.autoRead,
+      containerStatus: 'none',
+      createdAt: 1,
+      updatedAt: 4,
+    );
+    await ctrl.selectModel(
+      const UserModelOption(
+        id: 'm2',
+        displayName: 'Safe Model',
+        iconKey: ModelIconKey.claude,
+        defaultPermissionPolicy: PermissionPolicy.ask,
+      ),
+    );
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+
+    // session_state WS message syncs permissionPolicy.
+    ctrl.handleWsMessageForTest({
+      'type': 'session_state',
+      'state': {
+        'conversationId': 'c1',
+        'status': 'idle',
+        'containerStatus': 'none',
+        'permissionPolicy': 'auto-all',
+      },
+    });
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+    // startNewChat resets permissionPolicy for draft chat without patching server.
+    await ctrl.startNewChat();
+    expect(ctrl.activeConversationId, isEmpty);
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+
+    fakeApi.patchCount = 0;
+    await ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    expect(fakeApi.patchCount, 0);
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+  });
+
+  test('AppController ignores out-of-order patchConversation responses and preserves confirmed rollback', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final fakeApi = _FakePatchApiClient();
+    final ctrl = AppController(storage: storage, apiClient: fakeApi);
+    addTearDown(ctrl.dispose);
+
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c1',
+    );
+    ctrl.handleWsMessageForTest({
+      'type': 'conversation_updated',
+      'conversation': {
+        'id': 'c1',
+        'userId': 'u1',
+        'title': 'Antigravity chat',
+        'modelEntryId': 'm1',
+        'permissionPolicy': 'ask',
+        'containerStatus': 'none',
+        'createdAt': 1,
+        'updatedAt': 1,
+      },
+    });
+
+    final req1 = Completer<Conversation>();
+    final req2 = Completer<Conversation>();
+    final req3 = Completer<Conversation>();
+    final queue = <Completer<Conversation>>[req1, req2, req3];
+    fakeApi.onPatch = ({
+      required id,
+      modelEntryId,
+      permissionPolicy,
+      thinkingLevel,
+    }) =>
+        queue.removeAt(0).future;
+
+    // 1. User quickly toggles auto-all (req1) then auto-read (req2).
+    final f1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final f2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+
+    // 2. Newer req2 completes first with stored auto-read.
+    req2.complete(
+      const Conversation(
+        id: 'c1',
+        userId: 'u1',
+        title: 'Antigravity chat',
+        modelEntryId: 'm1',
+        permissionPolicy: PermissionPolicy.autoRead,
+        containerStatus: 'none',
+        createdAt: 1,
+        updatedAt: 3,
+      ),
+    );
+    await f2;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoRead);
+
+    // 3. Stale req1 completes later with auto-all: must NOT overwrite local or conversation.
+    req1.complete(
+      const Conversation(
+        id: 'c1',
+        userId: 'u1',
+        title: 'Antigravity chat',
+        modelEntryId: 'm1',
+        permissionPolicy: PermissionPolicy.autoAll,
+        containerStatus: 'none',
+        createdAt: 1,
+        updatedAt: 2,
+      ),
+    );
+    await f1;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoRead);
+
+    // 4. Subsequent failing selectModel must roll back to auto-read, not stale auto-all.
+    final f3 = ctrl.selectModel(
+      const UserModelOption(
+        id: 'm2',
+        displayName: 'Model 2',
+        iconKey: ModelIconKey.gemini,
+        defaultPermissionPolicy: PermissionPolicy.autoAll,
+      ),
+    );
+    req3.completeError(EnsembleApiException('Network error', 500));
+    await f3;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoRead);
+
+    // 5. Stale reqA error arriving after newer reqB started must NOT roll back reqB.
+    final reqA = Completer<Conversation>();
+    final reqB = Completer<Conversation>();
+    queue.addAll([reqA, reqB]);
+    final fA = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final fB = ctrl.setPermissionPolicy(PermissionPolicy.ask);
+    reqA.completeError(EnsembleApiException('Stale failure', 500));
+    await fA;
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+    reqB.complete(
+      const Conversation(
+        id: 'c1',
+        userId: 'u1',
+        title: 'Antigravity chat',
+        modelEntryId: 'm1',
+        permissionPolicy: PermissionPolicy.ask,
+        containerStatus: 'none',
+        createdAt: 1,
+        updatedAt: 4,
+      ),
+    );
+    await fB;
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.ask);
+
+    // 6. Even without activeConversation cached yet, rapid overlapping failures roll back to confirmed ask.
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c_uncached',
+    );
+    final reqU1 = Completer<Conversation>();
+    final reqU2 = Completer<Conversation>();
+    queue.addAll([reqU1, reqU2]);
+    final fU1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final fU2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+    reqU2.completeError(EnsembleApiException('Failed', 500));
+    await fU2;
+    reqU1.completeError(EnsembleApiException('Failed', 500));
+    await fU1;
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+  });
+
+  test('AppController reconciles newer failure + older success (#62) and openConversation with in-flight patch (#63)', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final fakeApi = _FakePatchApiClient();
+    final ctrl = AppController(storage: storage, apiClient: fakeApi);
+    addTearDown(ctrl.dispose);
+
+    Conversation conv(String id, PermissionPolicy p) => Conversation(
+          id: id,
+          userId: 'u1',
+          title: 'Chat $id',
+          modelEntryId: 'm1',
+          permissionPolicy: p,
+          containerStatus: 'none',
+          createdAt: 1,
+          updatedAt: 2,
+        );
+
+    ConversationDetailResponse detail(String id, PermissionPolicy p) =>
+        ConversationDetailResponse(
+          conversation: conv(id, p),
+          messages: const [],
+          runtimeState: null,
+          artifacts: const [],
+        );
+
+    void wsConv(String id, PermissionPolicy p) {
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': id,
+          'userId': 'u1',
+          'title': 'Chat $id',
+          'modelEntryId': 'm1',
+          'permissionPolicy': p.wire,
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+    }
+
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'user',
+        createdAt: 1700000000000,
+      ),
+      activeConversationId: 'c1',
+    );
+    wsConv('c1', PermissionPolicy.ask);
+    wsConv('c2', PermissionPolicy.autoAll);
+
+    final patches = <Completer<Conversation>>[];
+    fakeApi.onPatch = ({
+      required id,
+      modelEntryId,
+      permissionPolicy,
+      thinkingLevel,
+    }) {
+      final c = Completer<Conversation>();
+      patches.add(c);
+      return c.future;
+    };
+
+    // #62 Case A: newer req2 fails first, older req1 succeeds later with auto-all.
+    final a1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final a2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+    patches[1].completeError(EnsembleApiException('Network error', 500));
+    await a2;
+    patches[0].complete(conv('c1', PermissionPolicy.autoAll));
+    await a1;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+
+    // #62 Case B: older req1 succeeds first with auto-all, newer req2 fails later.
+    wsConv('c1', PermissionPolicy.ask);
+    final b1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final b2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+    patches[2].complete(conv('c1', PermissionPolicy.autoAll));
+    await b1;
+    patches[3].completeError(EnsembleApiException('Network error', 500));
+    await b2;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+
+    // Switching conversations mid-request isolates stale responses and rollback.
+    wsConv('c1', PermissionPolicy.ask);
+    wsConv('c2', PermissionPolicy.autoAll);
+    final sw1 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+    final d2 = Completer<ConversationDetailResponse>();
+    fakeApi.detailCompleters['c2'] = d2;
+    final op2 = ctrl.openConversation('c2');
+    await Future<void>.delayed(Duration.zero);
+    d2.complete(detail('c2', PermissionPolicy.autoAll));
+    await op2;
+    expect(ctrl.activeConversationId, 'c2');
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+    patches[4].complete(conv('c1', PermissionPolicy.autoRead));
+    await sw1;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+    expect(
+      ctrl.conversations.firstWhere((c) => c.id == 'c1').permissionPolicy,
+      PermissionPolicy.autoRead,
+    );
+
+    final sw2 = ctrl.setPermissionPolicy(PermissionPolicy.ask);
+    final d1Reset = Completer<ConversationDetailResponse>();
+    fakeApi.detailCompleters['c1'] = d1Reset;
+    final op1Reset = ctrl.openConversation('c1');
+    await Future<void>.delayed(Duration.zero);
+    d1Reset.complete(detail('c1', PermissionPolicy.autoRead));
+    await op1Reset;
+    patches[5].completeError(EnsembleApiException('Network error', 500));
+    await sw2;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoRead);
+    expect(
+      ctrl.conversations.firstWhere((c) => c.id == 'c2').permissionPolicy,
+      PermissionPolicy.autoAll,
+    );
+
+    // #63: switch away and back while patch in flight; stale detail returns ask,
+    // then in-flight patch settles with auto-all and must update active UI + conv.
+    wsConv('c1', PermissionPolicy.ask);
+    wsConv('c2', PermissionPolicy.autoAll);
+    final p63 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final d2b = Completer<ConversationDetailResponse>();
+    fakeApi.detailCompleters['c2'] = d2b;
+    final op2b = ctrl.openConversation('c2');
+    await Future<void>.delayed(Duration.zero);
+    d2b.complete(detail('c2', PermissionPolicy.autoAll));
+    await op2b;
+
+    final d1b = Completer<ConversationDetailResponse>();
+    fakeApi.detailCompleters['c1'] = d1b;
+    final op1b = ctrl.openConversation('c1');
+    await Future<void>.delayed(Duration.zero);
+    d1b.complete(detail('c1', PermissionPolicy.ask));
+    await op1b;
+    expect(ctrl.permissionPolicy, PermissionPolicy.ask);
+
+    patches[6].complete(conv('c1', PermissionPolicy.autoAll));
+    await p63;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+
+    // Server refetch when last overlapping patch settles overrides client-side guess
+    // with authoritative server state if detail endpoint returns stored state.
+    wsConv('c1', PermissionPolicy.ask);
+    final r1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+    final r2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+    final refetchC1 = Completer<ConversationDetailResponse>();
+    fakeApi.detailCompleters['c1'] = refetchC1;
+    patches[8].complete(conv('c1', PermissionPolicy.autoRead));
+    await r2;
+    patches[7].complete(conv('c1', PermissionPolicy.autoAll));
+    await Future<void>.delayed(Duration.zero);
+    refetchC1.complete(detail('c1', PermissionPolicy.autoAll));
+    await r1;
+    expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+    expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+  });
+
+  test('AppController guards stale refetch (#66), quiet sync (#67), dispose (#68), and multi-patch bursts', () async {
+    Future<void> pumpMicrotasks() async {
+      for (var i = 0; i < 8; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    Conversation conv(String id, PermissionPolicy p) => Conversation(
+          id: id,
+          userId: 'u1',
+          title: 'Chat $id',
+          modelEntryId: 'm1',
+          permissionPolicy: p,
+          containerStatus: 'none',
+          createdAt: 1,
+          updatedAt: 2,
+        );
+
+    ConversationDetailResponse detail(String id, PermissionPolicy p) =>
+        ConversationDetailResponse(
+          conversation: conv(id, p),
+          messages: const [],
+          runtimeState: null,
+          artifacts: const [],
+        );
+
+    Future<AppController> makeCtrl(_FakePatchApiClient api) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final ctrl = AppController(storage: storage, apiClient: api);
+      ctrl.setSessionForTest(
+        user: const UserPublic(
+          id: 'u1',
+          username: 'tester',
+          email: 'tester@example.com',
+          role: 'user',
+          createdAt: 1,
+        ),
+        activeConversationId: 'c1',
+      );
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'Chat c1',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'ask',
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+      return ctrl;
+    }
+
+    // 1. #66: old burst refetch returning after newer patch completes must not overwrite newer state.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      final dOld = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [dOld];
+
+      final f1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final f2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      patches[0].complete(conv('c1', PermissionPolicy.autoAll));
+      await pumpMicrotasks();
+      patches[1].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+      expect(api.detailCalls, 1);
+
+      final f3 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      patches[2].complete(conv('c1', PermissionPolicy.autoRead));
+      await f3;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+
+      dOld.complete(detail('c1', PermissionPolicy.autoAll));
+      await Future.wait([f1, f2]);
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoRead);
+    }
+
+    // 2. #67: quiet sync detail response captured before a patch must not overwrite completed patch.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      api.conversationsResult = [conv('c1', PermissionPolicy.ask)];
+      final dSync = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [dSync];
+
+      final sync = ctrl.syncFromBackground(quiet: true);
+      await pumpMicrotasks();
+      expect(api.detailCalls, 1);
+
+      final p = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      patches[0].complete(conv('c1', PermissionPolicy.autoAll));
+      await p;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+
+      dSync.complete(detail('c1', PermissionPolicy.ask));
+      await sync;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+    }
+
+    // 3. #68: patch success and failure+refetch settling after dispose throw no errors.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      final f = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      ctrl.dispose();
+      patches[0].complete(conv('c1', PermissionPolicy.autoAll));
+      await f;
+    }
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      final d = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [d];
+      final f = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      ctrl.dispose();
+      patches[0].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+      d.complete(detail('c1', PermissionPolicy.ask));
+      await f;
+    }
+
+    // 4. Three overlapping patches (mixed outcomes -> refetch wins; refetch fails -> best success wins) + switch-refetch.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      final d1 = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [d1];
+
+      final f1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final f2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      final f3 = ctrl.setPermissionPolicy(PermissionPolicy.ask);
+      patches[0].complete(conv('c1', PermissionPolicy.autoAll));
+      await pumpMicrotasks();
+      patches[2].complete(conv('c1', PermissionPolicy.ask));
+      await pumpMicrotasks();
+      patches[1].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+      d1.complete(detail('c1', PermissionPolicy.autoAll));
+      await Future.wait([f1, f2, f3]);
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+
+      // Refetch failing falls back to oldest succeeded patch when newer two fail.
+      final g1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final g2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      final g3 = ctrl.setPermissionPolicy(PermissionPolicy.ask);
+      patches[3].complete(conv('c1', PermissionPolicy.autoAll));
+      await pumpMicrotasks();
+      patches[4].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+      patches[5].completeError(EnsembleApiException('Network error', 500));
+      await Future.wait([g1, g2, g3]);
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+
+      // Refetch returning after user switched to c2 does not clobber c2's active UI.
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c2',
+          'userId': 'u1',
+          'title': 'Chat c2',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'auto-read',
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+      final dRefetchC1 = Completer<ConversationDetailResponse>();
+      final dOpenC2 = Completer<ConversationDetailResponse>();
+      api.detailQueues['c1'] = [dRefetchC1];
+      api.detailQueues['c2'] = [dOpenC2];
+      final s1 = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final s2 = ctrl.setPermissionPolicy(PermissionPolicy.autoRead);
+      patches[6].complete(conv('c1', PermissionPolicy.autoAll));
+      await pumpMicrotasks();
+      patches[7].completeError(EnsembleApiException('Network error', 500));
+      await pumpMicrotasks();
+
+      final op2 = ctrl.openConversation('c2');
+      await pumpMicrotasks();
+      dOpenC2.complete(detail('c2', PermissionPolicy.autoRead));
+      await op2;
+      dRefetchC1.complete(detail('c1', PermissionPolicy.autoAll));
+      await Future.wait([s1, s2]);
+      expect(ctrl.activeConversationId, 'c2');
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoRead);
+      expect(
+        ctrl.conversations.firstWhere((c) => c.id == 'c1').permissionPolicy,
+        PermissionPolicy.autoAll,
+      );
+    }
+  });
+
+  test('AppController randomized interleaving keeps UI policy equal to server stored policy (200 iterations)', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = await StorageService.create();
+    final rng = Random(20261218);
+
+    final serverPolicy = <String, PermissionPolicy>{
+      'c1': PermissionPolicy.ask,
+      'c2': PermissionPolicy.autoRead,
+    };
+    final serverModel = <String, String>{'c1': 'm1', 'c2': 'm1'};
+    final serverTitle = <String, String>{'c1': 'Chat c1', 'c2': 'Chat c2'};
+    final serverPinned = <String, bool>{'c1': false, 'c2': false};
+    final serverThinking = <String, ThinkingLevel>{
+      'c1': ThinkingLevel.low,
+      'c2': ThinkingLevel.low,
+    };
+    final inFlightOps = <Future<void>>[];
+
+    Future<void> delayTicks(int ticks) async {
+      for (var i = 0; i < ticks; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    final api = _FakePatchApiClient();
+    api.onPatch = ({
+      required id,
+      modelEntryId,
+      permissionPolicy,
+      thinkingLevel,
+    }) async {
+      final reqDelay = rng.nextInt(4);
+      final resDelay = rng.nextInt(4);
+      final shouldFail = rng.nextInt(10) < 3;
+      await delayTicks(reqDelay);
+      if (shouldFail) {
+        await delayTicks(resDelay);
+        throw EnsembleApiException('Transient failure', 500);
+      }
+      if (modelEntryId != null) {
+        serverModel[id] = modelEntryId;
+      }
+      if (thinkingLevel != null) {
+        serverThinking[id] = thinkingLevel;
+      }
+      if (permissionPolicy != null) {
+        // Occasionally clamp server-side to simulate maxPermissionPolicy restrictions.
+        serverPolicy[id] = (permissionPolicy == PermissionPolicy.autoAll &&
+                rng.nextInt(5) == 0)
+            ? PermissionPolicy.autoRead
+            : permissionPolicy;
+      }
+      final snapshot = Conversation(
+        id: id,
+        userId: 'u1',
+        title: serverTitle[id]!,
+        modelEntryId: serverModel[id]!,
+        permissionPolicy: serverPolicy[id]!,
+        thinkingLevel: serverThinking[id],
+        containerStatus: 'none',
+        pinned: serverPinned[id]!,
+        createdAt: 1,
+        updatedAt: 2,
+      );
+      await delayTicks(resDelay);
+      return snapshot;
+    };
+    api.onFetchDetail = (id) async {
+      await delayTicks(rng.nextInt(4));
+      final snapshot = Conversation(
+        id: id,
+        userId: 'u1',
+        title: serverTitle[id]!,
+        modelEntryId: serverModel[id]!,
+        permissionPolicy: serverPolicy[id]!,
+        thinkingLevel: serverThinking[id],
+        containerStatus: 'none',
+        pinned: serverPinned[id]!,
+        createdAt: 1,
+        updatedAt: 2,
+      );
+      await delayTicks(rng.nextInt(4));
+      return ConversationDetailResponse(
+        conversation: snapshot,
+        messages: const [],
+        runtimeState: null,
+        artifacts: const [],
+      );
+    };
+    api.onFetchConversations = () async {
+      await delayTicks(rng.nextInt(3));
+      final list = [
+        for (final id in ['c1', 'c2'])
+          Conversation(
+            id: id,
+            userId: 'u1',
+            title: serverTitle[id]!,
+            modelEntryId: serverModel[id]!,
+            permissionPolicy: serverPolicy[id]!,
+            thinkingLevel: serverThinking[id],
+            containerStatus: 'none',
+            pinned: serverPinned[id]!,
+            createdAt: 1,
+            updatedAt: 2,
+          ),
+      ];
+      await delayTicks(rng.nextInt(3));
+      return list;
+    };
+
+    final ctrl = AppController(storage: storage, apiClient: api);
+    addTearDown(ctrl.dispose);
+    ctrl.setSessionForTest(
+      user: const UserPublic(
+        id: 'u1',
+        username: 'tester',
+        email: 'tester@example.com',
+        role: 'user',
+        createdAt: 1,
+      ),
+      activeConversationId: 'c1',
+    );
+    for (final id in ['c1', 'c2']) {
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': id,
+          'userId': 'u1',
+          'title': serverTitle[id],
+          'modelEntryId': serverModel[id],
+          'permissionPolicy': serverPolicy[id]!.wire,
+          'thinkingLevel': serverThinking[id]!.wire,
+          'pinned': serverPinned[id],
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+    }
+
+    const policies = PermissionPolicy.values;
+    const models = [
+      UserModelOption(
+        id: 'm1',
+        displayName: 'Model 1',
+        iconKey: ModelIconKey.gemini,
+        defaultPermissionPolicy: PermissionPolicy.ask,
+      ),
+      UserModelOption(
+        id: 'm2',
+        displayName: 'Model 2',
+        iconKey: ModelIconKey.claude,
+        defaultPermissionPolicy: PermissionPolicy.autoRead,
+      ),
+    ];
+
+    for (var i = 0; i < 200; i++) {
+      final op = rng.nextInt(12);
+      if (op < 5) {
+        inFlightOps.add(
+          ctrl.setPermissionPolicy(policies[rng.nextInt(policies.length)]),
+        );
+      } else if (op < 7) {
+        inFlightOps.add(ctrl.selectModel(models[rng.nextInt(models.length)]));
+      } else if (op < 9) {
+        // Occasionally mutate server non-policy fields before/during sync.
+        final target = rng.nextBool() ? 'c1' : 'c2';
+        if (rng.nextBool()) {
+          serverTitle[target] = 'Title $i';
+          serverPinned[target] = rng.nextBool();
+        }
+        inFlightOps.add(ctrl.syncFromBackground(quiet: true));
+      } else if (op < 11) {
+        final target = rng.nextBool() ? 'c1' : 'c2';
+        inFlightOps.add(ctrl.openConversation(target));
+      } else {
+        // Inject WS conversation_updated with updated non-policy fields (and possibly stale policy).
+        final target = rng.nextBool() ? 'c1' : 'c2';
+        serverTitle[target] = 'WS Title $i';
+        serverPinned[target] = !serverPinned[target]!;
+        serverThinking[target] =
+            rng.nextBool() ? ThinkingLevel.high : ThinkingLevel.low;
+        ctrl.handleWsMessageForTest({
+          'type': 'conversation_updated',
+          'conversation': {
+            'id': target,
+            'userId': 'u1',
+            'title': serverTitle[target],
+            'modelEntryId': serverModel[target],
+            'permissionPolicy': serverPolicy[target]!.wire,
+            'thinkingLevel': serverThinking[target]!.wire,
+            'pinned': serverPinned[target],
+            'containerStatus': 'none',
+            'createdAt': 1,
+            'updatedAt': 2,
+          },
+        });
+      }
+
+      if (rng.nextInt(3) == 0) {
+        await delayTicks(1 + rng.nextInt(2));
+      }
+      if (inFlightOps.length >= 12) {
+        await Future.wait(inFlightOps.toList());
+        inFlightOps.clear();
+        expect(
+          ctrl.permissionPolicy,
+          serverPolicy[ctrl.activeConversationId],
+          reason: 'mismatch after wave at iter $i',
+        );
+        expect(
+          ctrl.activeConversation?.permissionPolicy,
+          serverPolicy[ctrl.activeConversationId],
+          reason: 'active conv mismatch after wave at iter $i',
+        );
+      }
+    }
+
+    await Future.wait(inFlightOps);
+    // Final sync reconciles any non-policy fields that arrived out of order during concurrent open/patch.
+    await ctrl.syncFromBackground(quiet: true);
+    expect(ctrl.permissionPolicy, serverPolicy[ctrl.activeConversationId]);
+    expect(
+      ctrl.activeConversation?.permissionPolicy,
+      serverPolicy[ctrl.activeConversationId],
+    );
+    for (final c in ctrl.conversations) {
+      expect(c.permissionPolicy, serverPolicy[c.id]);
+      expect(c.title, serverTitle[c.id]);
+      expect(c.pinned, serverPinned[c.id]);
+      expect(c.thinkingLevel, serverThinking[c.id]);
+    }
+  });
+
+  test('AppController #69 liveness (sync/list started during in-flight patch) and #70 collateral non-policy fields', () async {
+    Future<void> pumpMicrotasks() async {
+      for (var i = 0; i < 8; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
+    Conversation conv(
+      String id,
+      PermissionPolicy p, {
+      String title = 'Old title',
+      String model = 'm1',
+      ThinkingLevel thinking = ThinkingLevel.low,
+      bool pinned = false,
+    }) =>
+        Conversation(
+          id: id,
+          userId: 'u1',
+          title: title,
+          modelEntryId: model,
+          permissionPolicy: p,
+          thinkingLevel: thinking,
+          containerStatus: 'none',
+          pinned: pinned,
+          createdAt: 1,
+          updatedAt: 2,
+        );
+
+    ConversationDetailResponse detail(
+      String id,
+      PermissionPolicy p, {
+      String title = 'Old title',
+      String model = 'm1',
+      ThinkingLevel thinking = ThinkingLevel.low,
+      bool pinned = false,
+      List<ChatMessage> messages = const [],
+    }) =>
+        ConversationDetailResponse(
+          conversation: conv(
+            id,
+            p,
+            title: title,
+            model: model,
+            thinking: thinking,
+            pinned: pinned,
+          ),
+          messages: messages,
+          runtimeState: null,
+          artifacts: const [],
+        );
+
+    Future<AppController> makeCtrl(_FakePatchApiClient api) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final ctrl = AppController(storage: storage, apiClient: api);
+      ctrl.setSessionForTest(
+        user: const UserPublic(
+          id: 'u1',
+          username: 't',
+          email: 't@example.com',
+          role: 'user',
+          createdAt: 1,
+        ),
+        activeConversationId: 'c1',
+      );
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'Old title',
+          'modelEntryId': 'm1',
+          'permissionPolicy': 'ask',
+          'thinkingLevel': 'low',
+          'pinned': false,
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 1,
+        },
+      });
+      return ctrl;
+    }
+
+    // 1. #69 quiet sync started during in-flight patch: stale detail must not overwrite settled patch.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      final lists = <Completer<List<Conversation>>>[];
+      final details = <Completer<ConversationDetailResponse>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      api.onFetchConversations = () {
+        final c = Completer<List<Conversation>>();
+        lists.add(c);
+        return c.future;
+      };
+      api.onFetchDetail = (_) {
+        final c = Completer<ConversationDetailResponse>();
+        details.add(c);
+        return c.future;
+      };
+
+      final patch = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final sync = ctrl.syncFromBackground(quiet: true);
+      await pumpMicrotasks();
+      lists.single.complete([conv('c1', PermissionPolicy.ask)]);
+      await pumpMicrotasks();
+      expect(details.length, 1);
+
+      patches.single.complete(conv('c1', PermissionPolicy.autoAll));
+      await patch;
+
+      details.single.complete(detail('c1', PermissionPolicy.ask));
+      await sync;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+      expect(
+        ctrl.conversations.firstWhere((c) => c.id == 'c1').permissionPolicy,
+        PermissionPolicy.autoAll,
+      );
+    }
+
+    // 2. #69 syncFromBackground list started during in-flight patch: stale list must not overwrite settled patch.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      final lists = <Completer<List<Conversation>>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      api.onFetchConversations = () {
+        final c = Completer<List<Conversation>>();
+        lists.add(c);
+        return c.future;
+      };
+
+      final patch = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      final sync = ctrl.syncFromBackground(quiet: true);
+      await pumpMicrotasks();
+      patches.single.complete(conv('c1', PermissionPolicy.autoAll));
+      await patch;
+
+      lists.single.complete([conv('c1', PermissionPolicy.ask)]);
+      await sync;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+      expect(
+        ctrl.conversations.firstWhere((c) => c.id == 'c1').permissionPolicy,
+        PermissionPolicy.autoAll,
+      );
+    }
+
+    // 3. #70 quiet sync keeps non-policy fields and messages when policy version changed.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      final lists = <Completer<List<Conversation>>>[];
+      final details = <Completer<ConversationDetailResponse>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+      api.onFetchConversations = () {
+        final c = Completer<List<Conversation>>();
+        lists.add(c);
+        return c.future;
+      };
+      api.onFetchDetail = (_) {
+        final c = Completer<ConversationDetailResponse>();
+        details.add(c);
+        return c.future;
+      };
+
+      final sync = ctrl.syncFromBackground(quiet: true);
+      await pumpMicrotasks();
+      lists.single.complete([conv('c1', PermissionPolicy.ask)]);
+      await pumpMicrotasks();
+
+      final patch = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      patches.single.complete(conv('c1', PermissionPolicy.autoAll));
+      await patch;
+
+      const msg = ChatMessage(
+        id: 'm-new',
+        conversationId: 'c1',
+        userId: 'u1',
+        role: 'assistant',
+        content: 'hello',
+        createdAt: 3,
+      );
+      details.single.complete(
+        detail(
+          'c1',
+          PermissionPolicy.ask,
+          title: 'Detail title',
+          pinned: true,
+          model: 'm2',
+          thinking: ThinkingLevel.high,
+          messages: const [msg],
+        ),
+      );
+      await sync;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.messages.any((m) => m.id == 'm-new'), isTrue);
+      expect(ctrl.activeConversation?.title, 'Detail title');
+      expect(ctrl.activeConversation?.pinned, isTrue);
+      expect(ctrl.activeConversation?.modelEntryId, 'm2');
+      expect(ctrl.activeConversation?.thinkingLevel, ThinkingLevel.high);
+    }
+
+    // 4. #70 WS conversation_updated during in-flight policy write keeps non-policy fields.
+    {
+      final api = _FakePatchApiClient();
+      final ctrl = await makeCtrl(api);
+      addTearDown(ctrl.dispose);
+
+      final patches = <Completer<Conversation>>[];
+      api.onPatch = ({
+        required id,
+        modelEntryId,
+        permissionPolicy,
+        thinkingLevel,
+      }) {
+        final c = Completer<Conversation>();
+        patches.add(c);
+        return c.future;
+      };
+
+      final patch = ctrl.setPermissionPolicy(PermissionPolicy.autoAll);
+      ctrl.handleWsMessageForTest({
+        'type': 'conversation_updated',
+        'conversation': {
+          'id': 'c1',
+          'userId': 'u1',
+          'title': 'WS title',
+          'modelEntryId': 'm2',
+          'permissionPolicy': 'ask',
+          'thinkingLevel': 'high',
+          'pinned': true,
+          'containerStatus': 'none',
+          'createdAt': 1,
+          'updatedAt': 2,
+        },
+      });
+      expect(ctrl.activeConversation?.title, 'WS title');
+      expect(ctrl.activeConversation?.pinned, isTrue);
+      expect(ctrl.activeConversation?.modelEntryId, 'm2');
+      expect(ctrl.activeConversation?.thinkingLevel, ThinkingLevel.high);
+
+      patches.single.complete(conv('c1', PermissionPolicy.autoAll));
+      await patch;
+      expect(ctrl.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.permissionPolicy, PermissionPolicy.autoAll);
+      expect(ctrl.activeConversation?.title, 'WS title');
+      expect(ctrl.activeConversation?.pinned, isTrue);
+      expect(ctrl.activeConversation?.modelEntryId, 'm2');
+      expect(ctrl.activeConversation?.thinkingLevel, ThinkingLevel.high);
+    }
   });
 
   testWidgets('App shows AuthView when unauthenticated', (tester) async {
@@ -880,4 +2207,87 @@ Here is inline \(a^2 + b^2 = c^2\) and block:
     expect(transUp.scale.value, closeTo(1.0, 0.01));
     expect(tapped, 1);
   });
+}
+
+class _FakePatchApiClient extends EnsembleApiClient {
+  _FakePatchApiClient() : super(baseUrl: 'http://localhost:3001');
+
+  Conversation? nextResult;
+  bool shouldThrow = false;
+  PermissionPolicy? lastPatchedPolicy;
+  int patchCount = 0;
+  Future<Conversation> Function({
+    required String id,
+    String? modelEntryId,
+    PermissionPolicy? permissionPolicy,
+    ThinkingLevel? thinkingLevel,
+  })? onPatch;
+  Future<ConversationDetailResponse> Function(String id)? onFetchDetail;
+  Future<List<Conversation>> Function()? onFetchConversations;
+  final Map<String, Completer<ConversationDetailResponse>> detailCompleters =
+      <String, Completer<ConversationDetailResponse>>{};
+  final Map<String, List<Completer<ConversationDetailResponse>>> detailQueues =
+      <String, List<Completer<ConversationDetailResponse>>>{};
+  int detailCalls = 0;
+  List<Conversation>? conversationsResult;
+
+  @override
+  Future<List<Conversation>> fetchConversations() async {
+    if (onFetchConversations != null) {
+      return onFetchConversations!();
+    }
+    return conversationsResult ?? const [];
+  }
+
+  @override
+  Future<ConversationDetailResponse> fetchConversationDetail(String id) {
+    detailCalls++;
+    if (onFetchDetail != null) {
+      return onFetchDetail!(id);
+    }
+    final queue = detailQueues[id];
+    if (queue != null && queue.isNotEmpty) {
+      return queue.removeAt(0).future;
+    }
+    final c = detailCompleters[id];
+    if (c == null) {
+      return Future.error(StateError('no detail completer for $id'));
+    }
+    return c.future;
+  }
+
+  @override
+  Future<Conversation> patchConversation(
+    String id, {
+    String? title,
+    String? modelEntryId,
+    PermissionPolicy? permissionPolicy,
+    ThinkingLevel? thinkingLevel,
+    bool? pinned,
+  }) async {
+    patchCount++;
+    lastPatchedPolicy = permissionPolicy;
+    if (onPatch != null) {
+      return onPatch!(
+        id: id,
+        modelEntryId: modelEntryId,
+        permissionPolicy: permissionPolicy,
+        thinkingLevel: thinkingLevel,
+      );
+    }
+    if (shouldThrow) {
+      throw EnsembleApiException('Network error', 500);
+    }
+    return nextResult ??
+        Conversation(
+          id: id,
+          userId: 'u1',
+          title: title ?? 'Chat',
+          modelEntryId: modelEntryId ?? 'm1',
+          permissionPolicy: permissionPolicy ?? PermissionPolicy.ask,
+          containerStatus: 'none',
+          createdAt: 1,
+          updatedAt: 2,
+        );
+  }
 }
