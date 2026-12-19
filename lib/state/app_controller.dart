@@ -188,6 +188,7 @@ class AppController extends ChangeNotifier {
 
   Timer? _progressClearTimer;
   int _openSeq = 0;
+  int _messagesMutationSeq = 0;
   bool _disposed = false;
   final Map<String, int> _localPolicyVersion = <String, int>{};
   final Map<String, int> _inFlightPolicyWrites = <String, int>{};
@@ -1607,6 +1608,7 @@ class AppController extends ChangeNotifier {
     _creatingNewChat = true;
     try {
       _openSeq++;
+      _messagesMutationSeq++;
       _flushDraftsNow();
       _streamBatcher.clear();
       _activeConversationId = '';
@@ -1647,6 +1649,7 @@ class AppController extends ChangeNotifier {
   Future<void> openConversation(String convId) async {
     if (_disposed) return;
     final seq = ++_openSeq;
+    _messagesMutationSeq++;
     final openVersion = _localPolicyVersion[convId] ?? 0;
     final openHadInFlight = _inFlightPolicyWrites.containsKey(convId);
     _flushDraftsNow();
@@ -1964,7 +1967,21 @@ class AppController extends ChangeNotifier {
       error: clearError ? null : m.error,
       isStreaming: false,
       createdAt: m.createdAt,
+      parentId: m.parentId,
+      selectedChildId: m.selectedChildId,
+      versionIndex: m.versionIndex,
+      versionCount: m.versionCount,
+      siblingIds: m.siblingIds,
     );
+  }
+
+  void _setConversationMessageCount(String convId, int count) {
+    final idx = _conversations.indexWhere((c) => c.id == convId);
+    if (idx < 0 || _conversations[idx].messageCount == count) return;
+    final next = List<Conversation>.of(_conversations);
+    next[idx] = next[idx].copyWith(messageCount: count);
+    _conversations = next;
+    _notifyIfAlive(_conversationsNotifier);
   }
 
   void _setConversationRunning(String convId, bool running) {
@@ -2144,10 +2161,10 @@ class AppController extends ChangeNotifier {
     _notifyIfAlive(_runtimeNotifier);
   }
 
-  Future<void> regenerateMessage(ChatMessage assistantMsg) async {
-    if (_disposed || _activeConversationId.isEmpty) return;
+  Future<bool> regenerateMessage(ChatMessage assistantMsg) async {
+    if (_disposed || _activeConversationId.isEmpty) return false;
     final idx = _messages.indexWhere((m) => m.id == assistantMsg.id);
-    if (idx <= 0) return;
+    if (idx <= 0) return false;
     ChatMessage? prevUser;
     for (var i = idx - 1; i >= 0; i--) {
       if (_messages[i].role == 'user') {
@@ -2155,38 +2172,128 @@ class AppController extends ChangeNotifier {
         break;
       }
     }
-    if (prevUser == null) return;
-    _streamBatcher.clear();
-    _clearUserStopped(_activeConversationId);
-    _messages = await _api.truncateConversationMessages(
-      _activeConversationId,
-      assistantMsg.createdAt,
+    if (prevUser == null) return false;
+    return editUserMessage(
+      prevUser,
+      prevUser.content,
+      attachments: prevUser.attachments,
     );
-    if (_disposed) return;
-    _notifyMessagesChanged();
-    _sendWs({
-      'type': 'send_prompt',
-      'conversationId': _activeConversationId,
-      'content': prevUser.content,
-      if (prevUser.attachments.isNotEmpty)
-        'attachments': prevUser.attachments.map((a) => a.toJson()).toList(),
-      'modelEntryId': _selectedModelId,
-      'permissionPolicy': _permissionPolicy.wire,
-      if (_thinkingLevel != null) 'thinkingLevel': _thinkingLevel!.wire,
-      'deliveryMode': 'steer',
-    });
   }
 
-  Future<void> editUserMessage(ChatMessage userMsg, String newText) async {
-    if (_activeConversationId.isEmpty) return;
-    _streamBatcher.clear();
-    _clearUserStopped(_activeConversationId);
-    _messages = await _api.truncateConversationMessages(
-      _activeConversationId,
-      userMsg.createdAt,
-    );
-    _notifyMessagesChanged();
-    await sendPrompt(newText);
+  Future<bool> editUserMessage(
+    ChatMessage userMsg,
+    String newText, {
+    List<ChatAttachment>? attachments,
+  }) async {
+    if (_disposed || _activeConversationId.isEmpty) return false;
+    final convId = _activeConversationId;
+    final openSeqAtStart = _openSeq;
+    final mutationSeqAtStart = _messagesMutationSeq;
+    final trimmed = newText.trim();
+    final effectiveAttachments = attachments;
+    if (trimmed.isEmpty &&
+        (effectiveAttachments == null
+            ? userMsg.attachments.isEmpty
+            : effectiveAttachments.isEmpty)) {
+      return false;
+    }
+
+    try {
+      final res = await _api.editMessage(
+        conversationId: convId,
+        messageId: userMsg.id,
+        content: trimmed,
+        attachments: effectiveAttachments,
+        modelEntryId: _selectedModelId.isNotEmpty ? _selectedModelId : null,
+        permissionPolicy: _permissionPolicy,
+        thinkingLevel: _thinkingLevel,
+      );
+      if (_disposed ||
+          openSeqAtStart != _openSeq ||
+          _activeConversationId != convId) {
+        return false;
+      }
+      _clearUserStopped(convId);
+      if (_messagesMutationSeq == mutationSeqAtStart) {
+        _streamBatcher.clear();
+        _messages = res.messages;
+        _setConversationMessageCount(convId, res.messages.length);
+        _notifyMessagesChanged();
+      }
+      return true;
+    } on EnsembleApiException catch (e) {
+      if (!_disposed) {
+        if (e.statusCode == 404) {
+          showToast(
+            'Editing with prompt versions is not supported by this server version.',
+          );
+        } else if (e.statusCode == 409) {
+          showToast('Cannot edit message right now: ${e.message}');
+        } else {
+          showToast('Failed to edit message: ${e.message}');
+        }
+      }
+      return false;
+    } catch (e) {
+      if (!_disposed) {
+        showToast('Failed to edit message: $e');
+      }
+      return false;
+    }
+  }
+
+  Future<bool> switchMessageVersion(String messageId) async {
+    if (_disposed || _activeConversationId.isEmpty || messageId.isEmpty) {
+      return false;
+    }
+    if (isStreaming) {
+      showToast('Wait for the current response to finish before switching versions.');
+      return false;
+    }
+    final convId = _activeConversationId;
+    final openSeqAtStart = _openSeq;
+    final mutationSeqAtStart = _messagesMutationSeq;
+    try {
+      final res = await _api.switchMessageVersion(
+        conversationId: convId,
+        messageId: messageId,
+      );
+      if (_disposed ||
+          openSeqAtStart != _openSeq ||
+          _activeConversationId != convId) {
+        return false;
+      }
+      if (_messagesMutationSeq == mutationSeqAtStart) {
+        _flushPendingStreamUpdates(notify: false);
+        _streamBatcher.clear();
+        _messages = res.messages;
+        _setConversationMessageCount(convId, res.messages.length);
+        _notifyMessagesChanged();
+      }
+      if (res.usage != null) {
+        _contextUsage = res.usage;
+        _notifyIfAlive(_runtimeNotifier);
+      }
+      return true;
+    } on EnsembleApiException catch (e) {
+      if (!_disposed) {
+        if (e.statusCode == 409) {
+          showToast('Cannot switch versions while a response is streaming.');
+        } else if (e.statusCode == 404) {
+          showToast(
+            'Prompt versioning is not supported by this server version.',
+          );
+        } else {
+          showToast('Failed to switch version: ${e.message}');
+        }
+      }
+      return false;
+    } catch (e) {
+      if (!_disposed) {
+        showToast('Failed to switch version: $e');
+      }
+      return false;
+    }
   }
 
   void openArtifact(ArtifactItem artifact) {
@@ -2452,10 +2559,29 @@ class AppController extends ChangeNotifier {
         }
         return;
 
+      case 'messages_replaced':
+        final convId = msg['conversationId']?.toString() ?? '';
+        if (convId != _activeConversationId) return;
+        _messagesMutationSeq++;
+        _flushPendingStreamUpdates(notify: false);
+        _streamBatcher.clear();
+        final raw = msg['messages'];
+        final nextMessages = raw is List
+            ? raw
+                .whereType<Map<String, dynamic>>()
+                .map(ChatMessage.fromJson)
+                .toList()
+            : const <ChatMessage>[];
+        _messages = nextMessages;
+        _setConversationMessageCount(convId, nextMessages.length);
+        _notifyMessagesChanged();
+        return;
+
       case 'message_snapshot':
         var incoming =
             ChatMessage.fromJson(msg['message'] as Map<String, dynamic>);
         if (incoming.conversationId != _activeConversationId) return;
+        _messagesMutationSeq++;
         _flushPendingStreamUpdates(notify: false);
         final replace = msg['replace'] as bool? ?? false;
         final idx = _messages.indexWhere((m) => m.id == incoming.id);
@@ -2586,6 +2712,7 @@ class AppController extends ChangeNotifier {
         var incoming =
             ChatMessage.fromJson(msg['message'] as Map<String, dynamic>);
         if (incoming.conversationId != _activeConversationId) return;
+        _messagesMutationSeq++;
         final isNewMessage = !_messages.any((m) => m.id == incoming.id);
         if (incoming.role == 'user' && isNewMessage) {
           _clearUserStopped(incoming.conversationId);

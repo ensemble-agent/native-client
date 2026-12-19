@@ -990,6 +990,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                                 key: ValueKey(msg.id),
                                                 message: msg,
                                                 animateEntrance: shouldAnimate,
+                                                isStreaming: ctrl.isStreaming,
+                                                fileUploadsEnabled: ctrl
+                                                        .authStatus
+                                                        ?.fileUploadsEnabled ??
+                                                    true,
                                                 modelIcon: modelIcons[
                                                         msg.modelEntryId ??
                                                             ctrl.selectedModelId] ??
@@ -1022,12 +1027,37 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                                         ctrl.regenerateMessage(
                                                             msg)
                                                     : null,
-                                                onEditUserMessage: msg.role ==
+                                                onEditUserMessageWithAttachments:
+                                                    msg.role == 'user'
+                                                        ? (newText,
+                                                                attachments) =>
+                                                            ctrl.editUserMessage(
+                                                              msg,
+                                                              newText,
+                                                              attachments:
+                                                                  attachments,
+                                                            )
+                                                        : null,
+                                                onSwitchVersion: msg.role ==
                                                         'user'
-                                                    ? (newText) =>
-                                                        ctrl.editUserMessage(
-                                                            msg, newText)
+                                                    ? (targetId) => ctrl
+                                                        .switchMessageVersion(
+                                                            targetId)
                                                     : null,
+                                                onUploadAttachment: ({
+                                                  required conversationId,
+                                                  required filename,
+                                                  required mimeType,
+                                                  required bytes,
+                                                }) =>
+                                                    ctrl.apiClient
+                                                        .uploadAttachment(
+                                                  conversationId:
+                                                      conversationId,
+                                                  filename: filename,
+                                                  mimeType: mimeType,
+                                                  bytes: bytes,
+                                                ),
                                               ),
                                             ),
                                           );

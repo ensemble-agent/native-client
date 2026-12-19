@@ -872,6 +872,14 @@ class PlanEntryItem {
     );
   }
 
+  Map<String, dynamic> toJson() => {
+        if (id != null) 'id': id,
+        'content': content,
+        'priority': priority,
+        'status': status,
+        if (activeForm != null) 'activeForm': activeForm,
+      };
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -893,6 +901,9 @@ class ToolCallContentPart {
     this.path,
     this.oldText,
     this.newText,
+    this.mimeType,
+    this.data,
+    this.uri,
   });
 
   final String type;
@@ -900,16 +911,50 @@ class ToolCallContentPart {
   final String? path;
   final String? oldText;
   final String? newText;
+  final String? mimeType;
+  final String? data;
+  final String? uri;
 
   factory ToolCallContentPart.fromJson(Map<String, dynamic> json) {
+    final outerType = json['type']?.toString() ?? 'text';
+    final inner =
+        outerType == 'content' && json['content'] is Map<String, dynamic>
+            ? json['content'] as Map<String, dynamic>
+            : null;
+    if (inner != null) {
+      return ToolCallContentPart(
+        type: inner['type']?.toString() ?? outerType,
+        text: inner['text']?.toString() ?? json['text']?.toString(),
+        path: json['path']?.toString() ?? inner['path']?.toString(),
+        oldText: json['oldText']?.toString(),
+        newText: json['newText']?.toString(),
+        mimeType: inner['mimeType']?.toString() ?? json['mimeType']?.toString(),
+        data: inner['data']?.toString() ?? json['data']?.toString(),
+        uri: inner['uri']?.toString() ?? json['uri']?.toString(),
+      );
+    }
     return ToolCallContentPart(
-      type: json['type']?.toString() ?? 'text',
+      type: outerType,
       text: json['text']?.toString(),
       path: json['path']?.toString(),
       oldText: json['oldText']?.toString(),
       newText: json['newText']?.toString(),
+      mimeType: json['mimeType']?.toString(),
+      data: json['data']?.toString(),
+      uri: json['uri']?.toString(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'type': type,
+        if (text != null) 'text': text,
+        if (path != null) 'path': path,
+        if (oldText != null) 'oldText': oldText,
+        if (newText != null) 'newText': newText,
+        if (mimeType != null) 'mimeType': mimeType,
+        if (data != null) 'data': data,
+        if (uri != null) 'uri': uri,
+      };
 
   @override
   bool operator ==(Object other) =>
@@ -919,10 +964,14 @@ class ToolCallContentPart {
           other.text == text &&
           other.path == path &&
           other.oldText == oldText &&
-          other.newText == newText;
+          other.newText == newText &&
+          other.mimeType == mimeType &&
+          other.data == data &&
+          other.uri == uri;
 
   @override
-  int get hashCode => Object.hash(type, text, path, oldText, newText);
+  int get hashCode =>
+      Object.hash(type, text, path, oldText, newText, mimeType, data, uri);
 }
 
 class ToolCallItem {
@@ -964,6 +1013,18 @@ class ToolCallItem {
           : const [],
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'toolCallId': toolCallId,
+        'title': title,
+        if (name != null) 'name': name,
+        if (kind != null) 'kind': kind,
+        'status': status,
+        if (rawInput != null) 'rawInput': rawInput,
+        if (rawOutput != null) 'rawOutput': rawOutput,
+        if (content.isNotEmpty)
+          'content': content.map((c) => c.toJson()).toList(),
+      };
 
   @override
   bool operator ==(Object other) =>
@@ -1007,6 +1068,12 @@ class PermissionOptionItem {
       kind: json['kind']?.toString() ?? 'allow_once',
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'optionId': optionId,
+        'name': name,
+        'kind': kind,
+      };
 
   @override
   bool operator ==(Object other) =>
@@ -1076,6 +1143,19 @@ class PermissionRequestItem {
     );
   }
 
+  Map<String, dynamic> toJson() => {
+        'requestId': requestId,
+        'sessionId': sessionId,
+        'toolCall': {
+          if (toolTitle != null) 'title': toolTitle,
+          if (toolName != null) 'name': toolName,
+          if (toolRawInput != null) 'rawInput': toolRawInput,
+        },
+        'options': options.map((o) => o.toJson()).toList(),
+        'status': status,
+        if (selectedOptionId != null) 'selectedOptionId': selectedOptionId,
+      };
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1122,6 +1202,13 @@ class AcpTraceEntry {
       summary: json['summary']?.toString() ?? '',
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'timestamp': timestamp,
+        'direction': direction,
+        'method': method,
+        'summary': summary,
+      };
 
   @override
   bool operator ==(Object other) =>
@@ -1251,6 +1338,14 @@ class MessageBlock {
     );
   }
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'type': type,
+        'text': text,
+        if (toolCallId != null) 'toolCallId': toolCallId,
+        if (artifactId != null) 'artifactId': artifactId,
+      };
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1285,6 +1380,11 @@ class ChatMessage {
     this.error,
     this.isStreaming = false,
     required this.createdAt,
+    this.parentId,
+    this.selectedChildId,
+    this.versionIndex = 0,
+    this.versionCount = 1,
+    this.siblingIds = const [],
   });
 
   final String id;
@@ -1305,6 +1405,11 @@ class ChatMessage {
   final String? error;
   final bool isStreaming;
   final int createdAt;
+  final String? parentId;
+  final String? selectedChildId;
+  final int versionIndex;
+  final int versionCount;
+  final List<String> siblingIds;
 
   int get completenessScore =>
       content.length +
@@ -1316,6 +1421,7 @@ class ChatMessage {
 
   ChatMessage copyWith({
     String? content,
+    List<ChatAttachment>? attachments,
     String? thought,
     List<MessageBlock>? blocks,
     List<ToolCallItem>? toolCalls,
@@ -1325,6 +1431,11 @@ class ChatMessage {
     String? stopReason,
     String? error,
     bool? isStreaming,
+    String? parentId,
+    String? selectedChildId,
+    int? versionIndex,
+    int? versionCount,
+    List<String>? siblingIds,
   }) {
     return ChatMessage(
       id: id,
@@ -1332,7 +1443,7 @@ class ChatMessage {
       userId: userId,
       role: role,
       content: content ?? this.content,
-      attachments: attachments,
+      attachments: attachments ?? this.attachments,
       thought: thought ?? this.thought,
       blocks: blocks ?? this.blocks,
       toolCalls: toolCalls ?? this.toolCalls,
@@ -1345,10 +1456,17 @@ class ChatMessage {
       error: error ?? this.error,
       isStreaming: isStreaming ?? this.isStreaming,
       createdAt: createdAt,
+      parentId: parentId ?? this.parentId,
+      selectedChildId: selectedChildId ?? this.selectedChildId,
+      versionIndex: versionIndex ?? this.versionIndex,
+      versionCount: versionCount ?? this.versionCount,
+      siblingIds: siblingIds ?? this.siblingIds,
     );
   }
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    final rawVersionIndex = (json['versionIndex'] as num?)?.toInt() ?? 0;
+    final rawVersionCount = (json['versionCount'] as num?)?.toInt() ?? 1;
     return ChatMessage(
       id: json['id']?.toString() ?? '',
       conversationId: json['conversationId']?.toString() ?? '',
@@ -1392,8 +1510,42 @@ class ChatMessage {
       error: json['error']?.toString(),
       isStreaming: json['isStreaming'] as bool? ?? false,
       createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+      parentId: json['parentId']?.toString(),
+      selectedChildId: json['selectedChildId']?.toString(),
+      versionIndex: rawVersionIndex < 0 ? 0 : rawVersionIndex,
+      versionCount: rawVersionCount < 1 ? 1 : rawVersionCount,
+      siblingIds: (json['siblingIds'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'conversationId': conversationId,
+        'userId': userId,
+        'role': role,
+        'content': content,
+        'attachments': attachments.map((a) => a.toJson()).toList(),
+        if (thought != null) 'thought': thought,
+        'blocks': blocks.map((b) => b.toJson()).toList(),
+        'toolCalls': toolCalls.map((t) => t.toJson()).toList(),
+        'plan': plan.map((p) => p.toJson()).toList(),
+        'permissions': permissions.map((p) => p.toJson()).toList(),
+        'trace': trace.map((t) => t.toJson()).toList(),
+        if (modelEntryId != null) 'modelEntryId': modelEntryId,
+        if (modelDisplayName != null) 'modelDisplayName': modelDisplayName,
+        if (stopReason != null) 'stopReason': stopReason,
+        if (error != null) 'error': error,
+        'isStreaming': isStreaming,
+        'createdAt': createdAt,
+        'parentId': parentId,
+        'selectedChildId': selectedChildId,
+        'versionIndex': versionIndex,
+        'versionCount': versionCount,
+        'siblingIds': siblingIds,
+      };
 
   @override
   bool operator ==(Object other) =>
@@ -1416,10 +1568,15 @@ class ChatMessage {
           other.stopReason == stopReason &&
           other.error == error &&
           other.isStreaming == isStreaming &&
-          other.createdAt == createdAt;
+          other.createdAt == createdAt &&
+          other.parentId == parentId &&
+          other.selectedChildId == selectedChildId &&
+          other.versionIndex == versionIndex &&
+          other.versionCount == versionCount &&
+          _listEquals(other.siblingIds, siblingIds);
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
         id,
         conversationId,
         userId,
@@ -1438,7 +1595,12 @@ class ChatMessage {
         error,
         isStreaming,
         createdAt,
-      );
+        parentId,
+        selectedChildId,
+        versionIndex,
+        versionCount,
+        siblingIds.length,
+      ]);
 }
 
 class ContainerProgress {
