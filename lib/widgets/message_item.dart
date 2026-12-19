@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
@@ -9,6 +12,123 @@ import 'brand_icons.dart';
 import 'markdown_renderer.dart';
 import 'smooth_scroll.dart';
 import 'spring_animations.dart';
+import 'themed_select.dart';
+
+enum _EditAttachChoice { photoGallery, takePhoto, pickFile }
+
+typedef EditAttachmentUploader = Future<ChatAttachment> Function({
+  required String conversationId,
+  required String filename,
+  required String mimeType,
+  required Uint8List bytes,
+});
+
+typedef EditUserMessageWithAttachmentsCallback = Future<bool> Function(
+  String text,
+  List<ChatAttachment> attachments,
+);
+
+String _safePrettyJson(Object? value) {
+  if (value is String) return value;
+  try {
+    return const JsonEncoder.withIndent('  ').convert(value);
+  } catch (_) {
+    return value.toString();
+  }
+}
+
+Uint8List? _tryDecodeBase64Image(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
+  var cleaned = raw.trim();
+  final commaIdx = cleaned.indexOf(',');
+  if (cleaned.startsWith('data:') && commaIdx > 0) {
+    cleaned = cleaned.substring(commaIdx + 1);
+  }
+  try {
+    final bytes = base64Decode(cleaned);
+    return bytes.isEmpty ? null : bytes;
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> _showImageLightboxDialog(
+  BuildContext context, {
+  required Uint8List bytes,
+  required String title,
+}) {
+  final t = context.tokens;
+  return showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.85),
+    builder: (ctx) => Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(20),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: const Icon(LucideIcons.x, color: Colors.white),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(ctx).width * 0.9,
+                    maxHeight: MediaQuery.sizeOf(ctx).height * 0.8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: t.codeBg,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InteractiveViewer(
+                    minScale: 0.5,
+                    maxScale: 5.0,
+                    child: Image.memory(
+                      bytes,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const Padding(
+                        padding: EdgeInsets.all(32),
+                        child: Icon(
+                          LucideIcons.imageOff,
+                          size: 36,
+                          color: Colors.white54,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
 
 class MessageItemView extends StatefulWidget {
   const MessageItemView({
@@ -23,9 +143,14 @@ class MessageItemView extends StatefulWidget {
     required this.onOpenArtifact,
     required this.onResolvePermission,
     this.animateEntrance = false,
+    this.isStreaming = false,
+    this.fileUploadsEnabled = true,
     this.onOpenWorkspaceFile,
     this.onRegenerate,
     this.onEditUserMessage,
+    this.onEditUserMessageWithAttachments,
+    this.onSwitchVersion,
+    this.onUploadAttachment,
   });
 
   final ChatMessage message;
@@ -39,9 +164,14 @@ class MessageItemView extends StatefulWidget {
   final void Function(String requestId, {String? optionId, bool cancelled})
       onResolvePermission;
   final bool animateEntrance;
+  final bool isStreaming;
+  final bool fileUploadsEnabled;
   final void Function(String path, {int? line})? onOpenWorkspaceFile;
   final VoidCallback? onRegenerate;
   final ValueChanged<String>? onEditUserMessage;
+  final EditUserMessageWithAttachmentsCallback? onEditUserMessageWithAttachments;
+  final ValueChanged<String>? onSwitchVersion;
+  final EditAttachmentUploader? onUploadAttachment;
 
   @override
   State<MessageItemView> createState() => _MessageItemViewState();
@@ -50,8 +180,13 @@ class MessageItemView extends StatefulWidget {
 class _MessageItemViewState extends State<MessageItemView> {
   bool _copied = false;
   bool _editing = false;
+  bool _editSubmitting = false;
   bool _traceOpen = false;
   late TextEditingController _editCtrl;
+  final ImagePicker _imagePicker = ImagePicker();
+  List<ChatAttachment> _editAttachments = [];
+  List<PendingComposerAttachment> _editPendingUploads = [];
+  final Map<String, Uint8List> _uploadedBytesByAttachmentId = {};
 
   List<ChatTimelineSegment>? _cachedTimeline;
   Map<String, ToolCallItem>? _cachedToolById;
@@ -80,7 +215,9 @@ class _MessageItemViewState extends State<MessageItemView> {
       dirty = true;
     }
     if (widget.modelIcon != oldWidget.modelIcon ||
-        widget.tasksEnabled != oldWidget.tasksEnabled) {
+        widget.tasksEnabled != oldWidget.tasksEnabled ||
+        widget.isStreaming != oldWidget.isStreaming ||
+        widget.fileUploadsEnabled != oldWidget.fileUploadsEnabled) {
       dirty = true;
     }
     if (_referencedArtifactIds.isNotEmpty) {
@@ -207,10 +344,208 @@ class _MessageItemViewState extends State<MessageItemView> {
     return wrapped;
   }
 
+  void _startEditing(ChatMessage msg) {
+    _editCtrl.value = TextEditingValue(
+      text: msg.content,
+      selection: TextSelection.collapsed(offset: msg.content.length),
+    );
+    setState(() {
+      _editing = true;
+      _editSubmitting = false;
+      _editAttachments = List<ChatAttachment>.of(msg.attachments);
+      _editPendingUploads = [];
+      _uploadedBytesByAttachmentId.clear();
+      _cachedBody = null;
+    });
+  }
+
+  void _cancelEditing(ChatMessage msg) {
+    setState(() {
+      _editing = false;
+      _editSubmitting = false;
+      _editCtrl.text = msg.content;
+      _editAttachments = [];
+      _editPendingUploads = [];
+      _uploadedBytesByAttachmentId.clear();
+      _cachedBody = null;
+    });
+  }
+
+  Future<void> _uploadEditAttachmentBytes({
+    required String name,
+    required Uint8List bytes,
+    String? mimeType,
+    String? filePath,
+  }) async {
+    final uploader = widget.onUploadAttachment;
+    if (uploader == null || !_editing) return;
+    final resolvedMime = (mimeType != null && mimeType.isNotEmpty)
+        ? mimeType
+        : detectMimeType(name);
+    final localId =
+        'edit_att_${DateTime.now().millisecondsSinceEpoch}_${math.Random().nextInt(9999)}';
+    final pending = PendingComposerAttachment(
+      localId: localId,
+      name: name,
+      size: bytes.length,
+      mimeType: resolvedMime,
+      status: 'uploading',
+      bytes: bytes,
+      filePath: filePath,
+    );
+    setState(() {
+      _editPendingUploads = [..._editPendingUploads, pending];
+      _cachedBody = null;
+    });
+
+    try {
+      final uploaded = await uploader(
+        conversationId: widget.message.conversationId,
+        filename: name,
+        mimeType: resolvedMime,
+        bytes: bytes,
+      );
+      if (!mounted || !_editing) return;
+      setState(() {
+        _editPendingUploads =
+            _editPendingUploads.where((p) => p.localId != localId).toList();
+        _editAttachments = [..._editAttachments, uploaded];
+        if (uploaded.category == 'image' ||
+            uploaded.mimeType.startsWith('image/')) {
+          _uploadedBytesByAttachmentId[uploaded.id] = bytes;
+        }
+        _cachedBody = null;
+      });
+    } catch (e) {
+      if (!mounted || !_editing) return;
+      final errored = pending.copyWith(status: 'error', error: e.toString());
+      setState(() {
+        _editPendingUploads = _editPendingUploads
+            .map((p) => p.localId == localId ? errored : p)
+            .toList();
+        _cachedBody = null;
+      });
+    }
+  }
+
+  Future<void> _handleEditAttachChoice(_EditAttachChoice choice) async {
+    switch (choice) {
+      case _EditAttachChoice.photoGallery:
+        final picked = await _imagePicker.pickMultiImage();
+        for (final x in picked) {
+          final bytes = await x.readAsBytes();
+          await _uploadEditAttachmentBytes(
+            name: x.name,
+            bytes: bytes,
+            mimeType: (x.mimeType != null && x.mimeType!.isNotEmpty)
+                ? x.mimeType!
+                : detectMimeType(x.name),
+            filePath: x.path,
+          );
+        }
+        return;
+      case _EditAttachChoice.takePhoto:
+        final x = await _imagePicker.pickImage(source: ImageSource.camera);
+        if (x != null) {
+          final bytes = await x.readAsBytes();
+          await _uploadEditAttachmentBytes(
+            name: x.name.isNotEmpty
+                ? x.name
+                : 'photo-${DateTime.now().millisecondsSinceEpoch}.jpg',
+            bytes: bytes,
+            mimeType: (x.mimeType != null && x.mimeType!.isNotEmpty)
+                ? x.mimeType!
+                : 'image/jpeg',
+            filePath: x.path,
+          );
+        }
+        return;
+      case _EditAttachChoice.pickFile:
+        final files = await openFiles();
+        for (final f in files) {
+          final bytes = await f.readAsBytes();
+          await _uploadEditAttachmentBytes(
+            name: f.name,
+            bytes: bytes,
+            mimeType: f.mimeType,
+            filePath: f.path,
+          );
+        }
+        return;
+    }
+  }
+
+  Future<void> _submitEdit(ChatMessage msg) async {
+    final txt = _editCtrl.text.trim();
+    final hasUploading = _editPendingUploads.any((p) => p.status == 'uploading');
+    if (hasUploading || _editSubmitting) return;
+    if (txt.isEmpty && _editAttachments.isEmpty) return;
+
+    final nextAttachments = List<ChatAttachment>.of(_editAttachments);
+    final withAttCb = widget.onEditUserMessageWithAttachments;
+    if (withAttCb != null) {
+      setState(() {
+        _editSubmitting = true;
+        _cachedBody = null;
+      });
+      final ok = await withAttCb(txt, nextAttachments);
+      if (!mounted) return;
+      if (ok) {
+        setState(() {
+          _editing = false;
+          _editSubmitting = false;
+          _editAttachments = [];
+          _editPendingUploads = [];
+          _uploadedBytesByAttachmentId.clear();
+          _cachedBody = null;
+        });
+      } else {
+        setState(() {
+          _editSubmitting = false;
+          _cachedBody = null;
+        });
+      }
+      return;
+    }
+
+    setState(() {
+      _editing = false;
+      _editSubmitting = false;
+      _editAttachments = [];
+      _editPendingUploads = [];
+      _uploadedBytesByAttachmentId.clear();
+      _cachedBody = null;
+    });
+    widget.onEditUserMessage?.call(txt);
+  }
+
   Widget _buildUserMessage(BuildContext context, ChatMessage msg) {
     final t = context.tokens;
     final screenW = MediaQuery.sizeOf(context).width;
     final maxWidth = screenW < 640 ? screenW * 0.88 : 540.0;
+    final canEdit = widget.onEditUserMessageWithAttachments != null ||
+        widget.onEditUserMessage != null;
+    final showVersionSwitcher =
+        msg.versionCount > 1 && msg.siblingIds.length > 1;
+    final idxFromSiblings = msg.siblingIds.indexOf(msg.id);
+    final currentVersionIndex = showVersionSwitcher
+        ? (idxFromSiblings >= 0
+            ? idxFromSiblings
+            : msg.versionIndex.clamp(0, msg.siblingIds.length - 1))
+        : 0;
+    final canPrevVersion = showVersionSwitcher &&
+        !widget.isStreaming &&
+        widget.onSwitchVersion != null &&
+        currentVersionIndex > 0;
+    final canNextVersion = showVersionSwitcher &&
+        !widget.isStreaming &&
+        widget.onSwitchVersion != null &&
+        currentVersionIndex < msg.siblingIds.length - 1;
+
+    final hasUploadingEditAttachment =
+        _editPendingUploads.any((p) => p.status == 'uploading');
+    final canAttachInEdit =
+        widget.fileUploadsEnabled && widget.onUploadAttachment != null;
 
     final content = AnimatedSize(
       duration: const Duration(milliseconds: 220),
@@ -230,6 +565,52 @@ class _MessageItemViewState extends State<MessageItemView> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (_editAttachments.isNotEmpty ||
+                      _editPendingUploads.isNotEmpty) ...[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final att in _editAttachments)
+                          _EditExistingAttachmentChip(
+                            key: ValueKey('edit-attachment-chip-${att.id}'),
+                            attachment: att,
+                            url: widget.resolveDownloadUrl(
+                              msg.conversationId,
+                              att.workspacePath,
+                            ),
+                            cachedBytes: _uploadedBytesByAttachmentId[att.id],
+                            fetchBytes: widget.fetchBytes,
+                            onRemove: _editSubmitting
+                                ? null
+                                : () {
+                                    setState(() {
+                                      _editAttachments = _editAttachments
+                                          .where((a) => a.id != att.id)
+                                          .toList();
+                                      _uploadedBytesByAttachmentId
+                                          .remove(att.id);
+                                      _cachedBody = null;
+                                    });
+                                  },
+                          ),
+                        for (final p in _editPendingUploads)
+                          _EditPendingAttachmentChip(
+                            key: ValueKey('edit-pending-chip-${p.localId}'),
+                            item: p,
+                            onRemove: () {
+                              setState(() {
+                                _editPendingUploads = _editPendingUploads
+                                    .where((x) => x.localId != p.localId)
+                                    .toList();
+                                _cachedBody = null;
+                              });
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   TextField(
                     key: const ValueKey('message-edit-field'),
                     controller: _editCtrl,
@@ -242,10 +623,14 @@ class _MessageItemViewState extends State<MessageItemView> {
                       height: 1.5,
                       color: t.text,
                     ),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
+                      hintText: _editAttachments.isNotEmpty
+                          ? 'Add a message (optional)...'
+                          : null,
+                      hintStyle: TextStyle(color: t.textMuted),
                       border: InputBorder.none,
                       isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
+                      contentPadding: const EdgeInsets.symmetric(
                         horizontal: 4,
                         vertical: 4,
                       ),
@@ -255,19 +640,71 @@ class _MessageItemViewState extends State<MessageItemView> {
                   ValueListenableBuilder<TextEditingValue>(
                     valueListenable: _editCtrl,
                     builder: (context, val, _) {
-                      final canSave = val.text.trim().isNotEmpty;
+                      final canSave = !hasUploadingEditAttachment &&
+                          !_editSubmitting &&
+                          (val.text.trim().isNotEmpty ||
+                              _editAttachments.isNotEmpty);
                       return Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
                         children: [
+                          if (canAttachInEdit)
+                            EnsembleThemedDropdown<_EditAttachChoice>(
+                              minWidth: 210,
+                              maxWidth: 250,
+                              onSelected: _handleEditAttachChoice,
+                              options: [
+                                if (Platform.isAndroid || Platform.isMacOS) ...[
+                                  const ThemedSelectOption(
+                                    value: _EditAttachChoice.photoGallery,
+                                    label: 'Choose Photo',
+                                    description: 'Pick an image from library',
+                                    icon: LucideIcons.image,
+                                  ),
+                                  if (Platform.isAndroid)
+                                    const ThemedSelectOption(
+                                      value: _EditAttachChoice.takePhoto,
+                                      label: 'Take Photo',
+                                      description: 'Capture with camera',
+                                      icon: LucideIcons.camera,
+                                    ),
+                                ],
+                                const ThemedSelectOption(
+                                  value: _EditAttachChoice.pickFile,
+                                  label: 'Choose File',
+                                  description: 'Attach code, docs, or PDFs',
+                                  icon: LucideIcons.filePlus,
+                                ),
+                              ],
+                              triggerBuilder: (_, toggle, isOpen) => Tooltip(
+                                message: 'Add attachment',
+                                child: InkWell(
+                                  key: const ValueKey('message-edit-attach'),
+                                  mouseCursor: SystemMouseCursors.click,
+                                  onTap: _editSubmitting ? null : toggle,
+                                  borderRadius: BorderRadius.circular(999),
+                                  child: Container(
+                                    width: 32,
+                                    height: 32,
+                                    decoration: BoxDecoration(
+                                      color: isOpen
+                                          ? t.surfaceHover
+                                          : Colors.transparent,
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: Icon(
+                                      LucideIcons.paperclip,
+                                      size: 16,
+                                      color: t.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          const Spacer(),
                           OutlinedButton(
                             key: const ValueKey('message-edit-cancel'),
-                            onPressed: () {
-                              setState(() {
-                                _editing = false;
-                                _editCtrl.text = msg.content;
-                                _cachedBody = null;
-                              });
-                            },
+                            onPressed: _editSubmitting
+                                ? null
+                                : () => _cancelEditing(msg),
                             style: OutlinedButton.styleFrom(
                               side: BorderSide(color: t.border),
                               shape: const StadiumBorder(),
@@ -280,27 +717,26 @@ class _MessageItemViewState extends State<MessageItemView> {
                           const SizedBox(width: 8),
                           FilledButton(
                             key: const ValueKey('message-edit-save'),
-                            onPressed: canSave
-                                ? () {
-                                    final txt = _editCtrl.text.trim();
-                                    setState(() {
-                                      _editing = false;
-                                      _cachedBody = null;
-                                    });
-                                    if (txt.isNotEmpty) {
-                                      widget.onEditUserMessage?.call(txt);
-                                    }
-                                  }
-                                : null,
+                            onPressed:
+                                canSave ? () => _submitEdit(msg) : null,
                             style: FilledButton.styleFrom(
                               backgroundColor: t.text,
                               foregroundColor: t.bg,
                               shape: const StadiumBorder(),
                             ),
-                            child: const Text(
-                              'Send',
-                              style: TextStyle(fontSize: 12),
-                            ),
+                            child: _editSubmitting
+                                ? SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1.8,
+                                      color: t.bg,
+                                    ),
+                                  )
+                                : const Text(
+                                    'Send',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
                           ),
                         ],
                       );
@@ -359,27 +795,36 @@ class _MessageItemViewState extends State<MessageItemView> {
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (showVersionSwitcher) ...[
+                          _VersionSwitcher(
+                            messageId: msg.id,
+                            currentIndex: currentVersionIndex,
+                            versionCount: msg.versionCount,
+                            canPrev: canPrevVersion,
+                            canNext: canNextVersion,
+                            onPrev: canPrevVersion
+                                ? () => widget.onSwitchVersion?.call(
+                                      msg.siblingIds[currentVersionIndex - 1],
+                                    )
+                                : null,
+                            onNext: canNextVersion
+                                ? () => widget.onSwitchVersion?.call(
+                                      msg.siblingIds[currentVersionIndex + 1],
+                                    )
+                                : null,
+                          ),
+                          const SizedBox(width: 2),
+                        ],
                         _MiniActionButton(
                           icon: _copied ? LucideIcons.check : LucideIcons.copy,
                           tooltip: 'Copy',
                           onTap: () => _copyText(msg.content),
                         ),
-                        if (widget.onEditUserMessage != null)
+                        if (canEdit)
                           _MiniActionButton(
                             icon: LucideIcons.pencil,
                             tooltip: 'Edit message',
-                            onTap: () {
-                              _editCtrl.value = TextEditingValue(
-                                text: msg.content,
-                                selection: TextSelection.collapsed(
-                                  offset: msg.content.length,
-                                ),
-                              );
-                              setState(() {
-                                _editing = true;
-                                _cachedBody = null;
-                              });
-                            },
+                            onTap: () => _startEditing(msg),
                           ),
                       ],
                     ),
@@ -689,7 +1134,378 @@ class _MessageItemViewState extends State<MessageItemView> {
   }
 }
 
-class _AttachmentCard extends StatelessWidget {
+class _VersionSwitcher extends StatelessWidget {
+  const _VersionSwitcher({
+    required this.messageId,
+    required this.currentIndex,
+    required this.versionCount,
+    required this.canPrev,
+    required this.canNext,
+    this.onPrev,
+    this.onNext,
+  });
+
+  final String messageId;
+  final int currentIndex;
+  final int versionCount;
+  final bool canPrev;
+  final bool canNext;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          key: ValueKey('version-prev-$messageId'),
+          onPressed: canPrev ? onPrev : null,
+          tooltip: 'Previous version',
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.all(4),
+          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+          icon: Icon(
+            LucideIcons.chevronLeft,
+            size: 14,
+            color: canPrev ? t.textSecondary : t.textMuted.withValues(alpha: 0.4),
+          ),
+        ),
+        Text(
+          '${currentIndex + 1}/$versionCount',
+          key: ValueKey('version-counter-$messageId'),
+          style: TextStyle(
+            fontFamily: 'JetBrainsMono',
+            fontSize: 11.5,
+            fontWeight: FontWeight.w500,
+            color: t.textSecondary,
+          ),
+        ),
+        IconButton(
+          key: ValueKey('version-next-$messageId'),
+          onPressed: canNext ? onNext : null,
+          tooltip: 'Next version',
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.all(4),
+          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+          icon: Icon(
+            LucideIcons.chevronRight,
+            size: 14,
+            color: canNext ? t.textSecondary : t.textMuted.withValues(alpha: 0.4),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _EditExistingAttachmentChip extends StatefulWidget {
+  const _EditExistingAttachmentChip({
+    super.key,
+    required this.attachment,
+    required this.url,
+    required this.fetchBytes,
+    this.cachedBytes,
+    this.onRemove,
+  });
+
+  final ChatAttachment attachment;
+  final String url;
+  final Uint8List? cachedBytes;
+  final Future<Uint8List> Function(String url) fetchBytes;
+  final VoidCallback? onRemove;
+
+  @override
+  State<_EditExistingAttachmentChip> createState() =>
+      _EditExistingAttachmentChipState();
+}
+
+class _EditExistingAttachmentChipState
+    extends State<_EditExistingAttachmentChip> {
+  Future<Uint8List>? _bytesFuture;
+
+  bool get _isImage =>
+      widget.attachment.category == 'image' ||
+      widget.attachment.mimeType.startsWith('image/');
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isImage && widget.cachedBytes == null) {
+      _bytesFuture = widget.fetchBytes(widget.url);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _EditExistingAttachmentChip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_isImage &&
+        widget.cachedBytes == null &&
+        (oldWidget.url != widget.url || _bytesFuture == null)) {
+      _bytesFuture = widget.fetchBytes(widget.url);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    Widget leading;
+    if (_isImage) {
+      if (widget.cachedBytes != null) {
+        final bytes = widget.cachedBytes!;
+        leading = GestureDetector(
+          onTap: () => _showImageLightboxDialog(
+            context,
+            bytes: bytes,
+            title: widget.attachment.name,
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.memory(
+              bytes,
+              width: 34,
+              height: 34,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => Container(
+                width: 34,
+                height: 34,
+                color: t.bg,
+                child: Icon(LucideIcons.imageOff, size: 15, color: t.textMuted),
+              ),
+            ),
+          ),
+        );
+      } else {
+        leading = FutureBuilder<Uint8List>(
+          future: _bytesFuture,
+          builder: (ctx, snap) {
+            if (snap.hasError) {
+              return Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: t.bg,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(LucideIcons.imageOff, size: 15, color: t.textMuted),
+              );
+            }
+            if (!snap.hasData) {
+              return Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: t.bg,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Center(
+                  child: SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: t.textMuted,
+                    ),
+                  ),
+                ),
+              );
+            }
+            final bytes = snap.data!;
+            return GestureDetector(
+              onTap: () => _showImageLightboxDialog(
+                ctx,
+                bytes: bytes,
+                title: widget.attachment.name,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.memory(
+                  bytes,
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => Container(
+                    width: 34,
+                    height: 34,
+                    color: t.bg,
+                    child:
+                        Icon(LucideIcons.imageOff, size: 15, color: t.textMuted),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      }
+    } else {
+      leading = Container(
+        width: 32,
+        height: 32,
+        decoration: BoxDecoration(
+          color: t.surface,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Icon(LucideIcons.fileText, size: 15, color: t.textSecondary),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(6, 5, 4, 5),
+      decoration: BoxDecoration(
+        color: t.bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: t.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          leading,
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 130),
+            child: Text(
+              widget.attachment.name,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: t.text,
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          if (widget.onRemove != null)
+            IconButton(
+              key: ValueKey('edit-attachment-remove-${widget.attachment.id}'),
+              onPressed: widget.onRemove,
+              tooltip: 'Remove attachment',
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              icon: Icon(LucideIcons.x, size: 13, color: t.textMuted),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EditPendingAttachmentChip extends StatelessWidget {
+  const _EditPendingAttachmentChip({
+    super.key,
+    required this.item,
+    required this.onRemove,
+  });
+
+  final PendingComposerAttachment item;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final isImg = item.mimeType.startsWith('image/') && item.bytes != null;
+    final isErr = item.status == 'error';
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(6, 5, 4, 5),
+      decoration: BoxDecoration(
+        color: isErr ? const Color(0x1AF43F5E) : t.bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isErr ? const Color(0x66F43F5E) : t.border,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (isImg)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.memory(
+                item.bytes!,
+                width: 34,
+                height: 34,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => Container(
+                  width: 34,
+                  height: 34,
+                  color: t.surface,
+                  child:
+                      Icon(LucideIcons.imageOff, size: 15, color: t.textMuted),
+                ),
+              ),
+            )
+          else
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: t.surface,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(
+                LucideIcons.fileText,
+                size: 15,
+                color: t.textSecondary,
+              ),
+            ),
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 130),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  item.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: isErr ? const Color(0xFFFB7185) : t.text,
+                  ),
+                ),
+                Text(
+                  item.status == 'uploading'
+                      ? 'Uploading...'
+                      : (item.error ?? 'Upload failed'),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10, color: t.textMuted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 4),
+          if (item.status == 'uploading')
+            Padding(
+              padding: const EdgeInsets.all(6),
+              child: SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  color: t.textMuted,
+                ),
+              ),
+            )
+          else
+            IconButton(
+              key: ValueKey('edit-pending-remove-${item.localId}'),
+              onPressed: onRemove,
+              tooltip: 'Remove attachment',
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              icon: Icon(LucideIcons.x, size: 13, color: t.textMuted),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AttachmentCard extends StatefulWidget {
   const _AttachmentCard({
     required this.attachment,
     required this.url,
@@ -701,15 +1517,46 @@ class _AttachmentCard extends StatelessWidget {
   final Future<Uint8List> Function(String url) fetchBytes;
 
   @override
+  State<_AttachmentCard> createState() => _AttachmentCardState();
+}
+
+class _AttachmentCardState extends State<_AttachmentCard> {
+  Future<Uint8List>? _bytesFuture;
+
+  bool get _isImage =>
+      widget.attachment.category == 'image' ||
+      widget.attachment.mimeType.startsWith('image/');
+
+  @override
+  void initState() {
+    super.initState();
+    if (_isImage) {
+      _bytesFuture = widget.fetchBytes(widget.url);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _AttachmentCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_isImage &&
+        (oldWidget.url != widget.url ||
+            oldWidget.fetchBytes != widget.fetchBytes ||
+            _bytesFuture == null)) {
+      _bytesFuture = widget.fetchBytes(widget.url);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final t = context.tokens;
+    final attachment = widget.attachment;
     final sizeLabel = attachment.size < 1024
         ? '${attachment.size} B'
         : attachment.size < 1024 * 1024
             ? '${(attachment.size / 1024).toStringAsFixed(1)} KB'
             : '${(attachment.size / (1024 * 1024)).toStringAsFixed(1)} MB';
 
-    if (attachment.category == 'image') {
+    if (_isImage) {
       return Container(
         constraints: const BoxConstraints(maxWidth: 260),
         decoration: BoxDecoration(
@@ -722,8 +1569,21 @@ class _AttachmentCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             FutureBuilder<Uint8List>(
-              future: fetchBytes(url),
+              future: _bytesFuture,
               builder: (ctx, snap) {
+                if (snap.hasError) {
+                  return SizedBox(
+                    height: 120,
+                    width: 220,
+                    child: Center(
+                      child: Icon(
+                        LucideIcons.imageOff,
+                        size: 24,
+                        color: t.textMuted,
+                      ),
+                    ),
+                  );
+                }
                 if (!snap.hasData) {
                   return SizedBox(
                     height: 120,
@@ -736,11 +1596,33 @@ class _AttachmentCard extends StatelessWidget {
                     ),
                   );
                 }
-                return Image.memory(
-                  snap.data!,
-                  fit: BoxFit.cover,
-                  height: 180,
-                  width: 260,
+                final bytes = snap.data!;
+                return MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () => _showImageLightboxDialog(
+                      ctx,
+                      bytes: bytes,
+                      title: attachment.name,
+                    ),
+                    child: Image.memory(
+                      bytes,
+                      fit: BoxFit.cover,
+                      height: 180,
+                      width: 260,
+                      errorBuilder: (_, _, _) => SizedBox(
+                        height: 120,
+                        width: 220,
+                        child: Center(
+                          child: Icon(
+                            LucideIcons.imageOff,
+                            size: 24,
+                            color: t.textMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 );
               },
             ),
@@ -1368,10 +2250,7 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                       ),
                       child: SingleChildScrollView(
                         child: SelectableText(
-                          tool.rawInput is String
-                              ? tool.rawInput as String
-                              : const JsonEncoder.withIndent('  ')
-                                  .convert(tool.rawInput),
+                          _safePrettyJson(tool.rawInput),
                           style: TextStyle(
                             fontFamily: 'JetBrainsMono',
                             fontSize: 11.5,
@@ -1431,6 +2310,12 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                           ],
                         ),
                       )
+                    else if (part.type == 'image')
+                      _ToolImagePreview(
+                        base64Data: part.data,
+                        mimeType: part.mimeType,
+                        label: part.path ?? part.uri ?? tool.title,
+                      )
                     else if (part.text != null && part.text!.isNotEmpty)
                       Container(
                         margin: const EdgeInsets.only(bottom: 6),
@@ -1452,30 +2337,124 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                         ),
                       ),
                   if (tool.rawOutput != null && tool.content.isEmpty)
-                    Container(
-                      constraints: const BoxConstraints(maxHeight: 200),
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: t.codeBg,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: SingleChildScrollView(
-                        child: SelectableText(
-                          tool.rawOutput is String
-                              ? tool.rawOutput as String
-                              : const JsonEncoder.withIndent('  ')
-                                  .convert(tool.rawOutput),
-                          style: TextStyle(
-                            fontFamily: 'JetBrainsMono',
-                            fontSize: 11.5,
-                            color: t.textSecondary,
+                    if (tool.rawOutput is Map &&
+                        (tool.rawOutput as Map)['kind'] == 'image')
+                      _ToolImagePreview(
+                        base64Data: (tool.rawOutput as Map)['data']?.toString(),
+                        mimeType:
+                            (tool.rawOutput as Map)['mimeType']?.toString(),
+                        label: (tool.rawOutput as Map)['path']?.toString() ??
+                            (tool.rawOutput as Map)['name']?.toString() ??
+                            tool.title,
+                      )
+                    else
+                      Container(
+                        constraints: const BoxConstraints(maxHeight: 200),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: t.codeBg,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: SingleChildScrollView(
+                          child: SelectableText(
+                            _safePrettyJson(tool.rawOutput),
+                            style: TextStyle(
+                              fontFamily: 'JetBrainsMono',
+                              fontSize: 11.5,
+                              color: t.textSecondary,
+                            ),
                           ),
                         ),
                       ),
-                    ),
                 ],
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ToolImagePreview extends StatelessWidget {
+  const _ToolImagePreview({
+    required this.label,
+    this.base64Data,
+    this.mimeType,
+  });
+
+  final String? base64Data;
+  final String? mimeType;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final bytes = _tryDecodeBase64Image(base64Data);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: t.codeBg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: t.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (bytes != null)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => _showImageLightboxDialog(
+                  context,
+                  bytes: bytes,
+                  title: label,
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: 320,
+                      maxHeight: 220,
+                    ),
+                    child: Image.memory(
+                      bytes,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Icon(
+                          LucideIcons.imageOff,
+                          size: 24,
+                          color: t.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (bytes != null) const SizedBox(height: 6),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(LucideIcons.image, size: 13, color: t.textSecondary),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  mimeType != null && mimeType!.isNotEmpty
+                      ? '$label ($mimeType)'
+                      : label,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: 'JetBrainsMono',
+                    fontSize: 11,
+                    color: t.textSecondary,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

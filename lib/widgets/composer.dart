@@ -153,7 +153,9 @@ class _ComposerBoxState extends State<ComposerBox> {
           await widget.onAttachBytes(
             name: x.name,
             bytes: bytes,
-            mimeType: x.mimeType ?? detectMimeType(x.name),
+            mimeType: (x.mimeType != null && x.mimeType!.isNotEmpty)
+                ? x.mimeType!
+                : detectMimeType(x.name),
             filePath: x.path,
           );
         }
@@ -167,7 +169,9 @@ class _ComposerBoxState extends State<ComposerBox> {
                 ? x.name
                 : 'photo-${DateTime.now().millisecondsSinceEpoch}.jpg',
             bytes: bytes,
-            mimeType: x.mimeType ?? 'image/jpeg',
+            mimeType: (x.mimeType != null && x.mimeType!.isNotEmpty)
+                ? x.mimeType!
+                : 'image/jpeg',
             filePath: x.path,
           );
         }
@@ -207,16 +211,19 @@ class _ComposerBoxState extends State<ComposerBox> {
       modesState?.currentModeId,
       clampedPermissionPolicy,
     );
+    final isPermModeList = isAgentPermissionModeList(modes);
     final usesAgentPermModes =
-        isAgentPermissionModeList(modes) && !showPermissionPolicyControl;
-    final allowedModes = modes
-        ?.where(
-          (m) => isPermissionPolicyAllowed(
-            derivePermissionPolicyForMode(m.id, PermissionPolicy.ask),
-            widget.maxPermissionPolicy,
-          ),
-        )
-        .toList();
+        isPermModeList && !showPermissionPolicyControl;
+    final allowedModes = isPermModeList
+        ? modes
+            ?.where(
+              (m) => isPermissionPolicyAllowed(
+                derivePermissionPolicyForMode(m.id, PermissionPolicy.ask),
+                widget.maxPermissionPolicy,
+              ),
+            )
+            .toList()
+        : modes;
 
     final hasModes = allowedModes != null && allowedModes.isNotEmpty;
 

@@ -423,6 +423,67 @@ class EnsembleApiClient {
         .toList();
   }
 
+  Future<({String? parentMessageId, List<ChatMessage> messages})> editMessage({
+    required String conversationId,
+    required String messageId,
+    required String content,
+    List<ChatAttachment>? attachments,
+    String? modelEntryId,
+    PermissionPolicy? permissionPolicy,
+    ThinkingLevel? thinkingLevel,
+    bool includeThinkingLevel = false,
+  }) async {
+    final body = <String, dynamic>{
+      'content': content,
+      if (attachments != null)
+        'attachments': attachments.map((a) => a.toJson()).toList(),
+      if (modelEntryId != null && modelEntryId.isNotEmpty)
+        'modelEntryId': modelEntryId,
+      if (permissionPolicy != null) 'permissionPolicy': permissionPolicy.wire,
+      if (includeThinkingLevel || thinkingLevel != null)
+        'thinkingLevel': thinkingLevel?.wire,
+    };
+    final data = await _requestJson(
+      'POST',
+      '/api/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}/edit',
+      body: body,
+    );
+    final raw = data['messages'];
+    return (
+      parentMessageId: data['parentMessageId']?.toString(),
+      messages: raw is List
+          ? raw
+              .whereType<Map<String, dynamic>>()
+              .map(ChatMessage.fromJson)
+              .toList()
+          : const <ChatMessage>[],
+    );
+  }
+
+  Future<({List<ChatMessage> messages, ConversationContextUsage? usage})>
+      switchMessageVersion({
+    required String conversationId,
+    required String messageId,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}/switch',
+    );
+    final raw = data['messages'];
+    final rawUsage = data['usage'];
+    return (
+      messages: raw is List
+          ? raw
+              .whereType<Map<String, dynamic>>()
+              .map(ChatMessage.fromJson)
+              .toList()
+          : const <ChatMessage>[],
+      usage: rawUsage is Map<String, dynamic>
+          ? ConversationContextUsage.fromJson(rawUsage)
+          : null,
+    );
+  }
+
   Future<ConversationContextUsage> fetchContextPreview({
     String? modelEntryId,
     String? projectId,
