@@ -92,6 +92,11 @@ class AppController extends ChangeNotifier {
         _storage.getArtifactWidthPct().clamp(24.0, 78.0);
     _models = _storage.getCachedModels();
     _selectedModelId = _storage.getSelectedModelId() ?? '';
+    _defaultPermissionPolicy =
+        PermissionPolicy.parse(_storage.getDefaultPermissionPolicy());
+    if (_defaultPermissionPolicy != null) {
+      _permissionPolicy = _defaultPermissionPolicy!;
+    }
   }
 
   static const MethodChannel _assistantChannel =
@@ -177,6 +182,7 @@ class AppController extends ChangeNotifier {
   String _selectedModelId = '';
   ThinkingLevel? _thinkingLevel;
   PermissionPolicy _permissionPolicy = PermissionPolicy.ask;
+  PermissionPolicy? _defaultPermissionPolicy;
   PermissionPolicy? _confirmedPermissionPolicy;
 
   String _composerInput = '';
@@ -294,6 +300,30 @@ class AppController extends ChangeNotifier {
   String get selectedModelId => _selectedModelId;
   ThinkingLevel? get thinkingLevel => _thinkingLevel;
   PermissionPolicy get permissionPolicy => _permissionPolicy;
+  PermissionPolicy get defaultPermissionPolicy =>
+      _defaultPermissionPolicy ?? PermissionPolicy.ask;
+
+  PermissionPolicy _resolveInitialPermissionPolicy(UserModelOption? model) {
+    final maxAllowed = model?.maxPermissionPolicy ?? PermissionPolicy.autoAll;
+    return clampPermissionPolicy(
+      model?.userPermissionPolicy ??
+          _defaultPermissionPolicy ??
+          model?.defaultPermissionPolicy ??
+          PermissionPolicy.ask,
+      maxAllowed,
+    );
+  }
+
+  Future<void> setDefaultPermissionPolicy(PermissionPolicy policy) async {
+    if (_disposed) return;
+    _defaultPermissionPolicy = policy;
+    await _storage.setDefaultPermissionPolicy(policy.wire);
+    if (_disposed) return;
+    if (_activeConversationId.isEmpty) {
+      _permissionPolicy = _resolveInitialPermissionPolicy(selectedModel);
+    }
+    _notifyIfAlive(_runtimeNotifier);
+  }
 
   String get composerInput => _composerInput;
   int get composerTextRevision => _composerTextRevision;
@@ -579,12 +609,7 @@ class AppController extends ChangeNotifier {
             (model?.thinkingLevels?.isNotEmpty == true
                 ? model!.thinkingLevels!.first
                 : null);
-        _permissionPolicy = clampPermissionPolicy(
-          model?.userPermissionPolicy ??
-              model?.defaultPermissionPolicy ??
-              _permissionPolicy,
-          model?.maxPermissionPolicy ?? PermissionPolicy.autoAll,
-        );
+        _permissionPolicy = _resolveInitialPermissionPolicy(model);
         _runtimeNotifier.notify();
       }
 
@@ -783,12 +808,7 @@ class AppController extends ChangeNotifier {
     }
 
     final model = selectedModel;
-    _permissionPolicy = clampPermissionPolicy(
-      model?.userPermissionPolicy ??
-          model?.defaultPermissionPolicy ??
-          PermissionPolicy.ask,
-      model?.maxPermissionPolicy ?? PermissionPolicy.autoAll,
-    );
+    _permissionPolicy = _resolveInitialPermissionPolicy(model);
     _thinkingLevel = model?.defaultThinkingLevel ??
         (model?.thinkingLevels?.isNotEmpty == true
             ? model!.thinkingLevels!.first
@@ -1573,12 +1593,15 @@ class AppController extends ChangeNotifier {
     _thinkingLevel = nextThinking;
 
     final maxAllowed = model.maxPermissionPolicy ?? PermissionPolicy.autoAll;
-    _permissionPolicy = clampPermissionPolicy(
-      model.userPermissionPolicy ??
-          model.defaultPermissionPolicy ??
-          _permissionPolicy,
-      maxAllowed,
-    );
+    _permissionPolicy = targetConvId.isEmpty
+        ? _resolveInitialPermissionPolicy(model)
+        : clampPermissionPolicy(
+            model.userPermissionPolicy ??
+                _defaultPermissionPolicy ??
+                model.defaultPermissionPolicy ??
+                _permissionPolicy,
+            maxAllowed,
+          );
 
     if (targetConvId.isNotEmpty) {
       _notifyIfAlive(_runtimeNotifier);
@@ -1691,12 +1714,7 @@ class AppController extends ChangeNotifier {
       _pendingAttachments = [];
       final model = selectedModel;
       _confirmedPermissionPolicy = null;
-      _permissionPolicy = clampPermissionPolicy(
-        model?.userPermissionPolicy ??
-            model?.defaultPermissionPolicy ??
-            PermissionPolicy.ask,
-        model?.maxPermissionPolicy ?? PermissionPolicy.autoAll,
-      );
+      _permissionPolicy = _resolveInitialPermissionPolicy(model);
       _composerInput = _newChatDraft;
       _composerTextRevision++;
       if (_user != null) {

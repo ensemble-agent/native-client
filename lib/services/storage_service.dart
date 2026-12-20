@@ -18,6 +18,7 @@ class StorageService {
   static const _keySidebarWidth = 'ensemble.sidebarWidth';
   static const _keyArtifactWidthPct = 'ensemble.artifactWidthPct';
   static const _keySelectedModelId = 'ensemble.selectedModelId';
+  static const _keyDefaultPermissionPolicy = 'ensemble.defaultPermissionPolicy';
   static const _keyModelsCache = 'ensemble.modelsCache';
   static const _keyAssistantConfigured = 'ensemble.assistantConfigured';
   static const _keyDeviceId = 'ensemble.deviceId';
@@ -90,6 +91,17 @@ class StorageService {
 
   Future<void> setSelectedModelId(String id) =>
       _prefs.setString(_keySelectedModelId, id);
+
+  String? getDefaultPermissionPolicy() =>
+      _prefs.getString(_keyDefaultPermissionPolicy);
+
+  Future<void> setDefaultPermissionPolicy(String? policy) async {
+    if (policy == null || policy.isEmpty) {
+      await _prefs.remove(_keyDefaultPermissionPolicy);
+    } else {
+      await _prefs.setString(_keyDefaultPermissionPolicy, policy);
+    }
+  }
 
   String? getActiveConversationId(String userId) =>
       _prefs.getString('ensemble.activeConversation.$userId');

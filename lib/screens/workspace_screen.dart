@@ -327,7 +327,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _setWorkspaceOpen(true);
   }
 
-  void _openSettings() {
+  void _openSettings({bool scrollToShortcuts = false}) {
     final isMobile = MediaQuery.sizeOf(context).width < 640;
     showGeneralDialog<void>(
       context: context,
@@ -341,8 +341,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         offsetY: isMobile ? 24.0 : 8.0,
       ),
       pageBuilder: (_, _, _) => isMobile
-          ? SettingsModal(controller: widget.controller)
-          : Center(child: SettingsModal(controller: widget.controller)),
+          ? SettingsModal(
+              controller: widget.controller,
+              initialScrollToShortcuts: scrollToShortcuts,
+            )
+          : Center(
+              child: SettingsModal(
+                controller: widget.controller,
+                initialScrollToShortcuts: scrollToShortcuts,
+              ),
+            ),
     );
   }
 
@@ -529,6 +537,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }
     if (key == LogicalKeyboardKey.comma) {
       _openSettings();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.slash) {
+      _openSettings(scrollToShortcuts: true);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.braceLeft) {
@@ -797,6 +809,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               showShareDialog(context, controller: ctrl, conversation: conv),
           onToggleTheme: ctrl.toggleTheme,
           onOpenSettings: _openSettings,
+          onOpenShortcuts: () => _openSettings(scrollToShortcuts: true),
           onLogout: ctrl.logout,
           onClose: () => _setSidebarOpen(false),
           searchOpenNonce: _sidebarSearchNonce,
