@@ -28,7 +28,8 @@ class SettingsModal extends StatefulWidget {
   State<SettingsModal> createState() => _SettingsModalState();
 }
 
-class _SettingsModalState extends State<SettingsModal> {
+class _SettingsModalState extends State<SettingsModal>
+    with WidgetsBindingObserver {
   static const _assistantChannel =
       MethodChannel('dev.ensemble.ensemble_client/assistant');
 
@@ -52,6 +53,7 @@ class _SettingsModalState extends State<SettingsModal> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _generalScrollCtrl.dispose();
     _modelsScrollCtrl.dispose();
     _sharesScrollCtrl.dispose();
@@ -67,6 +69,7 @@ class _SettingsModalState extends State<SettingsModal> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _deviceNameCtrl.text =
         widget.controller.deviceControl.settings.deviceName;
     _deviceNameFocus.addListener(_onDeviceNameFocusChange);
@@ -127,11 +130,32 @@ class _SettingsModalState extends State<SettingsModal> {
     } catch (_) {}
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkAndroidAssistantStatus();
+    }
+  }
+
   Future<void> _openAssistantSettings() async {
     if (!Platform.isAndroid) return;
     try {
-      await _assistantChannel.invokeMethod('openAssistantSettings');
-    } catch (_) {}
+      final opened = await _assistantChannel.invokeMethod<bool>(
+        'openAssistantSettings',
+      );
+      if (opened == false && mounted) {
+        widget.controller.showToast(
+          'Could not open Android Digital Assistant settings.',
+        );
+      }
+    } catch (e) {
+      debugPrint('openAssistantSettings failed: $e');
+      if (mounted) {
+        widget.controller.showToast(
+          'Could not open Android Digital Assistant settings.',
+        );
+      }
+    }
   }
 
   @override

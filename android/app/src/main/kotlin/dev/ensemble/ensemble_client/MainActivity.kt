@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Display
@@ -40,6 +41,7 @@ class MainActivity : FlutterActivity() {
     private var displayListener: DisplayManager.DisplayListener? = null
     private var hookedSurfaceView: SurfaceView? = null
     private var requestedRefreshRate: Float = 0f
+    private var roleRequestStartedAtMs: Long = 0L
 
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
@@ -89,8 +91,8 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "openAssistantSettings" -> {
-                    openAssistantPicker()
-                    result.success(true)
+                    val opened = openAssistantPicker()
+                    result.success(opened)
                 }
 
                 else -> result.notImplemented()
@@ -307,6 +309,17 @@ class MainActivity : FlutterActivity() {
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_ROLE_ASSISTANT) {
+            if (resultCode != RESULT_OK) {
+                val elapsed = SystemClock.elapsedRealtime() - roleRequestStartedAtMs
+                // On newer Android versions / OEM skins, ROLE_ASSISTANT requests can
+                // immediately return RESULT_CANCELED without displaying any dialog.
+                if (elapsed < 600L) {
+                    openVoiceOrDefaultAppsSettings()
+                }
+            }
+            return
+        }
         if (EnsembleApplication.deviceChannelHandler(applicationContext)
                 .onActivityResult(requestCode, resultCode, data)
         ) {
@@ -332,6 +345,32 @@ class MainActivity : FlutterActivity() {
         if (intent == null) return
         val fromAssistant = intent.getBooleanExtra(EXTRA_FROM_ASSISTANT, false)
         if (!fromAssistant) return
+
+        val extraPrompt = intent.getStringExtra(EXTRA_PROMPT)
+        val extraScreenshot = intent.getStringExtra(EXTRA_SCREENSHOT_PATH)
+        val extraModelId = intent.getStringExtra(EXTRA_MODEL_ID)
+        val extraRequestId = intent.getStringExtra(EXTRA_REQUEST_ID)
+
+        // Clear extras so rotations/recreations never replay the same submission
+        intent.removeExtra(EXTRA_FROM_ASSISTANT)
+        intent.removeExtra(EXTRA_PROMPT)
+        intent.removeExtra(EXTRA_MODEL_ID)
+        intent.removeExtra(EXTRA_SCREENSHOT_PATH)
+        intent.removeExtra(EXTRA_REQUEST_ID)
+
+        if (EnsembleApplication.peekPendingPrompt() == null &&
+            (!extraPrompt.isNullOrBlank() || !extraScreenshot.isNullOrBlank())
+        ) {
+            EnsembleApplication.dispatchAssistantPrompt(
+                PendingAssistantPrompt(
+                    requestId = extraRequestId ?: java.util.UUID.randomUUID().toString(),
+                    prompt = extraPrompt ?: "",
+                    modelId = extraModelId?.takeIf { it.isNotBlank() },
+                    screenshotPath = extraScreenshot?.takeIf { it.isNotBlank() },
+                ),
+            )
+            return
+        }
         EnsembleApplication.dispatchPendingIfReady()
     }
 
@@ -490,30 +529,49 @@ class MainActivity : FlutterActivity() {
         return false
     }
 
-    private fun openAssistantPicker() {
+    private fun openAssistantPicker(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val rm = getSystemService(RoleManager::class.java)
             if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) &&
                 !rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)
             ) {
                 try {
-                    startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT), 9104)
-                    return
+                    roleRequestStartedAtMs = SystemClock.elapsedRealtime()
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(
+                        rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT),
+                        REQUEST_ROLE_ASSISTANT,
+                    )
+                    return true
                 } catch (_: Throwable) {
                 }
             }
         }
-        try {
-            startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
-        } catch (_: Throwable) {
-            startActivity(Intent(Settings.ACTION_SETTINGS))
+        return openVoiceOrDefaultAppsSettings()
+    }
+
+    private fun openVoiceOrDefaultAppsSettings(): Boolean {
+        val candidates = listOf(
+            Settings.ACTION_VOICE_INPUT_SETTINGS,
+            Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,
+            Settings.ACTION_SETTINGS,
+        )
+        for (action in candidates) {
+            try {
+                startActivity(Intent(action))
+                return true
+            } catch (_: Throwable) {
+            }
         }
+        return false
     }
 
     companion object {
         const val AUDIO_CHANNEL = "dev.ensemble.ensemble_client/audio"
         const val WINDOW_CHANNEL = "dev.ensemble.ensemble_client/window"
+        const val REQUEST_ROLE_ASSISTANT = 9104
         const val EXTRA_FROM_ASSISTANT = "ensemble.from_assistant"
+        const val EXTRA_REQUEST_ID = "ensemble.request_id"
         const val EXTRA_PROMPT = "ensemble.prompt"
         const val EXTRA_MODEL_ID = "ensemble.model_id"
         const val EXTRA_SCREENSHOT_PATH = "ensemble.screenshot_path"

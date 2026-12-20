@@ -223,6 +223,13 @@ class AppController extends ChangeNotifier {
   int _assistantLaunchNonce = 0;
   bool _assistantOpening = false;
   bool _handlingAssistant = false;
+  Completer<void>? _initCompleter;
+  ({
+    String? requestId,
+    String prompt,
+    String? modelId,
+    String? screenshotPath,
+  })? _queuedAssistantSubmission;
   final Set<String> _handledAssistantRequestIds = <String>{};
 
   // Voice dictation state
@@ -361,17 +368,34 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    final completer = Completer<void>();
+    _initCompleter = completer;
     _setupAssistantChannel();
     unawaited(_setupWindowThemeChannel());
     unawaited(_deviceControlImpl?.ensureInitialized());
-    final savedUrl = _storage.getServerUrl() ?? '';
-    final savedCookie = await _storage.getSessionCookie();
-    if (savedUrl.isNotEmpty) {
-      _api.configure(baseUrl: savedUrl, sessionCookie: savedCookie);
-      await checkServerAndSession();
+    try {
+      final savedUrl = _storage.getServerUrl() ?? '';
+      final savedCookie = await _storage.getSessionCookie();
+      if (savedUrl.isNotEmpty) {
+        _api.configure(baseUrl: savedUrl, sessionCookie: savedCookie);
+        await checkServerAndSession();
+      }
+    } finally {
+      _initialized = true;
+      if (!completer.isCompleted) completer.complete();
+      _initCompleter = null;
+      _authNotifier.notify();
     }
-    _initialized = true;
-    _authNotifier.notify();
+    final queued = _queuedAssistantSubmission;
+    _queuedAssistantSubmission = null;
+    if (queued != null) {
+      await handleAssistantSubmission(
+        requestId: queued.requestId,
+        prompt: queued.prompt,
+        modelId: queued.modelId,
+        screenshotPath: queued.screenshotPath,
+      );
+    }
     await _checkPendingAssistantLaunch();
   }
 
@@ -381,13 +405,30 @@ class AppController extends ChangeNotifier {
       if (call.method == 'onAssistantPrompt') {
         final args = call.arguments;
         if (args is Map) {
-          await handleAssistantSubmission(
-            requestId: args['requestId']?.toString(),
-            prompt: args['prompt']?.toString() ?? '',
-            modelId: args['modelId']?.toString(),
-            screenshotPath: args['screenshotPath']?.toString(),
+          final requestId = args['requestId']?.toString();
+          final prompt = args['prompt']?.toString() ?? '';
+          final modelId = args['modelId']?.toString();
+          final screenshotPath = args['screenshotPath']?.toString();
+          if (!_initialized) {
+            _queuedAssistantSubmission = (
+              requestId: requestId,
+              prompt: prompt,
+              modelId: modelId,
+              screenshotPath: screenshotPath,
+            );
+            return true;
+          }
+          unawaited(
+            handleAssistantSubmission(
+              requestId: requestId,
+              prompt: prompt,
+              modelId: modelId,
+              screenshotPath: screenshotPath,
+            ),
           );
+          return true;
         }
+        return false;
       }
       return null;
     });
@@ -505,6 +546,13 @@ class AppController extends ChangeNotifier {
     _assistantNotifier.notify();
 
     try {
+      // Wait for any in-flight init() so we never run _bootstrapWorkspace() twice
+      // and race openConversation(savedConvId) against startNewChat()/sendPrompt().
+      final pendingInit = _initCompleter;
+      if (pendingInit != null) {
+        await pendingInit.future;
+      }
+
       // Ensure session is ready if launched cold from pre-warmed engine
       if (_user == null && _api.baseUrl.isNotEmpty) {
         final cookie = await _storage.getSessionCookie();
@@ -520,8 +568,6 @@ class AppController extends ChangeNotifier {
         _assistantNotifier.notify();
         return;
       }
-
-      await _ws.ensureConnected(timeout: const Duration(seconds: 6));
 
       if (modelId != null &&
           modelId.isNotEmpty &&
@@ -542,9 +588,17 @@ class AppController extends ChangeNotifier {
         _runtimeNotifier.notify();
       }
 
-      // Reset to a fresh blank draft conversation so there is no stale attachment/state
+      // Reset to a fresh blank draft conversation so there is no stale attachment/state,
+      // then immediately populate the composer so prompt + screenshot remain visible
+      // and retryable if network connection or sending fails.
       _newChatDraft = '';
       await startNewChat();
+
+      if (trimmed.isNotEmpty) {
+        _composerInput = trimmed;
+        _composerTextRevision++;
+        _notifyIfAlive(_composerNotifier);
+      }
 
       if (screenshotPath != null && screenshotPath.isNotEmpty) {
         final file = File(screenshotPath);
@@ -556,7 +610,19 @@ class AppController extends ChangeNotifier {
             mimeType: 'image/png',
             filePath: screenshotPath,
           );
+        } else {
+          showToast('Captured screenshot could not be found.');
         }
+      }
+
+      final connected = await _ws.ensureConnected(
+        timeout: const Duration(seconds: 6),
+      );
+      if (!connected) {
+        showToast(
+          'Reconnecting to Ensemble — prompt ready in composer to send.',
+        );
+        return;
       }
 
       await sendPrompt(trimmed);
@@ -738,8 +804,10 @@ class AppController extends ChangeNotifier {
       _ws.connect(baseUrl: _api.baseUrl, cookie: cookie);
     }
 
+    final assistantPending =
+        _handlingAssistant || _queuedAssistantSubmission != null;
     final savedConvId = _storage.getActiveConversationId(user.id);
-    if (_conversations.isNotEmpty && savedConvId != '__new__') {
+    if (!assistantPending && _conversations.isNotEmpty && savedConvId != '__new__') {
       final targetId =
           savedConvId != null && _conversations.any((c) => c.id == savedConvId)
               ? savedConvId
@@ -747,7 +815,7 @@ class AppController extends ChangeNotifier {
       await openConversation(targetId);
     } else {
       _activeConversationId = '';
-      _composerInput = _newChatDraft;
+      _composerInput = assistantPending ? '' : _newChatDraft;
       _composerTextRevision++;
       _initialLoadCompleted = true;
       await _refreshContextPreview();
@@ -1862,6 +1930,10 @@ class AppController extends ChangeNotifier {
           if (_disposed) return;
           if (res.status == 'ready' && res.attachment != null) {
             readyAttachments.add(res.attachment!);
+          } else if (res.status == 'error') {
+            showToast(
+              'Failed to attach ${p.name}${res.error != null ? ': ${res.error}' : ''}',
+            );
           }
         }
       }
