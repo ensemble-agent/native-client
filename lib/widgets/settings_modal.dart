@@ -21,8 +21,13 @@ import 'swipe_dismiss_sheet.dart';
 import 'themed_select.dart';
 
 class SettingsModal extends StatefulWidget {
-  const SettingsModal({super.key, required this.controller});
+  const SettingsModal({
+    super.key,
+    required this.controller,
+    this.initialScrollToShortcuts = false,
+  });
   final AppController controller;
+  final bool initialScrollToShortcuts;
 
   @override
   State<SettingsModal> createState() => _SettingsModalState();
@@ -46,6 +51,7 @@ class _SettingsModalState extends State<SettingsModal>
   final SmoothScrollController _sharesScrollCtrl = SmoothScrollController();
   final SmoothScrollController _remoteScrollCtrl = SmoothScrollController();
   final SmoothScrollController _assistantScrollCtrl = SmoothScrollController();
+  final GlobalKey _shortcutsSectionKey = GlobalKey();
   final TextEditingController _deviceNameCtrl = TextEditingController();
   final FocusNode _deviceNameFocus = FocusNode();
   final TextEditingController _allowlistInputCtrl = TextEditingController();
@@ -76,6 +82,18 @@ class _SettingsModalState extends State<SettingsModal>
     _loadAllModels();
     _loadSharedLinks();
     _checkAndroidAssistantStatus();
+    if (widget.initialScrollToShortcuts) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = _shortcutsSectionKey.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(
+            ctx,
+            duration: const Duration(milliseconds: 280),
+            curve: Curves.easeOutCubic,
+          );
+        }
+      });
+    }
   }
 
   void _onDeviceNameFocusChange() {
@@ -901,9 +919,9 @@ class _SettingsModalState extends State<SettingsModal>
             _ResponsiveSettingsRow(
               icon: LucideIcons.shield,
               title: 'Default permission policy',
-              subtitle: 'Tool approval mode for new prompts',
+              subtitle: 'Default tool approval mode for new chats (per-model overrides take priority)',
               trailing: EnsembleThemedDropdown<PermissionPolicy>(
-                selectedValue: ctrl.permissionPolicy,
+                selectedValue: ctrl.defaultPermissionPolicy,
                 minWidth: 210,
                 maxWidth: 260,
                 targetAnchor: Alignment.bottomRight,
@@ -922,11 +940,14 @@ class _SettingsModalState extends State<SettingsModal>
                     ),
                 ],
                 onSelected: (picked) {
-                  ctrl.setPermissionPolicy(picked);
+                  ctrl.setDefaultPermissionPolicy(picked);
                   setState(() {});
                 },
-                triggerBuilder: (_, toggle, _) =>
-                    _buildSelectTrigger(t, ctrl.permissionPolicy.label, toggle),
+                triggerBuilder: (_, toggle, _) => _buildSelectTrigger(
+                  t,
+                  ctrl.defaultPermissionPolicy.label,
+                  toggle,
+                ),
               ),
             ),
           ],
@@ -957,6 +978,77 @@ class _SettingsModalState extends State<SettingsModal>
                   ? EnsembleTokens.mint
                   : const Color(0xFFF59E0B),
             ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        Container(
+          key: _shortcutsSectionKey,
+          child: _SettingsSectionLabel(label: 'KEYBOARD SHORTCUTS'),
+        ),
+        const SizedBox(height: 8),
+        _SettingsCard(
+          children: [
+            for (var i = 0; i < _kKeyboardShortcuts.length; i++) ...[
+              if (i > 0) Divider(height: 16, color: t.border),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _kKeyboardShortcuts[i].label,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: t.text,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _kKeyboardShortcuts[i].description,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: t.textMuted,
+                            height: 1.3,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    alignment: WrapAlignment.end,
+                    children: [
+                      for (final keyLabel in _kKeyboardShortcuts[i].keys)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: t.bg,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: t.border),
+                          ),
+                          child: Text(
+                            keyLabel,
+                            style: TextStyle(
+                              fontFamily: 'JetBrainsMono',
+                              fontSize: 10,
+                              fontWeight: FontWeight.w500,
+                              color: t.text,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
           ],
         ),
       ],
@@ -2065,6 +2157,81 @@ class _SettingsModalState extends State<SettingsModal>
     );
   }
 }
+
+class _ShortcutInfo {
+  const _ShortcutInfo(this.label, this.description, this.keys);
+  final String label;
+  final String description;
+  final List<String> keys;
+}
+
+const List<_ShortcutInfo> _kKeyboardShortcuts = [
+  _ShortcutInfo(
+    'New chat',
+    'Start a fresh conversation and focus the message box (also Ctrl/Cmd+Shift+O)',
+    ['Ctrl/Cmd', 'N'],
+  ),
+  _ShortcutInfo(
+    'Search chats',
+    'Open the sidebar and jump to chat search',
+    ['Ctrl/Cmd', 'K'],
+  ),
+  _ShortcutInfo(
+    'Toggle sidebar',
+    'Show or hide the conversation sidebar',
+    ['Ctrl/Cmd', 'B'],
+  ),
+  _ShortcutInfo(
+    'Switch chats',
+    'Move to the previous or next chat (also Ctrl/Cmd+Shift+[ / ])',
+    ['Alt', '↑ / ↓'],
+  ),
+  _ShortcutInfo(
+    'Jump to chat',
+    'Open chats 1 through 9 in sidebar order',
+    ['Ctrl/Cmd', '1–9'],
+  ),
+  _ShortcutInfo(
+    'Edit last prompt',
+    'Open inline editing on your latest message',
+    ['Ctrl/Cmd', 'Shift', 'E'],
+  ),
+  _ShortcutInfo(
+    'Edit last prompt (empty)',
+    'Press Up arrow when the composer is empty and idle',
+    ['↑'],
+  ),
+  _ShortcutInfo(
+    'Focus message box',
+    'Move cursor straight into the composer',
+    ['Ctrl/Cmd', 'L'],
+  ),
+  _ShortcutInfo(
+    'Paste attachment',
+    'Attach an image or file from the clipboard in the composer',
+    ['Ctrl/Cmd', 'V'],
+  ),
+  _ShortcutInfo(
+    'Submit / send',
+    'Send message or submit edited prompt (Ctrl/Cmd+Enter)',
+    ['Ctrl/Cmd', 'Enter'],
+  ),
+  _ShortcutInfo(
+    'Open settings',
+    'Open the Settings modal',
+    ['Ctrl/Cmd', ','],
+  ),
+  _ShortcutInfo(
+    'Keyboard shortcuts',
+    'Open Settings scrolled to this shortcuts guide',
+    ['Ctrl/Cmd', '/'],
+  ),
+  _ShortcutInfo(
+    'Close or cancel',
+    'Dismiss modal, artifact, workspace, sidebar, or stop streaming',
+    ['Esc'],
+  ),
+];
 
 class _SettingsSectionLabel extends StatelessWidget {
   const _SettingsSectionLabel({required this.label});

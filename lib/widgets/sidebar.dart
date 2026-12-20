@@ -62,6 +62,7 @@ class EnsembleSidebar extends StatefulWidget {
     this.onShareConversation,
     required this.onToggleTheme,
     required this.onOpenSettings,
+    this.onOpenShortcuts,
     required this.onLogout,
     required this.onClose,
     this.searchOpenNonce = 0,
@@ -88,6 +89,7 @@ class EnsembleSidebar extends StatefulWidget {
   final ValueChanged<Conversation>? onShareConversation;
   final VoidCallback onToggleTheme;
   final VoidCallback onOpenSettings;
+  final VoidCallback? onOpenShortcuts;
   final VoidCallback onLogout;
   final VoidCallback onClose;
   final int searchOpenNonce;
@@ -594,6 +596,16 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                               widget.onOpenSettings();
                             },
                           ),
+                          if (widget.onOpenShortcuts != null)
+                            _AccountMenuItem(
+                              icon: LucideIcons.keyboard,
+                              label: 'Keyboard Shortcuts',
+                              onTap: () {
+                                setState(() => _accountMenuOpen = false);
+                                if (widget.isMobileDrawer) widget.onClose();
+                                widget.onOpenShortcuts!();
+                              },
+                            ),
                           _AccountMenuItem(
                             icon: widget.darkMode
                                 ? LucideIcons.sun
