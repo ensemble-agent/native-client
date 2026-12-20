@@ -1191,9 +1191,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                     };
                                     return Stack(
                                       children: [
-                                        ListView.separated(
-                                          key: const ValueKey(
-                                              'chat_message_list'),
+                                        SelectionArea(
+                                          child: ListView.separated(
+                                            key: const ValueKey(
+                                                'chat_message_list'),
                                           controller: _scrollCtrl,
                                           reverse: true,
                                           padding: const EdgeInsets.fromLTRB(
@@ -1298,6 +1299,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                           );
                                         },
                                       ),
+                                        ),
                                       if (_showScrollToBottom)
                                         Positioned(
                                           bottom: 12,
