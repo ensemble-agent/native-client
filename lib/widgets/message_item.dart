@@ -151,6 +151,7 @@ class MessageItemView extends StatefulWidget {
     this.onEditUserMessageWithAttachments,
     this.onSwitchVersion,
     this.onUploadAttachment,
+    this.editRequestNonce = 0,
   });
 
   final ChatMessage message;
@@ -172,6 +173,7 @@ class MessageItemView extends StatefulWidget {
   final EditUserMessageWithAttachmentsCallback? onEditUserMessageWithAttachments;
   final ValueChanged<String>? onSwitchVersion;
   final EditAttachmentUploader? onUploadAttachment;
+  final int editRequestNonce;
 
   @override
   State<MessageItemView> createState() => _MessageItemViewState();
@@ -183,6 +185,7 @@ class _MessageItemViewState extends State<MessageItemView> {
   bool _editSubmitting = false;
   bool _traceOpen = false;
   late TextEditingController _editCtrl;
+  final FocusNode _editFocusNode = FocusNode();
   final ImagePicker _imagePicker = ImagePicker();
   List<ChatAttachment> _editAttachments = [];
   List<PendingComposerAttachment> _editPendingUploads = [];
@@ -230,6 +233,15 @@ class _MessageItemViewState extends State<MessageItemView> {
               _referencedArtifactIds.contains(oldWidget.activeArtifactId))) {
         dirty = true;
       }
+    }
+    if (widget.editRequestNonce != oldWidget.editRequestNonce &&
+        widget.editRequestNonce > 0 &&
+        widget.message.role == 'user' &&
+        !_editing &&
+        (widget.onEditUserMessageWithAttachments != null ||
+            widget.onEditUserMessage != null)) {
+      _startEditing(widget.message);
+      dirty = true;
     }
     if (dirty) {
       _cachedBody = null;
@@ -308,6 +320,7 @@ class _MessageItemViewState extends State<MessageItemView> {
   @override
   void dispose() {
     _editCtrl.dispose();
+    _editFocusNode.dispose();
     super.dispose();
   }
 
@@ -356,6 +369,11 @@ class _MessageItemViewState extends State<MessageItemView> {
       _editPendingUploads = [];
       _uploadedBytesByAttachmentId.clear();
       _cachedBody = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _editing) {
+        _editFocusNode.requestFocus();
+      }
     });
   }
 
@@ -611,28 +629,47 @@ class _MessageItemViewState extends State<MessageItemView> {
                     ),
                     const SizedBox(height: 10),
                   ],
-                  TextField(
-                    key: const ValueKey('message-edit-field'),
-                    controller: _editCtrl,
-                    autofocus: true,
-                    keyboardType: TextInputType.multiline,
-                    maxLines: 12,
-                    minLines: 1,
-                    style: TextStyle(
-                      fontSize: 15,
-                      height: 1.5,
-                      color: t.text,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: _editAttachments.isNotEmpty
-                          ? 'Add a message (optional)...'
-                          : null,
-                      hintStyle: TextStyle(color: t.textMuted),
-                      border: InputBorder.none,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 4,
+                  CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(
+                        LogicalKeyboardKey.escape,
+                        includeRepeats: false,
+                      ): () => _cancelEditing(msg),
+                      const SingleActivator(
+                        LogicalKeyboardKey.enter,
+                        control: true,
+                        includeRepeats: false,
+                      ): () => _submitEdit(msg),
+                      const SingleActivator(
+                        LogicalKeyboardKey.enter,
+                        meta: true,
+                        includeRepeats: false,
+                      ): () => _submitEdit(msg),
+                    },
+                    child: TextField(
+                      key: const ValueKey('message-edit-field'),
+                      controller: _editCtrl,
+                      focusNode: _editFocusNode,
+                      autofocus: true,
+                      keyboardType: TextInputType.multiline,
+                      maxLines: 12,
+                      minLines: 1,
+                      style: TextStyle(
+                        fontSize: 15,
+                        height: 1.5,
+                        color: t.text,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: _editAttachments.isNotEmpty
+                            ? 'Add a message (optional)...'
+                            : null,
+                        hintStyle: TextStyle(color: t.textMuted),
+                        border: InputBorder.none,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 4,
+                        ),
                       ),
                     ),
                   ),

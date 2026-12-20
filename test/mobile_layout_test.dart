@@ -105,13 +105,18 @@ void main() {
           ),
         );
 
+        final triggerBox = tester.getRect(find.byType(ModelPickerTrigger));
         await tester.tap(find.byType(ModelPickerTrigger));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Mobile bottom sheet uses full screen width.
-        final sheetBox = tester.getRect(find.byType(BottomSheet));
+        // Mobile picker opens at the top beneath the header trigger and uses full screen width.
+        final sheetBox =
+            tester.getRect(find.byKey(const ValueKey('mobile-model-picker-sheet')));
         expect(sheetBox.width, closeTo(entry.size.width, 1.0));
+        expect(sheetBox.top, greaterThanOrEqualTo(triggerBox.bottom));
+        expect(sheetBox.top, lessThan(triggerBox.bottom + 24.0));
+        expect(sheetBox.top, lessThan(entry.size.height * 0.25));
 
         // Lab pills do not overlap each other.
         final labLabels = ['Gemini', 'GPT / OpenAI', 'Claude'];
@@ -135,7 +140,7 @@ void main() {
       });
 
       testWidgets(
-          'SettingsModal tabs wrap without overlap and remain readable at ${entry.name}',
+          'SettingsModal tabs stay on a single line without overlap and remain readable at ${entry.name}',
           (tester) async {
         tester.view.physicalSize = entry.size;
         tester.view.devicePixelRatio = 1.0;
@@ -178,12 +183,24 @@ void main() {
           expect(finder, findsOneWidget, reason: 'missing tab "$label"');
           final rect = tester.getRect(finder);
           expect(rect.left, greaterThanOrEqualTo(0));
-          expect(rect.right, lessThanOrEqualTo(entry.size.width));
           tabRects.add(rect);
         }
         _expectNoOverlaps(tabRects, reason: 'settings tabs ${entry.name}');
+        // All tabs sit on a single horizontal line (no wrapping onto two lines).
+        for (var i = 1; i < tabRects.length; i++) {
+          expect(
+            (tabRects[i].center.dy - tabRects.first.center.dy).abs(),
+            lessThan(2.0),
+            reason:
+                'settings tab "${tabLabels[i]}" wrapped onto another line at ${entry.name}',
+          );
+        }
 
         // Tapping Remote Control switches tab cleanly without overflow.
+        await tester.ensureVisible(find.text('Remote Control'));
+        await tester.pumpAndSettle();
+        final remoteRect = tester.getRect(find.text('Remote Control'));
+        expect(remoteRect.right, lessThanOrEqualTo(entry.size.width));
         await tester.tap(find.text('Remote Control'));
         await tester.pumpAndSettle();
         expect(find.text('Allow this device to be controlled'), findsOneWidget);

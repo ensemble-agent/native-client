@@ -5,6 +5,7 @@ import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
 import 'smooth_scroll.dart';
 import 'spring_animations.dart';
+import 'swipe_dismiss_sheet.dart';
 
 class ModelPickerTrigger extends StatelessWidget {
   const ModelPickerTrigger({
@@ -50,29 +51,62 @@ class ModelPickerTrigger extends StatelessWidget {
   }
 
   void _openPicker(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
+    final media = MediaQuery.of(context);
+    final width = media.size.width;
+    final box = context.findRenderObject() as RenderBox?;
+    final origin = box?.localToGlobal(Offset.zero) ??
+        Offset(16, media.padding.top + 10);
+    final triggerHeight = box?.size.height ?? 38;
+
     if (width < 640) {
-      showModalBottomSheet<void>(
+      final topOffset = (origin.dy + triggerHeight + 6)
+          .clamp(media.padding.top + 4.0, media.size.height * 0.35)
+          .toDouble();
+
+      showGeneralDialog<void>(
         context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        constraints: BoxConstraints(maxWidth: width),
-        builder: (ctx) => _MobileModelPickerSheet(
-          models: models,
-          selectedModelId: selectedModelId,
-          thinkingLevel: thinkingLevel,
-          splitByProvider: splitByProvider,
-          onSelectModel: onSelectModel,
-          onSelectThinkingLevel: onSelectThinkingLevel,
-          onManageVisibility: onManageVisibility,
+        barrierDismissible: true,
+        barrierLabel: 'Model picker',
+        barrierColor: Colors.black38,
+        transitionDuration: const Duration(milliseconds: 220),
+        transitionBuilder: ensembleDialogTransitionBuilder(
+          alignment: Alignment.topCenter,
+          initialScale: 0.98,
+          offsetY: -14.0,
         ),
+        pageBuilder: (ctx, _, _) {
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () => Navigator.of(ctx).maybePop(),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                top: topOffset,
+                child: Material(
+                  color: Colors.transparent,
+                  child: _MobileModelPickerSheet(
+                    topOffset: topOffset,
+                    models: models,
+                    selectedModelId: selectedModelId,
+                    thinkingLevel: thinkingLevel,
+                    splitByProvider: splitByProvider,
+                    onSelectModel: onSelectModel,
+                    onSelectThinkingLevel: onSelectThinkingLevel,
+                    onManageVisibility: onManageVisibility,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       );
       return;
     }
-
-    final box = context.findRenderObject() as RenderBox?;
-    final origin = box?.localToGlobal(Offset.zero) ?? const Offset(16, 56);
-    final triggerHeight = box?.size.height ?? 38;
 
     showGeneralDialog<void>(
       context: context,
@@ -253,6 +287,7 @@ class _DesktopModelPickerPopover extends StatelessWidget {
 
 class _MobileModelPickerSheet extends StatelessWidget {
   const _MobileModelPickerSheet({
+    required this.topOffset,
     required this.models,
     required this.selectedModelId,
     required this.thinkingLevel,
@@ -262,6 +297,7 @@ class _MobileModelPickerSheet extends StatelessWidget {
     this.onManageVisibility,
   });
 
+  final double topOffset;
   final List<UserModelOption> models;
   final String selectedModelId;
   final ThinkingLevel? thinkingLevel;
@@ -273,57 +309,77 @@ class _MobileModelPickerSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
-    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
-    final screenH = MediaQuery.sizeOf(context).height;
-    final availH = (screenH - viewInsetsBottom).clamp(240.0, screenH);
+    final media = MediaQuery.of(context);
+    final viewInsetsBottom = media.viewInsets.bottom;
+    final screenH = media.size.height;
+    final availH =
+        (screenH - topOffset - viewInsetsBottom - 16.0).clamp(200.0, screenH);
 
-    return AnimatedPadding(
-      duration: const Duration(milliseconds: 180),
-      curve: EnsembleSprings.appleEase,
-      padding: EdgeInsets.only(bottom: viewInsetsBottom),
+    return SwipeDismissSheet(
+      allowSwipeDown: true,
+      allowSwipeUp: true,
+      dismissThreshold: 80.0,
+      velocityThreshold: 400.0,
+      onDismiss: () => Navigator.of(context).maybePop(),
       child: Container(
+        key: const ValueKey('mobile-model-picker-sheet'),
         width: double.infinity,
         constraints: BoxConstraints(
-          maxHeight: availH * 0.85,
+          maxHeight: availH * 0.9,
         ),
         decoration: BoxDecoration(
           color: t.popover,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: const BorderRadius.vertical(
+            bottom: Radius.circular(22),
+          ),
           border: Border(
             top: BorderSide(color: t.border),
+            bottom: BorderSide(color: t.border),
             left: BorderSide(color: t.border),
             right: BorderSide(color: t.border),
           ),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x45000000),
+              blurRadius: 28,
+              offset: Offset(0, 10),
+            ),
+          ],
         ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 8),
-              Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: t.border,
-                  borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: _ModelPickerBody(
+                models: models,
+                selectedModelId: selectedModelId,
+                thinkingLevel: thinkingLevel,
+                splitByProvider: splitByProvider,
+                isMobile: true,
+                onSelectModel: onSelectModel,
+                onSelectThinkingLevel: onSelectThinkingLevel,
+                onManageVisibility: onManageVisibility,
+              ),
+            ),
+            SwipeDismissHandle(
+              child: SizedBox(
+                width: double.infinity,
+                height: 20,
+                child: Center(
+                  child: Container(
+                    key: const ValueKey('model-picker-mobile-drag-handle'),
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: t.border,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
                 ),
               ),
-              const SizedBox(height: 4),
-              Flexible(
-                child: _ModelPickerBody(
-                  models: models,
-                  selectedModelId: selectedModelId,
-                  thinkingLevel: thinkingLevel,
-                  splitByProvider: splitByProvider,
-                  isMobile: true,
-                  onSelectModel: onSelectModel,
-                  onSelectThinkingLevel: onSelectThinkingLevel,
-                  onManageVisibility: onManageVisibility,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -487,6 +543,9 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                           key: ValueKey('search_${filtered.length}'),
                           builder: (_, scrollCtrl) => ListView(
                             controller: scrollCtrl,
+                            physics: widget.isMobile
+                                ? const ClampingScrollPhysics()
+                                : null,
                             shrinkWrap: true,
                             padding: const EdgeInsets.all(6),
                             children: [
@@ -524,6 +583,9 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                               key: const ValueKey('flat'),
                               builder: (_, scrollCtrl) => ListView(
                                 controller: scrollCtrl,
+                                physics: widget.isMobile
+                                    ? const ClampingScrollPhysics()
+                                    : null,
                                 shrinkWrap: true,
                                 padding: const EdgeInsets.all(6),
                                 children: [
@@ -625,6 +687,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
             key: activeKey,
             builder: (_, scrollCtrl) => ListView(
               controller: scrollCtrl,
+              physics: widget.isMobile ? const ClampingScrollPhysics() : null,
               shrinkWrap: true,
               padding: const EdgeInsets.all(6),
               children: [
@@ -763,6 +826,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
           child: SmoothScrollBuilder(
             builder: (_, scrollCtrl) => ListView(
               controller: scrollCtrl,
+              physics: widget.isMobile ? const ClampingScrollPhysics() : null,
               shrinkWrap: true,
               padding: const EdgeInsets.all(6),
               children: [

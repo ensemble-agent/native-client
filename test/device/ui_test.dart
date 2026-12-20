@@ -812,6 +812,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
+      await tester.ensureVisible(find.text('Remote Control'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Remote Control'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

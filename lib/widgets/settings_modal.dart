@@ -17,6 +17,7 @@ import 'share_dialog.dart';
 import 'shared_chat_view.dart';
 import 'smooth_scroll.dart';
 import 'spring_animations.dart';
+import 'swipe_dismiss_sheet.dart';
 import 'themed_select.dart';
 
 class SettingsModal extends StatefulWidget {
@@ -172,222 +173,191 @@ class _SettingsModalState extends State<SettingsModal> {
         type: MaterialType.transparency,
         child: Column(
           children: [
-          // Header
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 12, 12),
-            child: Row(
+          // Header (and mobile drag handle)
+          SwipeDismissHandle(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  'Settings',
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -0.3,
-                    color: t.text,
-                  ),
-                ),
-                const Spacer(),
-                InkWell(
-                  mouseCursor: SystemMouseCursors.click,
-                  onTap: () => Navigator.of(context).pop(),
-                  borderRadius: BorderRadius.circular(999),
-                  child: SizedBox(
-                    width: 34,
-                    height: 34,
-                    child: Icon(
-                      LucideIcons.x,
-                      size: 18,
-                      color: t.textSecondary,
+                if (isMobile) ...[
+                  const SizedBox(height: 8),
+                  Center(
+                    child: Container(
+                      key: const ValueKey('settings-mobile-drag-handle'),
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: t.border,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
                   ),
+                ],
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    isMobile ? 10 : 16,
+                    12,
+                    12,
+                  ),
+                  child: Row(
+                    children: [
+                      Text(
+                        'Settings',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.3,
+                          color: t.text,
+                        ),
+                      ),
+                      const Spacer(),
+                      InkWell(
+                        mouseCursor: SystemMouseCursors.click,
+                        onTap: () => Navigator.of(context).pop(),
+                        borderRadius: BorderRadius.circular(999),
+                        child: SizedBox(
+                          width: 34,
+                          height: 34,
+                          child: Icon(
+                            LucideIcons.x,
+                            size: 18,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
 
-          // Ensemble sliding pill tab bar (wraps cleanly on narrow/mobile screens)
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              isMobile ? 16 : 20,
-              0,
-              isMobile ? 16 : 20,
-              12,
-            ),
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(3),
-              decoration: BoxDecoration(
-                color: t.surface,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: t.border),
-              ),
-              child: LayoutBuilder(
-                builder: (_, constraints) {
-                  final slotW = constraints.maxWidth / tabs.length;
-                  final useSegmentedRow = !isMobile && slotW >= 105;
-                  if (!useSegmentedRow) {
-                    return Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      children: [
-                        for (var i = 0; i < tabs.length; i++)
-                          InkWell(
-                            mouseCursor: SystemMouseCursors.click,
-                            borderRadius: BorderRadius.circular(9),
-                            onTap: () {
+                // Ensemble single-line sliding pill tab bar
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    isMobile ? 12 : 20,
+                    0,
+                    isMobile ? 12 : 20,
+                    12,
+                  ),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: t.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: t.border),
+                    ),
+                    child: LayoutBuilder(
+                      builder: (_, constraints) {
+                        final slotW = constraints.maxWidth / tabs.length;
+                        final useSegmentedRow = !isMobile && slotW >= 105;
+                        if (!useSegmentedRow) {
+                          return _SingleLineSlidingTabBar(
+                            tabs: tabs,
+                            activeIndex: clampedTab,
+                            maxWidth: constraints.maxWidth,
+                            tokens: t,
+                            onSelect: (i) {
                               if (i == clampedTab) return;
                               setState(() {
                                 _slideDir = i > clampedTab ? 1 : -1;
                                 _tab = i;
                               });
                             },
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 180),
-                              curve: EnsembleSprings.appleEase,
-                              height: 32,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: clampedTab == i
-                                    ? t.popover
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(9),
-                                border: clampedTab == i
-                                    ? Border.all(color: t.border)
-                                    : null,
-                                boxShadow: clampedTab == i
-                                    ? const [
-                                        BoxShadow(
-                                          color: Color(0x18000000),
-                                          blurRadius: 4,
-                                          offset: Offset(0, 1),
-                                        ),
-                                      ]
-                                    : null,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    tabs[i].icon,
-                                    size: 13.5,
-                                    color: clampedTab == i
-                                        ? t.text
-                                        : t.textSecondary,
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Flexible(
-                                    child: Text(
-                                      tabs[i].label,
-                                      maxLines: 1,
-                                      softWrap: false,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        height: 1.0,
-                                        fontWeight: clampedTab == i
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
-                                        color: clampedTab == i
-                                            ? t.text
-                                            : t.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    );
-                  }
+                          );
+                        }
 
-                  return SizedBox(
-                    height: 34,
-                    child: Stack(
-                      children: [
-                        SpringSegmentedIndicator(
-                          activeIndex: clampedTab,
-                          slotWidth: slotW,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: t.popover,
-                              borderRadius: BorderRadius.circular(9),
-                              border: Border.all(color: t.border),
-                              boxShadow: const [
-                                BoxShadow(
-                                  color: Color(0x18000000),
-                                  blurRadius: 4,
-                                  offset: Offset(0, 1),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        SizedBox.expand(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                        return SizedBox(
+                          height: 34,
+                          child: Stack(
                             children: [
-                              for (var i = 0; i < tabs.length; i++)
-                                Expanded(
-                                  child: MouseRegion(
-                                    cursor: SystemMouseCursors.click,
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () {
-                                        if (i == clampedTab) return;
-                                        setState(() {
-                                          _slideDir = i > clampedTab ? 1 : -1;
-                                          _tab = i;
-                                        });
-                                      },
-                                      child: Center(
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.center,
-                                          children: [
-                                            Icon(
-                                              tabs[i].icon,
-                                              size: 13.5,
-                                              color: clampedTab == i
-                                                  ? t.text
-                                                  : t.textSecondary,
-                                            ),
-                                            const SizedBox(width: 5),
-                                            Flexible(
-                                              child: Text(
-                                                tabs[i].label,
-                                                maxLines: 1,
-                                                softWrap: false,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  height: 1.0,
-                                                  fontWeight: clampedTab == i
-                                                      ? FontWeight.w600
-                                                      : FontWeight.w500,
-                                                  color: clampedTab == i
-                                                      ? t.text
-                                                      : t.textSecondary,
-                                                ),
+                              SpringSegmentedIndicator(
+                                activeIndex: clampedTab,
+                                slotWidth: slotW,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color: t.popover,
+                                    borderRadius: BorderRadius.circular(9),
+                                    border: Border.all(color: t.border),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x18000000),
+                                        blurRadius: 4,
+                                        offset: Offset(0, 1),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              SizedBox.expand(
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    for (var i = 0; i < tabs.length; i++)
+                                      Expanded(
+                                        child: MouseRegion(
+                                          cursor: SystemMouseCursors.click,
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: () {
+                                              if (i == clampedTab) return;
+                                              setState(() {
+                                                _slideDir =
+                                                    i > clampedTab ? 1 : -1;
+                                                _tab = i;
+                                              });
+                                            },
+                                            child: Center(
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.center,
+                                                children: [
+                                                  Icon(
+                                                    tabs[i].icon,
+                                                    size: 13.5,
+                                                    color: clampedTab == i
+                                                        ? t.text
+                                                        : t.textSecondary,
+                                                  ),
+                                                  const SizedBox(width: 5),
+                                                  Flexible(
+                                                    child: Text(
+                                                      tabs[i].label,
+                                                      maxLines: 1,
+                                                      softWrap: false,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        height: 1.0,
+                                                        fontWeight:
+                                                            clampedTab == i
+                                                                ? FontWeight
+                                                                    .w600
+                                                                : FontWeight
+                                                                    .w500,
+                                                        color: clampedTab == i
+                                                            ? t.text
+                                                            : t.textSecondary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
                                               ),
                                             ),
-                                          ],
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  ),
+                                  ],
                                 ),
+                              ),
                             ],
                           ),
-                        ),
-                      ],
+                        );
+                      },
                     ),
-                  );
-                },
-              ),
+                  ),
+                ),
+              ],
             ),
           ),
 
@@ -452,7 +422,18 @@ class _SettingsModalState extends State<SettingsModal> {
         backgroundColor: Colors.transparent,
         body: Align(
           alignment: Alignment.bottomCenter,
-          child: sheet,
+          child: SwipeDismissSheet(
+            key: const ValueKey('settings-mobile-swipe-sheet'),
+            allowSwipeDown: true,
+            allowSwipeUp: false,
+            resetKey: selectedLabel,
+            isAtTop: () {
+              final ctrl = _activeScrollController(selectedLabel);
+              return !ctrl.hasClients || ctrl.offset <= 0.5;
+            },
+            onDismiss: () => Navigator.of(context).maybePop(),
+            child: sheet,
+          ),
         ),
       );
     }
@@ -463,6 +444,14 @@ class _SettingsModalState extends State<SettingsModal> {
         child: sheet,
       ),
     );
+  }
+
+  SmoothScrollController _activeScrollController(String selectedLabel) {
+    if (selectedLabel == 'General') return _generalScrollCtrl;
+    if (selectedLabel == 'Models') return _modelsScrollCtrl;
+    if (selectedLabel == 'Shared') return _sharesScrollCtrl;
+    if (selectedLabel == 'Remote Control') return _remoteScrollCtrl;
+    return _assistantScrollCtrl;
   }
 
   String _activeTabKey(String selectedLabel) {
@@ -541,6 +530,7 @@ class _SettingsModalState extends State<SettingsModal> {
     return ListView(
       key: const ValueKey('settings-shares'),
       controller: _sharesScrollCtrl,
+      physics: const ClampingScrollPhysics(),
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsCard(
@@ -867,6 +857,7 @@ class _SettingsModalState extends State<SettingsModal> {
     return ListView(
       key: const ValueKey('settings-general'),
       controller: _generalScrollCtrl,
+      physics: const ClampingScrollPhysics(),
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsSectionLabel(label: 'APPEARANCE & DEFAULTS'),
@@ -960,6 +951,7 @@ class _SettingsModalState extends State<SettingsModal> {
     return ListView(
       key: const ValueKey('settings-models'),
       controller: _modelsScrollCtrl,
+      physics: const ClampingScrollPhysics(),
       padding: const EdgeInsets.all(20),
       children: [
         Text(
@@ -1250,6 +1242,7 @@ class _SettingsModalState extends State<SettingsModal> {
 
         return ListView(
           controller: _remoteScrollCtrl,
+          physics: const ClampingScrollPhysics(),
           padding: const EdgeInsets.all(20),
           children: [
             _SettingsSectionLabel(label: 'REMOTE DEVICE CONTROL'),
@@ -1947,6 +1940,7 @@ class _SettingsModalState extends State<SettingsModal> {
     return ListView(
       key: const ValueKey('settings-assistant'),
       controller: _assistantScrollCtrl,
+      physics: const ClampingScrollPhysics(),
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsSectionLabel(label: 'ANDROID DIGITAL ASSISTANT'),
@@ -2292,6 +2286,254 @@ class _SettingsShareBadge extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SingleLineSlidingTabBar extends StatefulWidget {
+  const _SingleLineSlidingTabBar({
+    required this.tabs,
+    required this.activeIndex,
+    required this.maxWidth,
+    required this.tokens,
+    required this.onSelect,
+  });
+
+  final List<({String label, IconData icon})> tabs;
+  final int activeIndex;
+  final double maxWidth;
+  final EnsembleTokens tokens;
+  final ValueChanged<int> onSelect;
+
+  @override
+  State<_SingleLineSlidingTabBar> createState() =>
+      _SingleLineSlidingTabBarState();
+}
+
+class _SingleLineSlidingTabBarState extends State<_SingleLineSlidingTabBar>
+    with TickerProviderStateMixin {
+  final ScrollController _scrollCtrl = ScrollController();
+  late final AnimationController _leftCtrl;
+  late final AnimationController _widthCtrl;
+  bool _initialized = false;
+  List<double> _cachedWidths = const [];
+  List<double> _cachedLefts = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _leftCtrl = AnimationController.unbounded(vsync: this, value: 0.0);
+    _widthCtrl = AnimationController.unbounded(vsync: this, value: 0.0);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SingleLineSlidingTabBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeIndex != widget.activeIndex ||
+        oldWidget.tabs.length != widget.tabs.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _animateIndicatorToActive();
+        _ensureActiveVisible();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    _leftCtrl.dispose();
+    _widthCtrl.dispose();
+    super.dispose();
+  }
+
+  void _animateIndicatorToActive() {
+    if (_cachedWidths.isEmpty) return;
+    final idx = widget.activeIndex.clamp(0, _cachedWidths.length - 1);
+    final targetLeft = _cachedLefts[idx];
+    final targetWidth = _cachedWidths[idx];
+    if (!_initialized) {
+      _initialized = true;
+      _leftCtrl.value = targetLeft;
+      _widthCtrl.value = targetWidth;
+      return;
+    }
+    _leftCtrl.animateSpringTo(targetLeft, spring: EnsembleSprings.pill);
+    _widthCtrl.animateSpringTo(targetWidth, spring: EnsembleSprings.pill);
+  }
+
+  void _ensureActiveVisible() {
+    if (!_scrollCtrl.hasClients || _cachedWidths.isEmpty) return;
+    final idx = widget.activeIndex.clamp(0, _cachedWidths.length - 1);
+    final tabLeft = _cachedLefts[idx];
+    final tabRight = tabLeft + _cachedWidths[idx];
+    final vp = _scrollCtrl.position.viewportDimension;
+    final current = _scrollCtrl.offset;
+    double? target;
+    if (tabLeft < current) {
+      target = tabLeft;
+    } else if (tabRight > current + vp) {
+      target = tabRight - vp;
+    }
+    if (target != null) {
+      _scrollCtrl.animateTo(
+        target.clamp(0.0, _scrollCtrl.position.maxScrollExtent),
+        duration: const Duration(milliseconds: 220),
+        curve: EnsembleSprings.appleEase,
+      );
+    }
+  }
+
+  List<double> _measureTabWidths(BuildContext context, bool compact) {
+    final textScaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    final fontSize = compact ? 11.0 : 11.5;
+    final iconSize = compact ? 12.0 : 13.0;
+    final iconGap = compact ? 3.5 : 4.0;
+    final hPad = compact ? 7.0 : 10.0;
+    final style = DefaultTextStyle.of(context).style.copyWith(
+      fontSize: fontSize,
+      height: 1.0,
+      fontWeight: FontWeight.w600,
+    );
+
+    final widths = <double>[];
+    for (final tab in widget.tabs) {
+      final tp = TextPainter(
+        text: TextSpan(text: tab.label, style: style),
+        maxLines: 1,
+        textDirection: direction,
+        textScaler: textScaler,
+      )..layout();
+      widths.add(tp.width.ceilToDouble() + iconSize + iconGap + hPad * 2 + 2.0);
+      tp.dispose();
+    }
+    return widths;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.tokens;
+    final compact = widget.maxWidth < 460;
+    final fontSize = compact ? 11.0 : 11.5;
+    final iconSize = compact ? 12.0 : 13.0;
+    final iconGap = compact ? 3.5 : 4.0;
+
+    var widths = _measureTabWidths(context, compact);
+    var totalW = widths.fold<double>(0.0, (a, b) => a + b);
+
+    // If all tabs fit cleanly on a single line within maxWidth, distribute any
+    // extra horizontal space evenly so the segmented bar feels balanced.
+    final fitsWithoutScroll = totalW <= widget.maxWidth;
+    if (fitsWithoutScroll && widths.isNotEmpty) {
+      final extraPerTab = (widget.maxWidth - totalW) / widths.length;
+      widths = [for (final w in widths) w + extraPerTab];
+      totalW = widget.maxWidth;
+    }
+
+    final lefts = <double>[];
+    var cursor = 0.0;
+    for (final w in widths) {
+      lefts.add(cursor);
+      cursor += w;
+    }
+
+    final idx = widget.activeIndex.clamp(0, widths.length - 1);
+    final layoutChanged = _cachedWidths.length != widths.length ||
+        !listEquals(_cachedWidths, widths);
+    _cachedWidths = widths;
+    _cachedLefts = lefts;
+
+    if (!_initialized || layoutChanged) {
+      _initialized = true;
+      _leftCtrl.value = lefts[idx];
+      _widthCtrl.value = widths[idx];
+    }
+
+    final bar = SizedBox(
+      width: totalW,
+      height: 32,
+      child: Stack(
+        children: [
+          AnimatedBuilder(
+            animation: Listenable.merge([_leftCtrl, _widthCtrl]),
+            builder: (_, child) => Positioned(
+              left: _leftCtrl.value,
+              top: 0,
+              bottom: 0,
+              width: _widthCtrl.value.clamp(0.0, totalW),
+              child: child!,
+            ),
+            child: Container(
+              decoration: BoxDecoration(
+                color: t.popover,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: t.border),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x18000000),
+                    blurRadius: 4,
+                    offset: Offset(0, 1),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              for (var i = 0; i < widget.tabs.length; i++)
+                SizedBox(
+                  width: widths[i],
+                  height: 32,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => widget.onSelect(i),
+                      child: Center(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Icon(
+                              widget.tabs[i].icon,
+                              size: iconSize,
+                              color: idx == i ? t.text : t.textSecondary,
+                            ),
+                            SizedBox(width: iconGap),
+                            Text(
+                              widget.tabs[i].label,
+                              maxLines: 1,
+                              softWrap: false,
+                              style: TextStyle(
+                                fontSize: fontSize,
+                                height: 1.0,
+                                fontWeight: idx == i
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: idx == i ? t.text : t.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    if (fitsWithoutScroll) return bar;
+
+    return SingleChildScrollView(
+      key: const ValueKey('settings-mobile-tabs-scroll'),
+      controller: _scrollCtrl,
+      scrollDirection: Axis.horizontal,
+      physics: const ClampingScrollPhysics(),
+      child: bar,
     );
   }
 }
