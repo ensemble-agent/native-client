@@ -350,9 +350,7 @@ class _MessageItemViewState extends State<MessageItemView> {
     final inner = msg.role == 'user'
         ? _buildUserMessage(context, msg)
         : _buildAssistantMessage(context, msg);
-    final wrapped = RepaintBoundary(
-      child: SelectionArea(child: inner),
-    );
+    final wrapped = RepaintBoundary(child: inner);
     _cachedBody = wrapped;
     return wrapped;
   }
@@ -2012,20 +2010,24 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
                         ),
                       ),
                     ),
-                    if (count > 3 && isWide) ...[
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          _expanded
-                              ? 'All $count steps'
-                              : 'Latest 3 of $count',
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11.5, color: t.textMuted),
-                        ),
-                      ),
-                    ] else
-                      const Spacer(),
-                    if (count > 3 && isWide) const Spacer(),
+                    Expanded(
+                      child: count > 3 && isWide
+                          ? Padding(
+                              padding: const EdgeInsets.only(left: 8),
+                              child: Text(
+                                _expanded
+                                    ? 'All $count steps'
+                                    : 'Latest 3 of $count',
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: t.textMuted,
+                                ),
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
                     if (widget.isLive) ...[
                       SizedBox(
                         width: 13,
@@ -2150,7 +2152,7 @@ class _ThoughtWorkRowState extends State<_ThoughtWorkRow> {
                 border: Border(top: BorderSide(color: t.border)),
               ),
               child: SingleChildScrollView(
-                child: SelectableText(
+                child: Text(
                   widget.text,
                   style: TextStyle(
                     fontSize: 12.5,
@@ -2286,7 +2288,7 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: SingleChildScrollView(
-                        child: SelectableText(
+                        child: Text(
                           _safePrettyJson(tool.rawInput),
                           style: TextStyle(
                             fontFamily: 'JetBrainsMono',
@@ -2363,7 +2365,7 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: SingleChildScrollView(
-                          child: SelectableText(
+                          child: Text(
                             part.text!,
                             style: TextStyle(
                               fontFamily: 'JetBrainsMono',
@@ -2393,7 +2395,7 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: SingleChildScrollView(
-                          child: SelectableText(
+                          child: Text(
                             _safePrettyJson(tool.rawOutput),
                             style: TextStyle(
                               fontFamily: 'JetBrainsMono',
