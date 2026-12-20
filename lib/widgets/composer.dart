@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
+import '../services/clipboard_attachment_service.dart';
 import '../theme/ensemble_theme.dart';
 import 'spring_animations.dart';
 import 'themed_select.dart';
@@ -44,6 +47,8 @@ class ComposerBox extends StatefulWidget {
     this.canShareDevice = false,
     this.isDeviceShared = false,
     this.onToggleShareDevice,
+    this.focusNode,
+    this.onEditLastUserMessage,
   });
 
   final String input;
@@ -82,6 +87,8 @@ class ComposerBox extends StatefulWidget {
   final bool canShareDevice;
   final bool isDeviceShared;
   final VoidCallback? onToggleShareDevice;
+  final FocusNode? focusNode;
+  final VoidCallback? onEditLastUserMessage;
 
   @override
   State<ComposerBox> createState() => _ComposerBoxState();
@@ -91,22 +98,138 @@ enum _AttachChoice { photoGallery, takePhoto, pickFile }
 
 class _ComposerBoxState extends State<ComposerBox> {
   late final TextEditingController _textCtrl;
-  final FocusNode _focusNode = FocusNode();
+  FocusNode? _ownedFocusNode;
+  FocusNode get _focusNode => widget.focusNode ?? (_ownedFocusNode ??= FocusNode());
+  FocusOnKeyEventCallback? _prevOnKeyEvent;
+  FocusNode? _hookedFocusNode;
   final FocusNode _keyboardListenerFocusNode = FocusNode(skipTraversal: true);
   final ImagePicker _imagePicker = ImagePicker();
   bool _dragOver = false;
   bool _ctrlHeld = false;
   bool _sendLocked = false;
+  bool _pasting = false;
 
   @override
   void initState() {
     super.initState();
     _textCtrl = TextEditingController(text: widget.input);
+    _attachFocusKeyHandler();
+  }
+
+  void _attachFocusKeyHandler() {
+    final node = _focusNode;
+    if (identical(_hookedFocusNode, node)) return;
+    _detachFocusKeyHandler();
+    _hookedFocusNode = node;
+    _prevOnKeyEvent = node.onKeyEvent;
+    node.onKeyEvent = _handleComposerKeyEvent;
+  }
+
+  void _detachFocusKeyHandler() {
+    final node = _hookedFocusNode;
+    if (node != null) {
+      node.onKeyEvent = _prevOnKeyEvent;
+      _hookedFocusNode = null;
+      _prevOnKeyEvent = null;
+    }
+  }
+
+  KeyEventResult _handleComposerKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent) {
+      final hw = HardwareKeyboard.instance;
+      final isMac = defaultTargetPlatform == TargetPlatform.macOS;
+      final hasPrimaryModifier = isMac
+          ? (hw.isMetaPressed && !hw.isControlPressed && !hw.isAltPressed)
+          : (hw.isControlPressed && !hw.isMetaPressed && !hw.isAltPressed);
+
+      // Ctrl+V / Cmd+V: attach clipboard files/images, or fall back to text paste.
+      if (widget.fileUploadsEnabled &&
+          hasPrimaryModifier &&
+          !hw.isShiftPressed &&
+          event.logicalKey == LogicalKeyboardKey.keyV) {
+        unawaited(_handlePasteFromClipboard());
+        return KeyEventResult.handled;
+      }
+
+      // Up arrow when composer is empty edits the last user prompt without
+      // interfering with multiline navigation when text is present.
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+          !hw.isControlPressed &&
+          !hw.isMetaPressed &&
+          !hw.isAltPressed &&
+          !hw.isShiftPressed &&
+          _textCtrl.text.isEmpty &&
+          !widget.isStreaming &&
+          widget.onEditLastUserMessage != null) {
+        widget.onEditLastUserMessage!();
+        return KeyEventResult.handled;
+      }
+    }
+
+    return _prevOnKeyEvent?.call(node, event) ?? KeyEventResult.ignored;
+  }
+
+  Future<void> _handlePasteFromClipboard() async {
+    if (_pasting) return;
+    _pasting = true;
+    try {
+      final items = await ClipboardAttachmentService.readAttachments();
+      if (!mounted) return;
+      if (items.isNotEmpty) {
+        for (final item in items) {
+          await widget.onAttachBytes(
+            name: item.name,
+            bytes: item.bytes,
+            mimeType: item.mimeType,
+            filePath: item.filePath,
+          );
+        }
+        return;
+      }
+      await _pastePlainTextFallback();
+    } finally {
+      _pasting = false;
+    }
+  }
+
+  Future<void> _pastePlainTextFallback() async {
+    if (!mounted) return;
+    final ctx = _focusNode.context;
+    EditableTextState? editable;
+    if (ctx != null) {
+      if (ctx is StatefulElement && ctx.state is EditableTextState) {
+        editable = ctx.state as EditableTextState;
+      } else {
+        editable = ctx.findAncestorStateOfType<EditableTextState>();
+      }
+    }
+    if (editable != null) {
+      await editable.pasteText(SelectionChangedCause.keyboard);
+      return;
+    }
+
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final pasted = data?.text;
+    if (!mounted || pasted == null || pasted.isEmpty) return;
+    final val = _textCtrl.value;
+    final sel = val.selection.isValid
+        ? val.selection
+        : TextSelection.collapsed(offset: val.text.length);
+    final nextText = val.text.replaceRange(sel.start, sel.end, pasted);
+    final nextOffset = sel.start + pasted.length;
+    _textCtrl.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: nextOffset),
+    );
+    widget.onInputChanged(nextText);
   }
 
   @override
   void didUpdateWidget(covariant ComposerBox oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(widget.focusNode, oldWidget.focusNode)) {
+      _attachFocusKeyHandler();
+    }
     if (widget.inputRevision != oldWidget.inputRevision) {
       _sendLocked = false;
       if (widget.input != _textCtrl.text) {
@@ -138,8 +261,9 @@ class _ComposerBoxState extends State<ComposerBox> {
 
   @override
   void dispose() {
+    _detachFocusKeyHandler();
     _textCtrl.dispose();
-    _focusNode.dispose();
+    _ownedFocusNode?.dispose();
     _keyboardListenerFocusNode.dispose();
     super.dispose();
   }
@@ -319,6 +443,41 @@ class _ComposerBoxState extends State<ComposerBox> {
                     ? TextInputAction.newline
                     : TextInputAction.send,
                 onChanged: widget.onInputChanged,
+                contentInsertionConfiguration:
+                    Platform.isAndroid && widget.fileUploadsEnabled
+                        ? ContentInsertionConfiguration(
+                            allowedMimeTypes: const [
+                              'image/png',
+                              'image/jpeg',
+                              'image/gif',
+                              'image/webp',
+                              'image/*',
+                            ],
+                            onContentInserted: (content) {
+                              final data = content.data;
+                              if (data == null || data.isEmpty) return;
+                              final mime = content.mimeType.isNotEmpty
+                                  ? content.mimeType
+                                  : ClipboardAttachmentService
+                                          .detectImageFormatFromBytes(data)
+                                      .mimeType;
+                              final rawName = content.uri.split('/').last;
+                              final ext = ClipboardAttachmentService
+                                  .extensionFromMimeType(mime);
+                              final name = rawName.contains('.') &&
+                                      rawName.length <= 120
+                                  ? rawName
+                                  : 'pasted-image-${DateTime.now().millisecondsSinceEpoch}.$ext';
+                              unawaited(
+                                widget.onAttachBytes(
+                                  name: name,
+                                  bytes: data,
+                                  mimeType: mime,
+                                ),
+                              );
+                            },
+                          )
+                        : null,
                 style: TextStyle(
                   fontSize: 15.5,
                   height: 1.5,

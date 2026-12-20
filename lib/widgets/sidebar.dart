@@ -6,6 +6,38 @@ import 'brand_icons.dart';
 import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 
+/// Groups conversations in the exact display order used by [EnsembleSidebar]
+/// (Pinned -> Today -> Yesterday -> Previous 7 Days -> Older).
+List<Conversation> orderedSidebarConversations(List<Conversation> items) {
+  final now = DateTime.now();
+  final startOfToday =
+      DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+  final startOfYesterday = startOfToday - 86400000;
+  final startOfWeek = startOfToday - 6 * 86400000;
+
+  final pinned = <Conversation>[];
+  final today = <Conversation>[];
+  final yesterday = <Conversation>[];
+  final week = <Conversation>[];
+  final older = <Conversation>[];
+
+  for (final c in items) {
+    if (c.pinned) {
+      pinned.add(c);
+    } else if (c.updatedAt >= startOfToday) {
+      today.add(c);
+    } else if (c.updatedAt >= startOfYesterday) {
+      yesterday.add(c);
+    } else if (c.updatedAt >= startOfWeek) {
+      week.add(c);
+    } else {
+      older.add(c);
+    }
+  }
+
+  return [...pinned, ...today, ...yesterday, ...week, ...older];
+}
+
 class EnsembleSidebar extends StatefulWidget {
   const EnsembleSidebar({
     super.key,
@@ -32,6 +64,7 @@ class EnsembleSidebar extends StatefulWidget {
     required this.onOpenSettings,
     required this.onLogout,
     required this.onClose,
+    this.searchOpenNonce = 0,
   });
 
   final UserPublic user;
@@ -57,6 +90,7 @@ class EnsembleSidebar extends StatefulWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback onLogout;
   final VoidCallback onClose;
+  final int searchOpenNonce;
 
   @override
   State<EnsembleSidebar> createState() => _EnsembleSidebarState();
@@ -65,13 +99,40 @@ class EnsembleSidebar extends StatefulWidget {
 class _EnsembleSidebarState extends State<EnsembleSidebar> {
   bool _searchOpen = false;
   final _searchCtrl = TextEditingController();
+  final _searchFocusNode = FocusNode();
   final _listScrollCtrl = SmoothScrollController();
   bool _accountMenuOpen = false;
   bool _draggingWidth = false;
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.searchOpenNonce > 0) {
+      _searchOpen = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _searchFocusNode.requestFocus();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant EnsembleSidebar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.searchOpenNonce != oldWidget.searchOpenNonce &&
+        widget.searchOpenNonce > 0) {
+      if (!_searchOpen) {
+        setState(() => _searchOpen = true);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _searchFocusNode.requestFocus();
+      });
+    }
+  }
+
+  @override
   void dispose() {
     _searchCtrl.dispose();
+    _searchFocusNode.dispose();
     _listScrollCtrl.dispose();
     super.dispose();
   }
@@ -166,96 +227,113 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                 SizedBox(
                   height: 56,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
                     child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Flexible(
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                onPressed: widget.onClose,
-                                tooltip: 'Close sidebar',
-                                icon: Icon(
-                                  LucideIcons.panelLeftClose,
-                                  size: 19,
-                                  color: t.textSecondary,
-                                ),
-                              ),
-                              Flexible(
-                                child: InkWell(
-                                  mouseCursor: SystemMouseCursors.click,
-                                  hoverColor:
-                                      t.surfaceHover.withValues(alpha: 0.85),
-                                  onTap: () {
-                                    widget.onNewChat();
-                                    if (widget.isMobileDrawer) widget.onClose();
-                                  },
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 4,
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const ModelIcon(
-                                          iconKey: ModelIconKey.ensemble,
-                                          size: 20,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Flexible(
-                                          child: Text(
-                                            'Ensemble',
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 14,
-                                              fontWeight: FontWeight.w600,
-                                              letterSpacing: -0.2,
-                                              color: t.text,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
+                        IconButton(
+                          onPressed: widget.onClose,
+                          tooltip: 'Close sidebar',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 40,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            LucideIcons.panelLeftClose,
+                            size: 19,
+                            color: t.textSecondary,
                           ),
                         ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              onPressed: () {
-                                setState(() {
-                                  _searchOpen = !_searchOpen;
-                                  if (!_searchOpen) _searchCtrl.clear();
-                                });
-                              },
-                              tooltip: 'Search chats',
-                              icon: Icon(
-                                LucideIcons.search,
-                                size: 18,
-                                color: t.textSecondary,
-                              ),
-                            ),
-                            IconButton(
-                              onPressed: () {
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: InkWell(
+                              mouseCursor: SystemMouseCursors.click,
+                              hoverColor:
+                                  t.surfaceHover.withValues(alpha: 0.85),
+                              onTap: () {
                                 widget.onNewChat();
                                 if (widget.isMobileDrawer) widget.onClose();
                               },
-                              tooltip: 'New chat',
-                              icon: Icon(
-                                LucideIcons.squarePen,
-                                size: 18,
-                                color: t.textSecondary,
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 4,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const ModelIcon(
+                                      iconKey: ModelIconKey.ensemble,
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        'Ensemble',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          letterSpacing: -0.2,
+                                          color: t.text,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ],
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () {
+                            setState(() {
+                              _searchOpen = !_searchOpen;
+                              if (!_searchOpen) {
+                                _searchCtrl.clear();
+                              } else {
+                                WidgetsBinding.instance
+                                    .addPostFrameCallback((_) {
+                                  if (mounted) _searchFocusNode.requestFocus();
+                                });
+                              }
+                            });
+                          },
+                          tooltip: 'Search chats',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 40,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            LucideIcons.search,
+                            size: 18,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () {
+                            widget.onNewChat();
+                            if (widget.isMobileDrawer) widget.onClose();
+                          },
+                          tooltip: 'New chat',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 36,
+                            height: 40,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          icon: Icon(
+                            LucideIcons.squarePen,
+                            size: 18,
+                            color: t.textSecondary,
+                          ),
                         ),
                       ],
                     ),
@@ -344,6 +422,7 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                     padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                     child: TextField(
                       controller: _searchCtrl,
+                      focusNode: _searchFocusNode,
                       autofocus: true,
                       onChanged: (_) => setState(() {}),
                       style: TextStyle(fontSize: 13.5, color: t.text),

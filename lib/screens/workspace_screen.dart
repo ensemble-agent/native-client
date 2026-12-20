@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../state/app_controller.dart';
@@ -39,6 +41,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _showScrollToBottom = false;
   bool _shouldAutoScroll = true;
   final SmoothScrollController _scrollCtrl = SmoothScrollController();
+  final FocusNode _composerFocusNode = FocusNode();
+  int _sidebarSearchNonce = 0;
+  String? _pendingEditMessageId;
+  int _editRequestNonce = 0;
 
   late final AnimationController _assistantRevealCtrl;
   late final AnimationController _drawerCtrl;
@@ -126,10 +132,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   void _setSidebarOpen(bool open, {double? flingVelocity}) {
     if (_sidebarOpen != open) {
-      setState(() => _sidebarOpen = open);
+      setState(() {
+        _sidebarOpen = open;
+        if (!open) {
+          _sidebarSearchNonce = 0;
+        }
+      });
     }
     final screenW = MediaQuery.sizeOf(context).width;
-    final drawerW = max(1.0, min(ctrl.sidebarWidth, screenW * 0.84));
+    final drawerW =
+        max(1.0, min(max(ctrl.sidebarWidth, 280.0), screenW * 0.84));
     final normalizedVel = flingVelocity != null ? flingVelocity / drawerW : null;
     _drawerCtrl.animateSpringTo(
       open ? 1.0 : 0.0,
@@ -334,6 +346,220 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     );
   }
 
+  void _startNewChatAndFocus() {
+    _shareDeviceArmedForNewChat = false;
+    _setWorkspaceOpen(false);
+    final isDesktop = MediaQuery.sizeOf(context).width >= 768;
+    if (!isDesktop && _sidebarOpen) {
+      _setSidebarOpen(false);
+    }
+    ctrl.startNewChat();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _composerFocusNode.requestFocus();
+    });
+  }
+
+  void _focusComposer() {
+    final isDesktop = MediaQuery.sizeOf(context).width >= 768;
+    if (!isDesktop && _sidebarOpen) {
+      _setSidebarOpen(false);
+    }
+    if (!isDesktop && _workspaceOpen) {
+      _setWorkspaceOpen(false);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _composerFocusNode.requestFocus();
+    });
+  }
+
+  void _focusSidebarSearch() {
+    if (!_sidebarOpen) {
+      _setSidebarOpen(true);
+    }
+    setState(() => _sidebarSearchNonce++);
+  }
+
+  void _switchChatByDelta(int delta) {
+    final ordered = orderedSidebarConversations(ctrl.conversations);
+    if (ordered.isEmpty) return;
+    final currentIdx =
+        ordered.indexWhere((c) => c.id == ctrl.activeConversationId);
+    final int nextIdx;
+    if (currentIdx < 0) {
+      nextIdx = delta >= 0 ? 0 : ordered.length - 1;
+    } else {
+      nextIdx = (currentIdx + delta).clamp(0, ordered.length - 1);
+    }
+    final target = ordered[nextIdx];
+    if (target.id == ctrl.activeConversationId) return;
+    _shareDeviceArmedForNewChat = false;
+    _setWorkspaceOpen(false);
+    ctrl.openConversation(target.id);
+  }
+
+  void _switchChatByIndex(int index) {
+    final ordered = orderedSidebarConversations(ctrl.conversations);
+    if (index < 0 || index >= ordered.length) return;
+    final target = ordered[index];
+    if (target.id == ctrl.activeConversationId) return;
+    _shareDeviceArmedForNewChat = false;
+    _setWorkspaceOpen(false);
+    ctrl.openConversation(target.id);
+  }
+
+  void _editLastUserMessage() {
+    final msgs = ctrl.messages;
+    ChatMessage? lastUser;
+    var lastUserIdx = -1;
+    for (var i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role == 'user') {
+        lastUser = msgs[i];
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUser == null) return;
+    if (lastUserIdx >= msgs.length - 2 && _scrollCtrl.hasClients) {
+      _scrollToBottom();
+    }
+    setState(() {
+      _pendingEditMessageId = lastUser!.id;
+      _editRequestNonce++;
+    });
+  }
+
+  bool _handleEscapeShortcut() {
+    final isDesktop = MediaQuery.sizeOf(context).width >= 768;
+    if (ctrl.activeArtifact != null) {
+      ctrl.closeArtifact();
+      return true;
+    }
+    if (_workspaceOpen) {
+      _setWorkspaceOpen(false);
+      return true;
+    }
+    if (!isDesktop && _sidebarOpen) {
+      _setSidebarOpen(false);
+      return true;
+    }
+    if (ctrl.isStreaming) {
+      ctrl.cancelTurn();
+      return true;
+    }
+    return false;
+  }
+
+  KeyEventResult _handleWorkspaceKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return KeyEventResult.ignored;
+
+    final hw = HardwareKeyboard.instance;
+    final key = event.logicalKey;
+    final isMac = defaultTargetPlatform == TargetPlatform.macOS;
+    final hasPrimary = isMac
+        ? (hw.isMetaPressed && !hw.isControlPressed && !hw.isAltPressed)
+        : (hw.isControlPressed && !hw.isMetaPressed && !hw.isAltPressed);
+    final hasShift = hw.isShiftPressed;
+    final hasAltOnly =
+        hw.isAltPressed && !hw.isControlPressed && !hw.isMetaPressed && !hasShift;
+    final noMods = !hw.isControlPressed &&
+        !hw.isMetaPressed &&
+        !hw.isAltPressed &&
+        !hasShift;
+
+    // Escape: close artifact/workspace/mobile sidebar or cancel active turn.
+    if (noMods && key == LogicalKeyboardKey.escape) {
+      return _handleEscapeShortcut()
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+
+    // Alt+Up / Alt+Down: switch previous / next chat.
+    if (hasAltOnly && key == LogicalKeyboardKey.arrowUp) {
+      _switchChatByDelta(-1);
+      return KeyEventResult.handled;
+    }
+    if (hasAltOnly && key == LogicalKeyboardKey.arrowDown) {
+      _switchChatByDelta(1);
+      return KeyEventResult.handled;
+    }
+
+    if (!hasPrimary) return KeyEventResult.ignored;
+
+    // Primary+Shift shortcuts
+    if (hasShift) {
+      if (key == LogicalKeyboardKey.keyO) {
+        _startNewChatAndFocus();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyE) {
+        _editLastUserMessage();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.bracketLeft ||
+          key == LogicalKeyboardKey.braceLeft) {
+        _switchChatByDelta(-1);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.bracketRight ||
+          key == LogicalKeyboardKey.braceRight) {
+        _switchChatByDelta(1);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    // Primary-only shortcuts (do not conflict with text editing / selection)
+    if (key == LogicalKeyboardKey.keyN) {
+      _startNewChatAndFocus();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyB) {
+      _setSidebarOpen(!_sidebarOpen);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyK) {
+      _focusSidebarSearch();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyL) {
+      _focusComposer();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.comma) {
+      _openSettings();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.braceLeft) {
+      _switchChatByDelta(-1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.braceRight) {
+      _switchChatByDelta(1);
+      return KeyEventResult.handled;
+    }
+
+    const digitKeys = <LogicalKeyboardKey>[
+      LogicalKeyboardKey.digit1,
+      LogicalKeyboardKey.digit2,
+      LogicalKeyboardKey.digit3,
+      LogicalKeyboardKey.digit4,
+      LogicalKeyboardKey.digit5,
+      LogicalKeyboardKey.digit6,
+      LogicalKeyboardKey.digit7,
+      LogicalKeyboardKey.digit8,
+      LogicalKeyboardKey.digit9,
+    ];
+    final digitIdx = digitKeys.indexOf(key);
+    if (digitIdx >= 0) {
+      _switchChatByIndex(digitIdx);
+      return KeyEventResult.handled;
+    }
+
+    return KeyEventResult.ignored;
+  }
+
   void _onDeviceControlChanged() {
     if (!mounted) return;
     final dc = ctrl.deviceControl;
@@ -424,6 +650,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     ctrl.deviceControl.removeListener(_onDeviceControlChanged);
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
+    _composerFocusNode.dispose();
     _assistantRevealCtrl.dispose();
     _drawerCtrl.dispose();
     _workspaceCtrl.dispose();
@@ -536,7 +763,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       builder: (context, _) {
         final user = ctrl.user;
         if (user == null) return const SizedBox.shrink();
-        final drawerW = min(ctrl.sidebarWidth, screenWidth * 0.84);
+        final drawerW = min(max(ctrl.sidebarWidth, 280.0), screenWidth * 0.84);
         final workspaceExplorerEnabled =
             ctrl.authStatus?.workspaceExplorerEnabled ?? true;
         return EnsembleSidebar(
@@ -572,6 +799,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           onOpenSettings: _openSettings,
           onLogout: ctrl.logout,
           onClose: () => _setSidebarOpen(false),
+          searchOpenNonce: _sidebarSearchNonce,
         );
       },
     );
@@ -648,6 +876,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       ? dc.isAttached(activeConvId)
                       : _shareDeviceArmedForNewChat;
                   return ComposerBox(
+                    focusNode: _composerFocusNode,
+                    onEditLastUserMessage: _editLastUserMessage,
                     input: ctrl.composerInput,
                     inputRevision: ctrl.composerTextRevision,
                     isStreaming: ctrl.isStreaming,
@@ -989,6 +1219,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                               child: MessageItemView(
                                                 key: ValueKey(msg.id),
                                                 message: msg,
+                                                editRequestNonce:
+                                                    msg.id ==
+                                                            _pendingEditMessageId
+                                                        ? _editRequestNonce
+                                                        : 0,
                                                 animateEntrance: shouldAnimate,
                                                 isStreaming: ctrl.isStreaming,
                                                 fileUploadsEnabled: ctrl
@@ -1358,7 +1593,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               ctrl.artifactsListenable,
             ]),
             builder: (context, _) {
-              final drawerW = min(ctrl.sidebarWidth, screenWidth * 0.84);
+              final drawerW =
+                  min(max(ctrl.sidebarWidth, 280.0), screenWidth * 0.84);
               final activeArtifact = ctrl.activeArtifact;
               return Stack(
                 children: [
@@ -1393,7 +1629,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   AnimatedBuilder(
                     animation: _drawerCtrl,
                     builder: (_, _) {
-                      final v = _drawerCtrl.value;
+                      final v = _drawerCtrl.value.clamp(0.0, 1.0);
                       if (v <= 0.001) return const SizedBox.shrink();
                       return Stack(
                         children: [
@@ -1409,7 +1645,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               final vx = details.primaryVelocity ?? 0;
                               final open = vx > 220 ||
                                   (vx > -220 && _drawerCtrl.value > 0.5);
-                              _setSidebarOpen(open, flingVelocity: vx);
+                              final clampedVx =
+                                  (open && _drawerCtrl.value >= 1.0 && vx > 0)
+                                      ? 0.0
+                                      : vx;
+                              _setSidebarOpen(open, flingVelocity: clampedVx);
                             },
                             child: Container(
                               color: Colors.black.withValues(
@@ -1430,7 +1670,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                 final vx = details.primaryVelocity ?? 0;
                                 final open = vx > 220 ||
                                     (vx > -220 && _drawerCtrl.value > 0.5);
-                                _setSidebarOpen(open, flingVelocity: vx);
+                                final clampedVx =
+                                    (open && _drawerCtrl.value >= 1.0 && vx > 0)
+                                        ? 0.0
+                                        : vx;
+                                _setSidebarOpen(open, flingVelocity: clampedVx);
                               },
                               child: SizedBox(
                                 width: drawerW,
@@ -1517,19 +1761,24 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     return ScrollConfiguration(
       behavior: const EnsembleScrollBehavior(),
       child: SmoothWheelScrollScope(
-        child: Scaffold(
-          backgroundColor: t.bg,
-          body: AnimatedBuilder(
-            animation: _assistantRevealCtrl,
-            builder: (context, child) {
-              final v = _assistantRevealCtrl.value;
-              final scale = 0.96 + 0.04 * v;
-              return Opacity(
-                opacity: v.clamp(0.0, 1.0),
-                child: Transform.scale(scale: scale, child: child),
-              );
-            },
-            child: wrappedWithMobileDrawer,
+        child: Focus(
+          autofocus: true,
+          skipTraversal: true,
+          onKeyEvent: _handleWorkspaceKeyEvent,
+          child: Scaffold(
+            backgroundColor: t.bg,
+            body: AnimatedBuilder(
+              animation: _assistantRevealCtrl,
+              builder: (context, child) {
+                final v = _assistantRevealCtrl.value;
+                final scale = 0.96 + 0.04 * v;
+                return Opacity(
+                  opacity: v.clamp(0.0, 1.0),
+                  child: Transform.scale(scale: scale, child: child),
+                );
+              },
+              child: wrappedWithMobileDrawer,
+            ),
           ),
         ),
       ),
