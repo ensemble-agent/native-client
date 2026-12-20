@@ -717,20 +717,28 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
     private fun launchMainAppSmoothly(prompt: String?, screenshotPath: String?) {
         val engine = EnsembleApplication.ensureWarmEngine(context)
         EnsembleApplication.bindChannel(engine)
-        if (prompt != null) {
-            EnsembleApplication.dispatchAssistantPrompt(
-                PendingAssistantPrompt(
-                    prompt = prompt,
-                    modelId = selectedModelId.ifEmpty { null },
-                    screenshotPath = screenshotPath,
-                ),
-            )
+        val pending = if (prompt != null) {
+            PendingAssistantPrompt(
+                prompt = prompt,
+                modelId = selectedModelId.ifEmpty { null },
+                screenshotPath = screenshotPath,
+            ).also { EnsembleApplication.dispatchAssistantPrompt(it) }
+        } else {
+            null
         }
 
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            if (prompt != null) {
+            if (pending != null) {
                 putExtra(MainActivity.EXTRA_FROM_ASSISTANT, true)
+                putExtra(MainActivity.EXTRA_REQUEST_ID, pending.requestId)
+                putExtra(MainActivity.EXTRA_PROMPT, pending.prompt)
+                if (!pending.modelId.isNullOrEmpty()) {
+                    putExtra(MainActivity.EXTRA_MODEL_ID, pending.modelId)
+                }
+                if (!pending.screenshotPath.isNullOrEmpty()) {
+                    putExtra(MainActivity.EXTRA_SCREENSHOT_PATH, pending.screenshotPath)
+                }
             }
         }
 

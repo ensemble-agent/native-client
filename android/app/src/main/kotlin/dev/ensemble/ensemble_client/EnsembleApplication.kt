@@ -29,6 +29,7 @@ class EnsembleApplication : Application() {
 
         private val lock = Any()
         private val deliveredIds = LinkedHashSet<String>()
+        private var dispatchInFlightId: String? = null
 
         @Volatile
         var pendingPrompt: PendingAssistantPrompt? = null
@@ -79,12 +80,33 @@ class EnsembleApplication : Application() {
             return created
         }
 
+        fun peekPendingPrompt(): PendingAssistantPrompt? {
+            synchronized(lock) {
+                return pendingPrompt
+            }
+        }
+
         fun consumePendingPrompt(): PendingAssistantPrompt? {
             synchronized(lock) {
                 val p = pendingPrompt ?: return null
                 pendingPrompt = null
+                if (dispatchInFlightId == p.requestId) {
+                    dispatchInFlightId = null
+                }
                 if (!markDeliveredLocked(p.requestId)) return null
                 return p
+            }
+        }
+
+        fun ackPendingPrompt(requestId: String) {
+            synchronized(lock) {
+                if (dispatchInFlightId == requestId) {
+                    dispatchInFlightId = null
+                }
+                if (pendingPrompt?.requestId == requestId) {
+                    pendingPrompt = null
+                }
+                markDeliveredLocked(requestId)
             }
         }
 
@@ -92,6 +114,7 @@ class EnsembleApplication : Application() {
             synchronized(lock) {
                 if (deliveredIds.contains(prompt.requestId)) return
                 pendingPrompt = prompt
+                dispatchInFlightId = null
             }
             dispatchPendingIfReady()
         }
@@ -99,7 +122,16 @@ class EnsembleApplication : Application() {
         fun dispatchPendingIfReady() {
             val ch = channel ?: return
             Handler(Looper.getMainLooper()).post {
-                val p = consumePendingPrompt() ?: return@post
+                val p = synchronized(lock) {
+                    val current = pendingPrompt ?: return@post
+                    if (deliveredIds.contains(current.requestId)) {
+                        pendingPrompt = null
+                        return@post
+                    }
+                    if (dispatchInFlightId == current.requestId) return@post
+                    dispatchInFlightId = current.requestId
+                    current
+                }
                 ch.invokeMethod(
                     "onAssistantPrompt",
                     mapOf(
@@ -108,6 +140,41 @@ class EnsembleApplication : Application() {
                         "modelId" to p.modelId,
                         "screenshotPath" to p.screenshotPath,
                     ),
+                    object : MethodChannel.Result {
+                        override fun success(result: Any?) {
+                            if (result == true) {
+                                ackPendingPrompt(p.requestId)
+                            } else {
+                                synchronized(lock) {
+                                    if (dispatchInFlightId == p.requestId) {
+                                        dispatchInFlightId = null
+                                    }
+                                }
+                            }
+                        }
+
+                        override fun error(
+                            errorCode: String,
+                            errorMessage: String?,
+                            errorDetails: Any?,
+                        ) {
+                            synchronized(lock) {
+                                if (dispatchInFlightId == p.requestId) {
+                                    dispatchInFlightId = null
+                                }
+                            }
+                        }
+
+                        override fun notImplemented() {
+                            // Keep pendingPrompt queued so Dart can pull it via
+                            // consumePendingAssistantPrompt() once initialized.
+                            synchronized(lock) {
+                                if (dispatchInFlightId == p.requestId) {
+                                    dispatchInFlightId = null
+                                }
+                            }
+                        }
+                    },
                 )
             }
         }
