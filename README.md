@@ -31,3 +31,22 @@ GitHub Actions (`.github/workflows/build.yml`) builds and publishes release arti
 - `ensemble-windows-x86_64.zip` and `ensemble-windows-arm64.zip`
 - `ensemble-macos-x86_64.zip` and `ensemble-macos-arm64.zip`
 - `ensemble-android-arm64.apk` and `ensemble-android-arm64.aab`
+
+### Android Release Signing
+
+Release builds use a persistent signing key so Android updates install in place without uninstalling the app.
+
+1. Generate a keystore once and back it up safely outside Git:
+   ```bash
+   keytool -genkey -v -keystore ensemble-release.jks \
+     -keyalg RSA -keysize 2048 -validity 10000 \
+     -alias ensemble
+   ```
+2. Add these GitHub Actions secrets in repository settings:
+   - `ANDROID_KEYSTORE_BASE64` — `base64 -w0 ensemble-release.jks`
+   - `ANDROID_KEYSTORE_PASSWORD`
+   - `ANDROID_KEY_ALIAS`
+   - `ANDROID_KEY_PASSWORD`
+3. For local signed builds, create an ignored `android/key.properties` file with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` (or set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`).
+
+Non-release CI builds fall back to the debug key when secrets are absent; tagged/release builds fail if the signing secrets are missing or incomplete. Switching existing installs from debug-signed APKs to the permanent release key requires one final uninstall/reinstall.
