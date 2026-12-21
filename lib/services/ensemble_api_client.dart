@@ -253,6 +253,7 @@ class EnsembleApiClient {
     PermissionPolicy? permissionPolicy,
     ThinkingLevel? thinkingLevel,
     String? projectId,
+    List<String>? mcpServerIds,
     bool reuseEmpty = false,
   }) async {
     final data = await _requestJson(
@@ -263,6 +264,7 @@ class EnsembleApiClient {
         if (permissionPolicy != null) 'permissionPolicy': permissionPolicy.wire,
         if (thinkingLevel != null) 'thinkingLevel': thinkingLevel.wire,
         if (projectId != null) 'projectId': projectId,
+        if (mcpServerIds != null) 'mcpServerIds': mcpServerIds,
         'reuseEmpty': reuseEmpty,
       },
     );
@@ -314,6 +316,8 @@ class EnsembleApiClient {
     String? modelEntryId,
     PermissionPolicy? permissionPolicy,
     ThinkingLevel? thinkingLevel,
+    List<String>? mcpServerIds,
+    bool setMcpServerIds = false,
     bool? pinned,
   }) async {
     final data = await _requestJson(
@@ -324,10 +328,27 @@ class EnsembleApiClient {
         if (modelEntryId != null) 'modelEntryId': modelEntryId,
         if (permissionPolicy != null) 'permissionPolicy': permissionPolicy.wire,
         if (thinkingLevel != null) 'thinkingLevel': thinkingLevel.wire,
+        if (setMcpServerIds) 'mcpServerIds': mcpServerIds,
         if (pinned != null) 'pinned': pinned,
       },
     );
     return Conversation.fromJson(data['conversation'] as Map<String, dynamic>);
+  }
+
+  Future<({List<UserMcpServerView> servers, bool customMcpEnabled})>
+      fetchUserMcpServers() async {
+    final data = await _requestJson('GET', '/api/mcp/servers');
+    final raw = data['servers'];
+    final servers = raw is List
+        ? raw
+            .whereType<Map<String, dynamic>>()
+            .map(UserMcpServerView.fromJson)
+            .toList()
+        : const <UserMcpServerView>[];
+    return (
+      servers: servers,
+      customMcpEnabled: data['customMcpEnabled'] as bool? ?? true,
+    );
   }
 
   Future<Conversation> endChatSession(String id) async {

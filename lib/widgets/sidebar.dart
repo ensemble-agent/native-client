@@ -59,6 +59,7 @@ class EnsembleSidebar extends StatefulWidget {
     required this.onDeleteConversation,
     required this.onTogglePin,
     this.sharingEnabled = true,
+    this.chatCollaborationEnabled = true,
     this.onShareConversation,
     required this.onToggleTheme,
     required this.onOpenSettings,
@@ -86,6 +87,7 @@ class EnsembleSidebar extends StatefulWidget {
   final ValueChanged<Conversation> onDeleteConversation;
   final ValueChanged<Conversation> onTogglePin;
   final bool sharingEnabled;
+  final bool chatCollaborationEnabled;
   final ValueChanged<Conversation>? onShareConversation;
   final VoidCallback onToggleTheme;
   final VoidCallback onOpenSettings;
@@ -225,22 +227,17 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
           children: [
             Column(
               children: [
-                // Header
+                // Header — preserves original comfortable button inset from edges;
+                // falls back to icon-only Ensemble logo when space is too narrow for the wordmark.
                 SizedBox(
                   height: 56,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                     child: Row(
                       children: [
                         IconButton(
                           onPressed: widget.onClose,
                           tooltip: 'Close sidebar',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 36,
-                            height: 40,
-                          ),
-                          visualDensity: VisualDensity.compact,
                           icon: Icon(
                             LucideIcons.panelLeftClose,
                             size: 19,
@@ -248,48 +245,60 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                           ),
                         ),
                         Expanded(
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: InkWell(
-                              mouseCursor: SystemMouseCursors.click,
-                              hoverColor:
-                                  t.surfaceHover.withValues(alpha: 0.85),
-                              onTap: () {
-                                widget.onNewChat();
-                                if (widget.isMobileDrawer) widget.onClose();
-                              },
-                              borderRadius: BorderRadius.circular(8),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 4,
-                                  vertical: 4,
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const ModelIcon(
-                                      iconKey: ModelIconKey.ensemble,
-                                      size: 20,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Flexible(
-                                      child: Text(
-                                        'Ensemble',
-                                        maxLines: 1,
-                                        softWrap: false,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w600,
-                                          letterSpacing: -0.2,
-                                          color: t.text,
-                                        ),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final showWordmark = constraints.maxWidth >= 96;
+                              return Align(
+                                alignment: Alignment.centerLeft,
+                                child: Tooltip(
+                                  message: 'Ensemble',
+                                  child: InkWell(
+                                    mouseCursor: SystemMouseCursors.click,
+                                    hoverColor:
+                                        t.surfaceHover.withValues(alpha: 0.85),
+                                    onTap: () {
+                                      widget.onNewChat();
+                                      if (widget.isMobileDrawer) {
+                                        widget.onClose();
+                                      }
+                                    },
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 4,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const ModelIcon(
+                                            iconKey: ModelIconKey.ensemble,
+                                            size: 20,
+                                          ),
+                                          if (showWordmark) ...[
+                                            const SizedBox(width: 6),
+                                            Flexible(
+                                              child: Text(
+                                                'Ensemble',
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                overflow: TextOverflow.clip,
+                                                style: TextStyle(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w600,
+                                                  letterSpacing: -0.2,
+                                                  color: t.text,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
                                       ),
                                     ),
-                                  ],
+                                  ),
                                 ),
-                              ),
-                            ),
+                              );
+                            },
                           ),
                         ),
                         IconButton(
@@ -307,12 +316,6 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                             });
                           },
                           tooltip: 'Search chats',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 36,
-                            height: 40,
-                          ),
-                          visualDensity: VisualDensity.compact,
                           icon: Icon(
                             LucideIcons.search,
                             size: 18,
@@ -325,12 +328,6 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                             if (widget.isMobileDrawer) widget.onClose();
                           },
                           tooltip: 'New chat',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 36,
-                            height: 40,
-                          ),
-                          visualDensity: VisualDensity.compact,
                           icon: Icon(
                             LucideIcons.squarePen,
                             size: 18,
@@ -501,7 +498,7 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                             ),
                           );
                         case _SidebarConversationItem(:final conv):
-                          return RepaintBoundary(
+                          final row = RepaintBoundary(
                             child: _ConversationRow(
                               key: ValueKey(conv.id),
                               conv: conv,
@@ -522,6 +519,67 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                                   : null,
                               onDelete: () => widget.onDeleteConversation(conv),
                             ),
+                          );
+                          if (!widget.chatCollaborationEnabled ||
+                              widget.isMobileDrawer) {
+                            return row;
+                          }
+                          return Draggable<String>(
+                            data: conv.id,
+                            feedback: Material(
+                              color: Colors.transparent,
+                              child: Container(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 260),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: t.popover,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: EnsembleTokens.mint
+                                        .withValues(alpha: 0.6),
+                                  ),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x40000000),
+                                      blurRadius: 16,
+                                      offset: Offset(0, 6),
+                                    ),
+                                  ],
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      LucideIcons.messageSquarePlus,
+                                      size: 14,
+                                      color: EnsembleTokens.mint,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        conv.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w500,
+                                          color: t.text,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            childWhenDragging: Opacity(
+                              opacity: 0.45,
+                              child: row,
+                            ),
+                            child: row,
                           );
                       }
                     },

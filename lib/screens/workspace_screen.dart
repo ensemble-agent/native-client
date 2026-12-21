@@ -125,6 +125,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    widget.controller.setAppInBackground(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       widget.controller.syncFromBackground(quiet: true);
     }
@@ -186,6 +187,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   void _onArtifactsChanged() {
     final activeArt = ctrl.activeArtifact;
     if (activeArt != null) {
+      if (_workspaceOpen) {
+        _setWorkspaceOpen(false);
+      }
       _lastArtifact = activeArt;
       if (_artifactCtrl.value < 1.0) {
         _artifactCtrl.animateSpringTo(1.0, spring: EnsembleSprings.sheet);
@@ -784,6 +788,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           conversations: ctrl.conversations,
           activeConversationId: ctrl.activeConversationId,
           darkMode: ctrl.darkMode,
+          chatCollaborationEnabled: ctrl.chatCollaborationEnabled,
           draftsByConversation: ctrl.draftsByConversation,
           newChatDraft: ctrl.newChatDraft,
           workspaceExplorerEnabled: workspaceExplorerEnabled,
@@ -914,6 +919,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     hasConversation: activeConvId.isNotEmpty,
                     canShareDevice: canShareDevice,
                     isDeviceShared: isDeviceShared,
+                    chatCollaborationEnabled: ctrl.chatCollaborationEnabled,
+                    conversations: ctrl.conversations,
+                    activeConversationId: activeConvId,
+                    referencedChatIds: ctrl.referencedChatIds,
+                    onAddReferencedChat: ctrl.addReferencedChat,
+                    onToggleReferencedChat: ctrl.toggleReferencedChat,
+                    onRemoveReferencedChat: ctrl.removeReferencedChat,
+                    customMcpEnabled: ctrl.customMcpEnabled,
+                    userMcpServers: ctrl.userMcpServers,
+                    chatMcpOverride: ctrl.chatMcpOverride,
+                    effectiveChatMcpSet: ctrl.effectiveChatMcpSet,
+                    onToggleChatMcpServer: ctrl.toggleChatMcpServer,
+                    onResetChatMcpServers: ctrl.resetChatMcpServers,
                     onToggleShareDevice: () {
                       if (activeConvId.isEmpty) {
                         final nextArmed = !_shareDeviceArmedForNewChat;
@@ -1544,8 +1562,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           apiClient: ctrl.apiClient,
                           requestedFile: _workspaceFileRequest,
                           onClose: () => _setWorkspaceOpen(false),
-                          onArtifactPresented: () =>
-                              ctrl.syncFromBackground(quiet: true),
+                          onArtifactPresented: (art) {
+                            ctrl.openArtifact(art);
+                            unawaited(ctrl.syncFromBackground(quiet: true));
+                          },
                         ),
                       )
                     : const SizedBox.shrink(),
@@ -1730,8 +1750,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                     apiClient: ctrl.apiClient,
                                     requestedFile: _workspaceFileRequest,
                                     onClose: () => _setWorkspaceOpen(false),
-                                    onArtifactPresented: () =>
+                                    onArtifactPresented: (art) {
+                                      ctrl.openArtifact(art);
+                                      unawaited(
                                         ctrl.syncFromBackground(quiet: true),
+                                      );
+                                    },
                                   ),
                                 ),
                               ),

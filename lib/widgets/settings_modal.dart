@@ -952,6 +952,40 @@ class _SettingsModalState extends State<SettingsModal>
             ),
           ],
         ),
+        if (ctrl.notificationsEnabledByAdmin) ...[
+          const SizedBox(height: 18),
+          _SettingsSectionLabel(label: 'NOTIFICATIONS'),
+          const SizedBox(height: 8),
+          _SettingsCard(
+            children: [
+              _ResponsiveSettingsRow(
+                icon: LucideIcons.bell,
+                title: 'Answer-ready notifications',
+                subtitle: 'Notify when a response finishes while you are in another chat or the app is in the background',
+                trailing: Switch(
+                  value: ctrl.notificationsEnabled,
+                  onChanged: (next) async {
+                    await ctrl.setNotificationsEnabled(next);
+                    if (mounted) setState(() {});
+                  },
+                ),
+              ),
+              Divider(height: 18, color: t.border),
+              _ResponsiveSettingsRow(
+                icon: LucideIcons.volume2,
+                title: 'Notification sound',
+                subtitle: 'Play a system alert sound when a response completes',
+                trailing: Switch(
+                  value: ctrl.notificationSoundEnabled,
+                  onChanged: (next) async {
+                    await ctrl.setNotificationSoundEnabled(next);
+                    if (mounted) setState(() {});
+                  },
+                ),
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: 18),
         _SettingsSectionLabel(label: 'CONNECTION & ACCOUNT'),
         const SizedBox(height: 8),

@@ -97,6 +97,8 @@ class AppController extends ChangeNotifier {
     if (_defaultPermissionPolicy != null) {
       _permissionPolicy = _defaultPermissionPolicy!;
     }
+    _notificationsEnabled = _storage.getNotificationsEnabled();
+    _notificationSoundEnabled = _storage.getNotificationSoundEnabled();
   }
 
   static const MethodChannel _assistantChannel =
@@ -184,6 +186,19 @@ class AppController extends ChangeNotifier {
   PermissionPolicy _permissionPolicy = PermissionPolicy.ask;
   PermissionPolicy? _defaultPermissionPolicy;
   PermissionPolicy? _confirmedPermissionPolicy;
+
+  // Answer-ready notifications preferences
+  bool _notificationsEnabled = true;
+  bool _notificationSoundEnabled = true;
+  bool _appInBackground = false;
+
+  // Per-chat MCP server overrides
+  List<UserMcpServerView> _userMcpServers = const [];
+  bool _customMcpEnabled = true;
+  List<String>? _draftMcpServerIds;
+
+  // Thread workflows (referenced chats)
+  List<String> _referencedChatIds = const [];
 
   String _composerInput = '';
   int _composerTextRevision = 0;
@@ -277,6 +292,179 @@ class AppController extends ChangeNotifier {
   bool get wsConnected => _wsConnected;
   bool get chatSharingEnabled => _authStatus?.chatSharingEnabled ?? true;
   bool get allowPublicChatSharing => _authStatus?.allowPublicChatSharing ?? true;
+  bool get chatCollaborationEnabled =>
+      _authStatus?.chatCollaborationEnabled ?? true;
+  bool get notificationsEnabledByAdmin =>
+      _authStatus?.notificationsEnabled ?? true;
+  bool get notificationsEnabled => _notificationsEnabled;
+  bool get notificationSoundEnabled => _notificationSoundEnabled;
+  List<UserMcpServerView> get userMcpServers => _userMcpServers;
+  bool get customMcpEnabled =>
+      _customMcpEnabled && (_authStatus?.customMcpEnabled ?? true);
+  List<String>? get chatMcpOverride => _activeConversationId.isNotEmpty
+      ? activeConversation?.mcpServerIds
+      : _draftMcpServerIds;
+  List<String> get defaultEnabledMcpIds => _userMcpServers
+      .where((s) => !s.userDisabled)
+      .map((s) => s.id)
+      .toList();
+  Set<String> get effectiveChatMcpSet {
+    final base = chatMcpOverride ?? defaultEnabledMcpIds;
+    final known = _userMcpServers.map((s) => s.id).toSet();
+    return base.where(known.contains).toSet();
+  }
+  List<String> get referencedChatIds => _referencedChatIds;
+
+  void setAppInBackground(bool inBackground) {
+    _appInBackground = inBackground;
+  }
+
+  Future<void> setNotificationsEnabled(bool enabled) async {
+    _notificationsEnabled = enabled;
+    await _storage.setNotificationsEnabled(enabled);
+    _notifyIfAlive(_runtimeNotifier);
+  }
+
+  Future<void> setNotificationSoundEnabled(bool enabled) async {
+    _notificationSoundEnabled = enabled;
+    await _storage.setNotificationSoundEnabled(enabled);
+    _notifyIfAlive(_runtimeNotifier);
+  }
+
+  void addReferencedChat(String chatId) {
+    final trimmed = chatId.trim();
+    if (trimmed.isEmpty || trimmed == _activeConversationId) return;
+    if (_referencedChatIds.contains(trimmed)) return;
+    if (_referencedChatIds.length >= 5) {
+      showToast('You can reference up to 5 chats per message.');
+      return;
+    }
+    _referencedChatIds = [..._referencedChatIds, trimmed];
+    _notifyIfAlive(_composerNotifier);
+  }
+
+  void toggleReferencedChat(String chatId) {
+    if (_referencedChatIds.contains(chatId)) {
+      removeReferencedChat(chatId);
+    } else {
+      addReferencedChat(chatId);
+    }
+  }
+
+  void removeReferencedChat(String chatId) {
+    final next = _referencedChatIds.where((id) => id != chatId).toList();
+    if (next.length != _referencedChatIds.length) {
+      _referencedChatIds = next;
+      _notifyIfAlive(_composerNotifier);
+    }
+  }
+
+  void clearReferencedChats() {
+    if (_referencedChatIds.isNotEmpty) {
+      _referencedChatIds = const [];
+      _notifyIfAlive(_composerNotifier);
+    }
+  }
+
+  Future<void> refreshMcpServers() async {
+    if (_disposed || _user == null) return;
+    try {
+      final res = await _api.fetchUserMcpServers();
+      if (_disposed) return;
+      _userMcpServers = res.servers;
+      _customMcpEnabled = res.customMcpEnabled;
+      _notifyIfAlive(_composerNotifier);
+      _notifyIfAlive(_runtimeNotifier);
+    } catch (_) {}
+  }
+
+  Future<void> toggleChatMcpServer(String serverId) async {
+    final base = List<String>.from(chatMcpOverride ?? defaultEnabledMcpIds);
+    if (base.contains(serverId)) {
+      base.remove(serverId);
+    } else {
+      base.add(serverId);
+    }
+    if (_activeConversationId.isEmpty) {
+      _draftMcpServerIds = base;
+      _notifyIfAlive(_composerNotifier);
+      return;
+    }
+    final convId = _activeConversationId;
+    final idx = _conversations.indexWhere((c) => c.id == convId);
+    final prevOverride = idx >= 0 ? _conversations[idx].mcpServerIds : null;
+    if (idx >= 0) {
+      _upsertConversation(_conversations[idx].copyWith(mcpServerIds: base));
+      _notifyIfAlive(_conversationsNotifier);
+    }
+    _notifyIfAlive(_composerNotifier);
+    try {
+      final updated = await _api.patchConversation(
+        convId,
+        mcpServerIds: base,
+        setMcpServerIds: true,
+      );
+      if (!_disposed) {
+        _upsertConversation(updated);
+        _notifyIfAlive(_conversationsNotifier);
+        _notifyIfAlive(_composerNotifier);
+      }
+    } catch (e) {
+      if (!_disposed && idx >= 0) {
+        _upsertConversation(
+          _conversations[idx].copyWith(
+            mcpServerIds: prevOverride,
+            clearMcpServerIds: prevOverride == null,
+          ),
+        );
+        _notifyIfAlive(_conversationsNotifier);
+        _notifyIfAlive(_composerNotifier);
+        showToast('Failed to update MCP servers: $e');
+      }
+    }
+  }
+
+  Future<void> resetChatMcpServers() async {
+    if (_activeConversationId.isEmpty) {
+      _draftMcpServerIds = null;
+      _notifyIfAlive(_composerNotifier);
+      return;
+    }
+    final convId = _activeConversationId;
+    final idx = _conversations.indexWhere((c) => c.id == convId);
+    final prevOverride = idx >= 0 ? _conversations[idx].mcpServerIds : null;
+    if (idx >= 0) {
+      _upsertConversation(
+        _conversations[idx].copyWith(clearMcpServerIds: true),
+      );
+      _notifyIfAlive(_conversationsNotifier);
+    }
+    _notifyIfAlive(_composerNotifier);
+    try {
+      final updated = await _api.patchConversation(
+        convId,
+        mcpServerIds: null,
+        setMcpServerIds: true,
+      );
+      if (!_disposed) {
+        _upsertConversation(updated);
+        _notifyIfAlive(_conversationsNotifier);
+        _notifyIfAlive(_composerNotifier);
+      }
+    } catch (e) {
+      if (!_disposed && idx >= 0) {
+        _upsertConversation(
+          _conversations[idx].copyWith(
+            mcpServerIds: prevOverride,
+            clearMcpServerIds: prevOverride == null,
+          ),
+        );
+        _notifyIfAlive(_conversationsNotifier);
+        _notifyIfAlive(_composerNotifier);
+        showToast('Failed to reset MCP servers: $e');
+      }
+    }
+  }
   double get sidebarWidth => sidebarWidthNotifier.value;
   double get artifactWidthPct => artifactWidthPctNotifier.value;
 
@@ -792,11 +980,18 @@ class AppController extends ChangeNotifier {
       _api.fetchModels(),
       _api.fetchConversations(),
       _api.fetchProjects().catchError((_) => <Project>[]),
+      _api
+          .fetchUserMcpServers()
+          .catchError((_) => (servers: <UserMcpServerView>[], customMcpEnabled: true)),
     ]);
 
     _models = results[0] as List<UserModelOption>;
     _conversations = results[1] as List<Conversation>;
     _projects = results[2] as List<Project>;
+    final mcpRes =
+        results[3] as ({List<UserMcpServerView> servers, bool customMcpEnabled});
+    _userMcpServers = mcpRes.servers;
+    _customMcpEnabled = mcpRes.customMcpEnabled;
     await _storage.cacheModels(_models);
 
     if (_selectedModelId.isEmpty ||
@@ -1712,6 +1907,8 @@ class AppController extends ChangeNotifier {
       _containerProgress = null;
       _queuedPrompts = [];
       _pendingAttachments = [];
+      _referencedChatIds = const [];
+      _draftMcpServerIds = null;
       final model = selectedModel;
       _confirmedPermissionPolicy = null;
       _permissionPolicy = _resolveInitialPermissionPolicy(model);
@@ -1909,6 +2106,7 @@ class AppController extends ChangeNotifier {
           modelEntryId: _selectedModelId.isNotEmpty ? _selectedModelId : null,
           permissionPolicy: _permissionPolicy,
           thinkingLevel: _thinkingLevel,
+          mcpServerIds: _draftMcpServerIds,
         );
         if (_disposed) return;
         convId = conv.id;
@@ -1956,6 +2154,11 @@ class AppController extends ChangeNotifier {
         }
       }
 
+      final outgoingRefIds = chatCollaborationEnabled
+          ? _referencedChatIds.where((id) => id != convId).toList()
+          : const <String>[];
+      _referencedChatIds = const [];
+      _draftMcpServerIds = null;
       _pendingAttachments = [];
       _clearSentDraft(
         convId: convId,
@@ -1971,6 +2174,8 @@ class AppController extends ChangeNotifier {
         'content': text,
         if (readyAttachments.isNotEmpty)
           'attachments': readyAttachments.map((a) => a.toJson()).toList(),
+        if (outgoingRefIds.isNotEmpty)
+          'referencedConversationIds': outgoingRefIds,
         'modelEntryId': _selectedModelId,
         'permissionPolicy': _permissionPolicy.wire,
         if (_thinkingLevel != null) 'thinkingLevel': _thinkingLevel!.wire,
@@ -2304,7 +2509,8 @@ class AppController extends ChangeNotifier {
         return false;
       }
       _clearUserStopped(convId);
-      if (_messagesMutationSeq == mutationSeqAtStart) {
+      if (_messagesMutationSeq == mutationSeqAtStart &&
+          res.messages.isNotEmpty) {
         _streamBatcher.clear();
         _messages = res.messages;
         _setConversationMessageCount(convId, res.messages.length);
@@ -2387,6 +2593,7 @@ class AppController extends ChangeNotifier {
   }
 
   void openArtifact(ArtifactItem artifact) {
+    _upsertArtifact(artifact);
     _activeArtifactId = artifact.id;
     _artifactsNotifier.notify();
   }
@@ -2948,13 +3155,39 @@ class AppController extends ChangeNotifier {
 
       case 'turn_complete':
         final convId = msg['conversationId']?.toString() ?? '';
-        if (convId != _activeConversationId) return;
+        final stopReason = msg['stopReason']?.toString();
+        final isCancelled = _isCancelledStopReason(stopReason);
+        final isOtherChat = convId != _activeConversationId;
+        if (!isCancelled &&
+            notificationsEnabledByAdmin &&
+            (_appInBackground || isOtherChat)) {
+          String convTitle = 'Ensemble';
+          for (final c in _conversations) {
+            if (c.id == convId) {
+              convTitle = c.title;
+              break;
+            }
+          }
+          if (_notificationSoundEnabled) {
+            unawaited(SystemSound.play(SystemSoundType.alert));
+          }
+          if (_notificationsEnabled) {
+            unawaited(HapticFeedback.lightImpact());
+            if (isOtherChat) {
+              final hasErr = (msg['error']?.toString() ?? '').isNotEmpty;
+              showToast(
+                hasErr
+                    ? '$convTitle finished with an error.'
+                    : '$convTitle is ready.',
+              );
+            }
+          }
+        }
+        if (isOtherChat) return;
         _flushPendingStreamUpdates(notify: false);
         final messageId = msg['messageId']?.toString() ?? '';
-        final stopReason = msg['stopReason']?.toString();
         final rawError = msg['error']?.toString();
         final userStopped = _userStoppedConversations.contains(convId);
-        final isCancelled = _isCancelledStopReason(stopReason);
         final suppressError =
             userStopped || (isCancelled && _isCleanCancelError(rawError));
         if (userStopped || isCancelled) {

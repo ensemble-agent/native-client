@@ -19,6 +19,7 @@ class _FakeAssistantApiClient extends EnsembleApiClient {
     PermissionPolicy? permissionPolicy,
     ThinkingLevel? thinkingLevel,
     String? projectId,
+    List<String>? mcpServerIds,
     bool reuseEmpty = false,
   }) async {
     createCalls++;

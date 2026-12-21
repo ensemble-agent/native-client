@@ -2263,6 +2263,8 @@ class _FakePatchApiClient extends EnsembleApiClient {
     String? modelEntryId,
     PermissionPolicy? permissionPolicy,
     ThinkingLevel? thinkingLevel,
+    List<String>? mcpServerIds,
+    bool setMcpServerIds = false,
     bool? pinned,
   }) async {
     patchCount++;

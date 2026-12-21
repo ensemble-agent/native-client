@@ -47,6 +47,19 @@ class ComposerBox extends StatefulWidget {
     this.canShareDevice = false,
     this.isDeviceShared = false,
     this.onToggleShareDevice,
+    this.chatCollaborationEnabled = true,
+    this.conversations = const [],
+    this.activeConversationId = '',
+    this.referencedChatIds = const [],
+    this.onAddReferencedChat,
+    this.onToggleReferencedChat,
+    this.onRemoveReferencedChat,
+    this.customMcpEnabled = false,
+    this.userMcpServers = const [],
+    this.chatMcpOverride,
+    this.effectiveChatMcpSet = const {},
+    this.onToggleChatMcpServer,
+    this.onResetChatMcpServers,
     this.focusNode,
     this.onEditLastUserMessage,
   });
@@ -87,6 +100,19 @@ class ComposerBox extends StatefulWidget {
   final bool canShareDevice;
   final bool isDeviceShared;
   final VoidCallback? onToggleShareDevice;
+  final bool chatCollaborationEnabled;
+  final List<Conversation> conversations;
+  final String activeConversationId;
+  final List<String> referencedChatIds;
+  final ValueChanged<String>? onAddReferencedChat;
+  final ValueChanged<String>? onToggleReferencedChat;
+  final ValueChanged<String>? onRemoveReferencedChat;
+  final bool customMcpEnabled;
+  final List<UserMcpServerView> userMcpServers;
+  final List<String>? chatMcpOverride;
+  final Set<String> effectiveChatMcpSet;
+  final ValueChanged<String>? onToggleChatMcpServer;
+  final VoidCallback? onResetChatMcpServers;
   final FocusNode? focusNode;
   final VoidCallback? onEditLastUserMessage;
 
@@ -363,14 +389,29 @@ class _ComposerBoxState extends State<ComposerBox> {
 
     bool computeCanSend(String text) => _canSendText(text);
 
-    final box = Container(
+    final box = DragTarget<String>(
+      onWillAcceptWithDetails: (details) =>
+          widget.chatCollaborationEnabled &&
+          details.data.isNotEmpty &&
+          details.data != widget.activeConversationId,
+      onAcceptWithDetails: (details) {
+        widget.onAddReferencedChat?.call(details.data);
+        _focusNode.requestFocus();
+      },
+      builder: (context, candidateData, _) {
+        final chatDragOver = candidateData.isNotEmpty;
+        return Container(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
       decoration: BoxDecoration(
         color: t.surface,
         borderRadius: BorderRadius.circular(28),
         border: Border.all(
-          color: _dragOver ? const Color(0xFF0EA5E9) : t.border,
-          width: _dragOver ? 1.5 : 1.0,
+          color: chatDragOver
+              ? EnsembleTokens.mint
+              : _dragOver
+                  ? const Color(0xFF0EA5E9)
+                  : t.border,
+          width: (chatDragOver || _dragOver) ? 1.5 : 1.0,
         ),
         boxShadow: const [
           BoxShadow(
@@ -383,6 +424,57 @@ class _ComposerBoxState extends State<ComposerBox> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          SpringCollapse(
+            visible: chatDragOver,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    LucideIcons.messageSquarePlus,
+                    size: 14,
+                    color: EnsembleTokens.mint,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Drop chat here to reference it in this prompt',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: EnsembleTokens.mint,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          SpringCollapse(
+            visible: widget.chatCollaborationEnabled &&
+                widget.referencedChatIds.isNotEmpty,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final refId in widget.referencedChatIds)
+                      _ReferencedChatChip(
+                        title: widget.conversations
+                                .where((c) => c.id == refId)
+                                .map((c) => c.title)
+                                .firstOrNull ??
+                            'Referenced chat',
+                        onRemove: () =>
+                            widget.onRemoveReferencedChat?.call(refId),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
           SpringCollapse(
             visible: widget.pendingAttachments.isNotEmpty,
             child: Padding(
@@ -535,6 +627,13 @@ class _ComposerBoxState extends State<ComposerBox> {
                     final showMore = overflowMode || overflowContext;
                     final leftWidths = <double>[
                       if (widget.fileUploadsEnabled) 32.0,
+                      if (widget.chatCollaborationEnabled &&
+                          widget.conversations
+                              .any((c) => c.id != widget.activeConversationId))
+                        32.0,
+                      if (widget.customMcpEnabled &&
+                          widget.userMcpServers.isNotEmpty)
+                        isCompact ? 32.0 : 58.0,
                       if (showPermissionPolicyControl)
                         isCompact ? 46.0 : 108.0,
                       if (hasModes && !overflowMode) isCompact ? 46.0 : 120.0,
@@ -657,6 +756,28 @@ class _ComposerBoxState extends State<ComposerBox> {
                         attached: widget.isDeviceShared,
                         compact: isCompact,
                         onTap: widget.onToggleShareDevice,
+                      ),
+                    if (widget.chatCollaborationEnabled &&
+                        widget.conversations
+                            .any((c) => c.id != widget.activeConversationId))
+                      _ChatRefPickerButton(
+                        conversations: widget.conversations
+                            .where((c) => c.id != widget.activeConversationId)
+                            .toList(),
+                        selectedIds: widget.referencedChatIds,
+                        onToggle: (id) =>
+                            widget.onToggleReferencedChat?.call(id),
+                      ),
+                    if (widget.customMcpEnabled &&
+                        widget.userMcpServers.isNotEmpty)
+                      _ChatMcpButton(
+                        servers: widget.userMcpServers,
+                        overrideIds: widget.chatMcpOverride,
+                        effectiveSet: widget.effectiveChatMcpSet,
+                        compact: isCompact,
+                        onToggle: (id) =>
+                            widget.onToggleChatMcpServer?.call(id),
+                        onReset: () => widget.onResetChatMcpServers?.call(),
                       ),
                     if (overflowMode || overflowContext)
                       _ComposerMoreMenu(
@@ -860,6 +981,8 @@ class _ComposerBoxState extends State<ComposerBox> {
           ),
         ],
       ),
+    );
+      },
     );
 
     if (Platform.isLinux || Platform.isWindows || Platform.isMacOS) {
@@ -1933,4 +2056,445 @@ class _ContextRingPainter extends CustomPainter {
   @override
   bool shouldRepaint(_ContextRingPainter oldDelegate) =>
       oldDelegate.progress != progress || oldDelegate.fillColor != fillColor;
+}
+
+class _ReferencedChatChip extends StatelessWidget {
+  const _ReferencedChatChip({
+    required this.title,
+    required this.onRemove,
+  });
+
+  final String title;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 220),
+      padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+      decoration: BoxDecoration(
+        color: t.bg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: EnsembleTokens.mint.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            LucideIcons.messagesSquare,
+            size: 12,
+            color: EnsembleTokens.mint,
+          ),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: t.text,
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          InkWell(
+            onTap: onRemove,
+            borderRadius: BorderRadius.circular(999),
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Icon(
+                LucideIcons.x,
+                size: 12,
+                color: t.textMuted,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ChatRefPickerButton extends StatelessWidget {
+  const _ChatRefPickerButton({
+    required this.conversations,
+    required this.selectedIds,
+    required this.onToggle,
+  });
+
+  final List<Conversation> conversations;
+  final List<String> selectedIds;
+  final ValueChanged<String> onToggle;
+
+  Future<void> _openSheet(BuildContext context) async {
+    final t = context.tokens;
+    var query = '';
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: t.popover,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final trimmed = query.trim().toLowerCase();
+          final filtered = trimmed.isEmpty
+              ? conversations
+              : conversations
+                  .where((c) => c.title.toLowerCase().contains(trimmed))
+                  .toList();
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+              ),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 10, 8),
+                      child: Row(
+                        children: [
+                          Icon(
+                            LucideIcons.messagesSquare,
+                            size: 16,
+                            color: t.textSecondary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Reference chats (${selectedIds.length}/5)',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: t.text,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.of(ctx).pop(),
+                            icon: Icon(
+                              LucideIcons.x,
+                              size: 18,
+                              color: t.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                      child: TextField(
+                        autofocus: true,
+                        onChanged: (v) => setSheetState(() => query = v),
+                        style: TextStyle(fontSize: 13.5, color: t.text),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: 'Search chats to reference...',
+                          hintStyle: TextStyle(color: t.textMuted),
+                          prefixIcon: Icon(
+                            LucideIcons.search,
+                            size: 14,
+                            color: t.textMuted,
+                          ),
+                          filled: true,
+                          fillColor: t.bg,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: t.border),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: t.border),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Flexible(
+                      child: filtered.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Text(
+                                'No matching chats found.',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: t.textMuted,
+                                ),
+                              ),
+                            )
+                          : ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: filtered.length,
+                              itemBuilder: (_, idx) {
+                                final c = filtered[idx];
+                                final isSelected = selectedIds.contains(c.id);
+                                return ListTile(
+                                  dense: true,
+                                  leading: Icon(
+                                    isSelected
+                                        ? LucideIcons.circleCheck
+                                        : LucideIcons.messageSquare,
+                                    size: 16,
+                                    color: isSelected
+                                        ? EnsembleTokens.mint
+                                        : t.textSecondary,
+                                  ),
+                                  title: Text(
+                                    c.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      color: t.text,
+                                    ),
+                                  ),
+                                  onTap: () {
+                                    onToggle(c.id);
+                                    Navigator.of(ctx).pop();
+                                  },
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final hasSelection = selectedIds.isNotEmpty;
+    return Tooltip(
+      message: 'Reference a chat (or drag one onto the prompt bar)',
+      child: InkWell(
+        key: const ValueKey('composer-chat-ref-toggle'),
+        mouseCursor: SystemMouseCursors.click,
+        onTap: () => unawaited(_openSheet(context)),
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 32,
+          padding: EdgeInsets.symmetric(horizontal: hasSelection ? 8 : 0),
+          width: hasSelection ? null : 32,
+          decoration: BoxDecoration(
+            color: hasSelection
+                ? EnsembleTokens.mint.withValues(alpha: 0.14)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                LucideIcons.messagesSquare,
+                size: 15,
+                color: hasSelection ? EnsembleTokens.mint : t.textSecondary,
+              ),
+              if (hasSelection) ...[
+                const SizedBox(width: 4),
+                Text(
+                  '${selectedIds.length}',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: EnsembleTokens.mint,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChatMcpButton extends StatelessWidget {
+  const _ChatMcpButton({
+    required this.servers,
+    required this.overrideIds,
+    required this.effectiveSet,
+    required this.compact,
+    required this.onToggle,
+    required this.onReset,
+  });
+
+  final List<UserMcpServerView> servers;
+  final List<String>? overrideIds;
+  final Set<String> effectiveSet;
+  final bool compact;
+  final ValueChanged<String> onToggle;
+  final VoidCallback onReset;
+
+  Future<void> _openSheet(BuildContext context) async {
+    final t = context.tokens;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: t.popover,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 10, 6),
+                child: Row(
+                  children: [
+                    Icon(LucideIcons.plug, size: 16, color: t.textSecondary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Chat MCP Servers (${effectiveSet.length}/${servers.length})',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: t.text,
+                        ),
+                      ),
+                    ),
+                    if (overrideIds != null)
+                      TextButton(
+                        onPressed: () {
+                          onReset();
+                          Navigator.of(ctx).pop();
+                        },
+                        child: const Text(
+                          'Reset',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    IconButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      icon: Icon(
+                        LucideIcons.x,
+                        size: 18,
+                        color: t.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    overrideIds != null
+                        ? 'Using custom MCP servers for this chat'
+                        : 'Using your default MCP server settings',
+                    style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                  ),
+                ),
+              ),
+              Divider(height: 1, color: t.border),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: servers.length,
+                  itemBuilder: (_, idx) {
+                    final srv = servers[idx];
+                    final enabled = effectiveSet.contains(srv.id);
+                    return SwitchListTile(
+                      dense: true,
+                      value: enabled,
+                      onChanged: (_) {
+                        onToggle(srv.id);
+                        Navigator.of(ctx).pop();
+                      },
+                      title: Text(
+                        srv.name,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: t.text,
+                        ),
+                      ),
+                      subtitle: srv.description.isNotEmpty
+                          ? Text(
+                              srv.description,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: t.textMuted,
+                              ),
+                            )
+                          : null,
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final isCustom = overrideIds != null;
+    return Tooltip(
+      message: 'Per-chat MCP servers (${effectiveSet.length}/${servers.length})',
+      child: InkWell(
+        key: const ValueKey('composer-mcp-toggle'),
+        mouseCursor: SystemMouseCursors.click,
+        onTap: () => unawaited(_openSheet(context)),
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          height: 32,
+          padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 8),
+          decoration: BoxDecoration(
+            color: isCustom
+                ? const Color(0xFF0EA5E9).withValues(alpha: 0.14)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                LucideIcons.plug,
+                size: 14,
+                color: isCustom ? const Color(0xFF38BDF8) : t.textSecondary,
+              ),
+              if (!compact) ...[
+                const SizedBox(width: 4),
+                Text(
+                  '${effectiveSet.length}/${servers.length}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: isCustom ? const Color(0xFF38BDF8) : t.textSecondary,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

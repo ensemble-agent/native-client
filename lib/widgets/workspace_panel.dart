@@ -39,7 +39,7 @@ class WorkspacePanel extends StatefulWidget {
   final EnsembleApiClient apiClient;
   final VoidCallback onClose;
   final WorkspaceFileRequest? requestedFile;
-  final VoidCallback? onArtifactPresented;
+  final ValueChanged<ArtifactItem>? onArtifactPresented;
 
   @override
   State<WorkspacePanel> createState() => _WorkspacePanelState();
@@ -250,11 +250,11 @@ class _WorkspacePanelState extends State<WorkspacePanel>
     final file = _openFile;
     if (file == null || file.isBinary || file.tooLarge) return;
     try {
-      await widget.apiClient.presentWorkspaceArtifact(
+      final created = await widget.apiClient.presentWorkspaceArtifact(
         widget.conversationId,
         filePath: file.path,
       );
-      widget.onArtifactPresented?.call();
+      widget.onArtifactPresented?.call(created);
     } catch (e) {
       if (mounted) {
         setState(() => _fileError = 'Present failed: $e');
