@@ -107,6 +107,8 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
   final _listScrollCtrl = SmoothScrollController();
   bool _accountMenuOpen = false;
   bool _draggingWidth = false;
+  double _dragStartGlobalX = 0.0;
+  double _dragStartWidth = 0.0;
 
   @override
   void initState() {
@@ -782,11 +784,20 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                   cursor: SystemMouseCursors.resizeColumn,
                   child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
-                    onHorizontalDragStart: (_) =>
-                        setState(() => _draggingWidth = true),
-                    onHorizontalDragUpdate: (d) =>
-                        widget.onResizeWidth(widget.sidebarWidth + d.delta.dx),
+                    onHorizontalDragStart: (d) {
+                      _dragStartGlobalX = d.globalPosition.dx;
+                      _dragStartWidth = widget.sidebarWidth;
+                      setState(() => _draggingWidth = true);
+                    },
+                    onHorizontalDragUpdate: (d) => widget.onResizeWidth(
+                      _dragStartWidth +
+                          (d.globalPosition.dx - _dragStartGlobalX),
+                    ),
                     onHorizontalDragEnd: (_) {
+                      setState(() => _draggingWidth = false);
+                      widget.onResizeEnd?.call();
+                    },
+                    onHorizontalDragCancel: () {
                       setState(() => _draggingWidth = false);
                       widget.onResizeEnd?.call();
                     },
