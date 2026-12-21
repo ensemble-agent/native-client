@@ -11,6 +11,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../services/clipboard_attachment_service.dart';
 import '../theme/ensemble_theme.dart';
+import 'markdown_prompt_formatter.dart';
 import 'spring_animations.dart';
 import 'themed_select.dart';
 
@@ -62,6 +63,7 @@ class ComposerBox extends StatefulWidget {
     this.onResetChatMcpServers,
     this.focusNode,
     this.onEditLastUserMessage,
+    this.markdownAutoFormatEnabled = true,
   });
 
   final String input;
@@ -115,6 +117,7 @@ class ComposerBox extends StatefulWidget {
   final VoidCallback? onResetChatMcpServers;
   final FocusNode? focusNode;
   final VoidCallback? onEditLastUserMessage;
+  final bool markdownAutoFormatEnabled;
 
   @override
   State<ComposerBox> createState() => _ComposerBoxState();
@@ -501,8 +504,35 @@ class _ComposerBoxState extends State<ComposerBox> {
                 LogicalKeyboardKey.enter,
                 includeRepeats: false,
               ): () {
-                if (!Platform.isAndroid && computeCanSend(_textCtrl.text)) {
-                  _submitText(_textCtrl.text, deliveryMode: 'steer');
+                if (!Platform.isAndroid) {
+                  final sel = _textCtrl.selection;
+                  if (widget.markdownAutoFormatEnabled &&
+                      sel.isValid &&
+                      sel.isCollapsed &&
+                      isCursorInsideCodeFence(_textCtrl.text, sel.baseOffset)) {
+                    final cont = applyMarkdownEnterContinuation(
+                      _textCtrl.text,
+                      sel.baseOffset,
+                      sel.extentOffset,
+                    );
+                    final next = cont ??
+                        TextEditingValue(
+                          text: _textCtrl.text.replaceRange(
+                            sel.start,
+                            sel.end,
+                            '\n',
+                          ),
+                          selection: TextSelection.collapsed(
+                            offset: sel.start + 1,
+                          ),
+                        );
+                    _textCtrl.value = next;
+                    widget.onInputChanged(next.text);
+                    return;
+                  }
+                  if (computeCanSend(_textCtrl.text)) {
+                    _submitText(_textCtrl.text, deliveryMode: 'steer');
+                  }
                 }
               },
               const SingleActivator(
@@ -534,6 +564,11 @@ class _ComposerBoxState extends State<ComposerBox> {
                 textInputAction: Platform.isAndroid
                     ? TextInputAction.newline
                     : TextInputAction.send,
+                inputFormatters: [
+                  MarkdownPromptFormatter(
+                    enabled: widget.markdownAutoFormatEnabled,
+                  ),
+                ],
                 onChanged: widget.onInputChanged,
                 contentInsertionConfiguration:
                     Platform.isAndroid && widget.fileUploadsEnabled

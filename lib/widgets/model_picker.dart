@@ -544,7 +544,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                           builder: (_, scrollCtrl) => ListView(
                             controller: scrollCtrl,
                             physics: widget.isMobile
-                                ? const ClampingScrollPhysics()
+                                ? const FluidClampingScrollPhysics()
                                 : null,
                             shrinkWrap: true,
                             padding: const EdgeInsets.all(6),
@@ -584,7 +584,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                               builder: (_, scrollCtrl) => ListView(
                                 controller: scrollCtrl,
                                 physics: widget.isMobile
-                                    ? const ClampingScrollPhysics()
+                                    ? const FluidClampingScrollPhysics()
                                     : null,
                                 shrinkWrap: true,
                                 padding: const EdgeInsets.all(6),
@@ -687,7 +687,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
             key: activeKey,
             builder: (_, scrollCtrl) => ListView(
               controller: scrollCtrl,
-              physics: widget.isMobile ? const ClampingScrollPhysics() : null,
+              physics: widget.isMobile ? const FluidClampingScrollPhysics() : null,
               shrinkWrap: true,
               padding: const EdgeInsets.all(6),
               children: [
@@ -826,7 +826,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
           child: SmoothScrollBuilder(
             builder: (_, scrollCtrl) => ListView(
               controller: scrollCtrl,
-              physics: widget.isMobile ? const ClampingScrollPhysics() : null,
+              physics: widget.isMobile ? const FluidClampingScrollPhysics() : null,
               shrinkWrap: true,
               padding: const EdgeInsets.all(6),
               children: [

@@ -84,6 +84,7 @@ class _SettingsModalState extends State<SettingsModal>
     _checkAndroidAssistantStatus();
     if (widget.initialScrollToShortcuts) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         final ctx = _shortcutsSectionKey.currentContext;
         if (ctx != null) {
           Scrollable.ensureVisible(
@@ -91,6 +92,23 @@ class _SettingsModalState extends State<SettingsModal>
             duration: const Duration(milliseconds: 280),
             curve: Curves.easeOutCubic,
           );
+          return;
+        }
+        // Section sits past the lazy ListView cacheExtent: scroll near it first,
+        // then align precisely once built.
+        if (_generalScrollCtrl.hasClients) {
+          _generalScrollCtrl.jumpTo(_generalScrollCtrl.position.maxScrollExtent);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            final lazyCtx = _shortcutsSectionKey.currentContext;
+            if (lazyCtx != null) {
+              Scrollable.ensureVisible(
+                lazyCtx,
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
+              );
+            }
+          });
         }
       });
     }
@@ -572,7 +590,7 @@ class _SettingsModalState extends State<SettingsModal>
     return ListView(
       key: const ValueKey('settings-shares'),
       controller: _sharesScrollCtrl,
-      physics: const ClampingScrollPhysics(),
+      physics: const FluidClampingScrollPhysics(),
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsCard(
@@ -899,7 +917,7 @@ class _SettingsModalState extends State<SettingsModal>
     return ListView(
       key: const ValueKey('settings-general'),
       controller: _generalScrollCtrl,
-      physics: const ClampingScrollPhysics(),
+      physics: const FluidClampingScrollPhysics(),
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsSectionLabel(label: 'APPEARANCE & DEFAULTS'),
@@ -986,6 +1004,26 @@ class _SettingsModalState extends State<SettingsModal>
             ],
           ),
         ],
+        const SizedBox(height: 18),
+        _SettingsSectionLabel(label: 'PROMPT EDITOR'),
+        const SizedBox(height: 8),
+        _SettingsCard(
+          children: [
+            _ResponsiveSettingsRow(
+              icon: LucideIcons.code,
+              title: 'Markdown auto-formatting',
+              subtitle:
+                  'Close code blocks on ``` and continue lists, checklists, and quotes on new lines',
+              trailing: Switch(
+                value: ctrl.markdownAutoFormatEnabled,
+                onChanged: (next) async {
+                  await ctrl.setMarkdownAutoFormatEnabled(next);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 18),
         _SettingsSectionLabel(label: 'CONNECTION & ACCOUNT'),
         const SizedBox(height: 8),
@@ -1101,7 +1139,7 @@ class _SettingsModalState extends State<SettingsModal>
     return ListView(
       key: const ValueKey('settings-models'),
       controller: _modelsScrollCtrl,
-      physics: const ClampingScrollPhysics(),
+      physics: const FluidClampingScrollPhysics(),
       padding: const EdgeInsets.all(20),
       children: [
         Text(
@@ -1392,7 +1430,7 @@ class _SettingsModalState extends State<SettingsModal>
 
         return ListView(
           controller: _remoteScrollCtrl,
-          physics: const ClampingScrollPhysics(),
+          physics: const FluidClampingScrollPhysics(),
           padding: const EdgeInsets.all(20),
           children: [
             _SettingsSectionLabel(label: 'REMOTE DEVICE CONTROL'),
@@ -2090,7 +2128,7 @@ class _SettingsModalState extends State<SettingsModal>
     return ListView(
       key: const ValueKey('settings-assistant'),
       controller: _assistantScrollCtrl,
-      physics: const ClampingScrollPhysics(),
+      physics: const FluidClampingScrollPhysics(),
       padding: const EdgeInsets.all(20),
       children: [
         _SettingsSectionLabel(label: 'ANDROID DIGITAL ASSISTANT'),
@@ -2757,7 +2795,7 @@ class _SingleLineSlidingTabBarState extends State<_SingleLineSlidingTabBar>
       key: const ValueKey('settings-mobile-tabs-scroll'),
       controller: _scrollCtrl,
       scrollDirection: Axis.horizontal,
-      physics: const ClampingScrollPhysics(),
+      physics: const FluidClampingScrollPhysics(),
       child: bar,
     );
   }

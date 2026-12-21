@@ -197,6 +197,12 @@ class StorageService {
   Future<void> setNotificationSoundEnabled(bool enabled) =>
       _prefs.setBool('ensemble.notificationSoundEnabled', enabled);
 
+  bool getMarkdownAutoFormatEnabled() =>
+      _prefs.getBool('ensemble.markdownAutoFormatEnabled') ?? true;
+
+  Future<void> setMarkdownAutoFormatEnabled(bool enabled) =>
+      _prefs.setBool('ensemble.markdownAutoFormatEnabled', enabled);
+
   String? getDeviceId() {
     final val = _prefs.getString(_keyDeviceId);
     return (val != null && val.isNotEmpty) ? val : null;
