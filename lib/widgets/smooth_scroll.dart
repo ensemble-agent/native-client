@@ -3,14 +3,119 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 
-/// App-wide [ScrollBehavior] enabling interactive, thin overlay scrollbars
-/// on desktop for both vertical and horizontal scrollables (while keeping
-/// horizontal scrollbars visible whenever content overflows).
+/// Clamping scroll physics tuned with `UIScrollView.decelerationRate.normal`
+/// (`drag = 0.135`) momentum so touch flings feel effortless and fluid on
+/// Android and desktop without fighting edge-clamped swipe-to-dismiss sheets.
+class FluidClampingScrollPhysics extends ClampingScrollPhysics {
+  const FluidClampingScrollPhysics({
+    super.parent,
+    this.drag = 0.135,
+  });
+
+  /// Velocity retention factor per second (`0.998^1000 ≈ 0.135`).
+  /// Higher values carry momentum further with less drag.
+  final double drag;
+
+  @override
+  FluidClampingScrollPhysics applyTo(ScrollPhysics? ancestor) {
+    return FluidClampingScrollPhysics(
+      parent: buildParent(ancestor),
+      drag: drag,
+    );
+  }
+
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) {
+    if (position.outOfRange) {
+      return super.createBallisticSimulation(position, velocity);
+    }
+    final tolerance = toleranceFor(position);
+    if (velocity.abs() < tolerance.velocity) return null;
+    if (velocity > 0.0 && position.pixels >= position.maxScrollExtent) {
+      return null;
+    }
+    if (velocity < 0.0 && position.pixels <= position.minScrollExtent) {
+      return null;
+    }
+    return _ClampedFrictionSimulation(
+      drag: drag,
+      position: position.pixels,
+      velocity: velocity,
+      minExtent: position.minScrollExtent,
+      maxExtent: position.maxScrollExtent,
+      tolerance: tolerance,
+    );
+  }
+}
+
+class _ClampedFrictionSimulation extends Simulation {
+  _ClampedFrictionSimulation({
+    required double drag,
+    required double position,
+    required double velocity,
+    required this.minExtent,
+    required this.maxExtent,
+    super.tolerance,
+  }) : _inner = FrictionSimulation(
+          drag,
+          position,
+          velocity,
+          tolerance: tolerance,
+        );
+
+  final FrictionSimulation _inner;
+  final double minExtent;
+  final double maxExtent;
+
+  @override
+  double x(double time) => _inner.x(time).clamp(minExtent, maxExtent);
+
+  @override
+  double dx(double time) {
+    final raw = _inner.x(time);
+    if (raw <= minExtent || raw >= maxExtent) return 0.0;
+    return _inner.dx(time);
+  }
+
+  @override
+  bool isDone(double time) {
+    final raw = _inner.x(time);
+    if (raw <= minExtent || raw >= maxExtent) return true;
+    return _inner.isDone(time);
+  }
+}
+
+/// App-wide [ScrollBehavior] enabling fluid momentum scrolling across all
+/// platforms and interactive, thin overlay scrollbars on desktop for both
+/// vertical and horizontal scrollables.
 class EnsembleScrollBehavior extends MaterialScrollBehavior {
   const EnsembleScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    switch (getPlatform(context)) {
+      case TargetPlatform.iOS:
+      case TargetPlatform.macOS:
+        return const BouncingScrollPhysics(
+          decelerationRate: ScrollDecelerationRate.normal,
+          parent: RangeMaintainingScrollPhysics(),
+        );
+      case TargetPlatform.android:
+      case TargetPlatform.fuchsia:
+      case TargetPlatform.linux:
+      case TargetPlatform.windows:
+        return const FluidClampingScrollPhysics(
+          parent: RangeMaintainingScrollPhysics(),
+        );
+    }
+  }
 
   @override
   Widget buildScrollbar(
@@ -233,10 +338,10 @@ class _SmoothWheelScrollActivity extends ScrollActivity {
     _ticker = vsync.createTicker(_onTick)..start();
   }
 
-  /// Exponential smoothing time constant (`τ ≈ 55 ms`): frame-rate independent,
-  /// critically damped (zero overshoot), settles cleanly regardless of Hz.
-  static const double _tauSeconds = 0.055;
-  static const double _settleTolerancePx = 0.35;
+  /// Exponential smoothing time constant (`τ ≈ 28 ms`): frame-rate independent,
+  /// snappy response with zero overshoot, settles cleanly regardless of Hz.
+  static const double _tauSeconds = 0.028;
+  static const double _settleTolerancePx = 0.5;
 
   late final Ticker _ticker;
   late double _targetPixels;

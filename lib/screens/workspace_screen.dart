@@ -896,6 +896,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   return ComposerBox(
                     focusNode: _composerFocusNode,
                     onEditLastUserMessage: _editLastUserMessage,
+                    markdownAutoFormatEnabled: ctrl.markdownAutoFormatEnabled,
                     input: ctrl.composerInput,
                     inputRevision: ctrl.composerTextRevision,
                     isStreaming: ctrl.isStreaming,

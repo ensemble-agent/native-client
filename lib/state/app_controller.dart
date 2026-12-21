@@ -99,6 +99,7 @@ class AppController extends ChangeNotifier {
     }
     _notificationsEnabled = _storage.getNotificationsEnabled();
     _notificationSoundEnabled = _storage.getNotificationSoundEnabled();
+    _markdownAutoFormatEnabled = _storage.getMarkdownAutoFormatEnabled();
   }
 
   static const MethodChannel _assistantChannel =
@@ -190,6 +191,7 @@ class AppController extends ChangeNotifier {
   // Answer-ready notifications preferences
   bool _notificationsEnabled = true;
   bool _notificationSoundEnabled = true;
+  bool _markdownAutoFormatEnabled = true;
   bool _appInBackground = false;
 
   // Per-chat MCP server overrides
@@ -298,6 +300,7 @@ class AppController extends ChangeNotifier {
       _authStatus?.notificationsEnabled ?? true;
   bool get notificationsEnabled => _notificationsEnabled;
   bool get notificationSoundEnabled => _notificationSoundEnabled;
+  bool get markdownAutoFormatEnabled => _markdownAutoFormatEnabled;
   List<UserMcpServerView> get userMcpServers => _userMcpServers;
   bool get customMcpEnabled =>
       _customMcpEnabled && (_authStatus?.customMcpEnabled ?? true);
@@ -329,6 +332,12 @@ class AppController extends ChangeNotifier {
     _notificationSoundEnabled = enabled;
     await _storage.setNotificationSoundEnabled(enabled);
     _notifyIfAlive(_runtimeNotifier);
+  }
+
+  Future<void> setMarkdownAutoFormatEnabled(bool enabled) async {
+    _markdownAutoFormatEnabled = enabled;
+    await _storage.setMarkdownAutoFormatEnabled(enabled);
+    _notifyIfAlive(_composerNotifier);
   }
 
   void addReferencedChat(String chatId) {
