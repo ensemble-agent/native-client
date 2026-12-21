@@ -118,6 +118,7 @@ class _FakeBranchApiClient extends EnsembleApiClient {
     PermissionPolicy? permissionPolicy,
     ThinkingLevel? thinkingLevel,
     String? projectId,
+    List<String>? mcpServerIds,
     bool reuseEmpty = false,
   }) async {
     createCalls++;
@@ -142,6 +143,8 @@ class _FakeBranchApiClient extends EnsembleApiClient {
     String? modelEntryId,
     PermissionPolicy? permissionPolicy,
     ThinkingLevel? thinkingLevel,
+    List<String>? mcpServerIds,
+    bool setMcpServerIds = false,
     bool? pinned,
   }) async {
     if (patchCompleter != null) {

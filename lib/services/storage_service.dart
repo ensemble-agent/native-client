@@ -185,6 +185,18 @@ class StorageService {
       (_prefs.getBool(_keyAssistantConfigured) ?? false) &&
       (getServerUrl()?.isNotEmpty ?? false);
 
+  bool getNotificationsEnabled() =>
+      _prefs.getBool('ensemble.notificationsEnabled') ?? true;
+
+  Future<void> setNotificationsEnabled(bool enabled) =>
+      _prefs.setBool('ensemble.notificationsEnabled', enabled);
+
+  bool getNotificationSoundEnabled() =>
+      _prefs.getBool('ensemble.notificationSoundEnabled') ?? true;
+
+  Future<void> setNotificationSoundEnabled(bool enabled) =>
+      _prefs.setBool('ensemble.notificationSoundEnabled', enabled);
+
   String? getDeviceId() {
     final val = _prefs.getString(_keyDeviceId);
     return (val != null && val.isNotEmpty) ? val : null;

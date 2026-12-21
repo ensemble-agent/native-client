@@ -151,6 +151,9 @@ class AuthStatusResponse {
     required this.fileUploadsEnabled,
     this.chatSharingEnabled = true,
     this.allowPublicChatSharing = true,
+    this.chatCollaborationEnabled = true,
+    this.customMcpEnabled = true,
+    this.notificationsEnabled = true,
   });
 
   final UserPublic? user;
@@ -172,6 +175,9 @@ class AuthStatusResponse {
   final bool fileUploadsEnabled;
   final bool chatSharingEnabled;
   final bool allowPublicChatSharing;
+  final bool chatCollaborationEnabled;
+  final bool customMcpEnabled;
+  final bool notificationsEnabled;
 
   factory AuthStatusResponse.fromJson(Map<String, dynamic> json) {
     final userJson = json['user'];
@@ -195,6 +201,44 @@ class AuthStatusResponse {
       fileUploadsEnabled: json['fileUploadsEnabled'] as bool? ?? true,
       chatSharingEnabled: json['chatSharingEnabled'] as bool? ?? true,
       allowPublicChatSharing: json['allowPublicChatSharing'] as bool? ?? true,
+      chatCollaborationEnabled: json['chatCollaborationEnabled'] as bool? ?? true,
+      customMcpEnabled: json['customMcpEnabled'] as bool? ?? true,
+      notificationsEnabled: json['notificationsEnabled'] as bool? ?? true,
+    );
+  }
+}
+
+class UserMcpServerView {
+  const UserMcpServerView({
+    required this.id,
+    required this.name,
+    this.description = '',
+    required this.transport,
+    this.userDisabled = false,
+    this.connected = true,
+    this.toolCount = 0,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+  final String transport;
+  final bool userDisabled;
+  final bool connected;
+  final int toolCount;
+
+  factory UserMcpServerView.fromJson(Map<String, dynamic> json) {
+    final lastTools = json['lastTools'];
+    return UserMcpServerView(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'MCP Server',
+      description: json['description']?.toString() ?? '',
+      transport: json['transport']?.toString() ?? 'http',
+      userDisabled: json['userDisabled'] as bool? ?? false,
+      connected: json['connected'] as bool? ??
+          (json['requiresAuth'] as bool? ?? false ? (json['isConnected'] as bool? ?? false) : true),
+      toolCount: (json['toolCount'] as num?)?.toInt() ??
+          (lastTools is List ? lastTools.length : 0),
     );
   }
 }
@@ -590,6 +634,7 @@ class Conversation {
     required this.modelEntryId,
     required this.permissionPolicy,
     this.thinkingLevel,
+    this.mcpServerIds,
     this.containerName,
     required this.containerStatus,
     this.pinned = false,
@@ -611,6 +656,7 @@ class Conversation {
   final String modelEntryId;
   final PermissionPolicy permissionPolicy;
   final ThinkingLevel? thinkingLevel;
+  final List<String>? mcpServerIds;
   final String? containerName;
   final String containerStatus;
   final bool pinned;
@@ -629,6 +675,8 @@ class Conversation {
     String? modelEntryId,
     PermissionPolicy? permissionPolicy,
     ThinkingLevel? thinkingLevel,
+    List<String>? mcpServerIds,
+    bool clearMcpServerIds = false,
     String? containerStatus,
     bool? pinned,
     int? messageCount,
@@ -651,6 +699,8 @@ class Conversation {
       modelEntryId: modelEntryId ?? this.modelEntryId,
       permissionPolicy: permissionPolicy ?? this.permissionPolicy,
       thinkingLevel: thinkingLevel ?? this.thinkingLevel,
+      mcpServerIds:
+          clearMcpServerIds ? null : (mcpServerIds ?? this.mcpServerIds),
       containerName: containerName,
       containerStatus: containerStatus ?? this.containerStatus,
       pinned: pinned ?? this.pinned,
@@ -677,6 +727,12 @@ class Conversation {
       permissionPolicy:
           PermissionPolicy.parse(json['permissionPolicy']) ?? PermissionPolicy.ask,
       thinkingLevel: ThinkingLevel.parse(json['thinkingLevel']),
+      mcpServerIds: json['mcpServerIds'] is List
+          ? (json['mcpServerIds'] as List)
+              .map((e) => e.toString())
+              .where((e) => e.trim().isNotEmpty)
+              .toList()
+          : null,
       containerName: json['containerName']?.toString(),
       containerStatus: json['containerStatus']?.toString() ?? 'none',
       pinned: json['pinned'] as bool? ?? false,
