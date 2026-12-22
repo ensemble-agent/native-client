@@ -1,7 +1,7 @@
 name: ensemble_client
 description: "Native Dart/Flutter client for Ensemble — multi-user ACP & Direct API AI workspace."
 publish_to: 'none'
-version: 1.3.8+15
+version: 1.3.9+16
 
 environment:
   sdk: ^3.14.3
