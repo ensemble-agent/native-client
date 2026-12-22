@@ -835,20 +835,46 @@ class EnsembleApiClient {
         () => _downloadBytes(fullOrRelativeUrl),
       );
 
-  Future<Uint8List> _downloadBytes(String fullOrRelativeUrl) async {
+  /// Streams a workspace file to [target] without buffering it in memory.
+  Future<void> downloadToFile(String fullOrRelativeUrl, File target) => _logged(
+        'GET',
+        Uri.tryParse(fullOrRelativeUrl)?.path ?? 'download',
+        () async {
+          final res = await _openDownload(fullOrRelativeUrl);
+          final sink = target.openWrite();
+          try {
+            await sink.addStream(res.timeout(const Duration(seconds: 60)));
+          } finally {
+            await sink.close();
+          }
+        },
+      );
+
+  Future<HttpClientResponse> _openDownload(String fullOrRelativeUrl) async {
     final uri = fullOrRelativeUrl.startsWith('http')
         ? Uri.parse(fullOrRelativeUrl)
         : _uri(fullOrRelativeUrl);
     final req = await _http.openUrl('GET', uri);
-    if (_sessionCookie != null && _sessionCookie!.isNotEmpty) {
+    // Markdown images can point anywhere; the session stays with our server.
+    final server = Uri.tryParse(_baseUrl);
+    if (_sessionCookie != null &&
+        _sessionCookie!.isNotEmpty &&
+        server != null &&
+        uri.scheme == server.scheme &&
+        uri.host == server.host &&
+        uri.port == server.port) {
       req.headers.set(HttpHeaders.cookieHeader, _sessionCookie!);
     }
     final res = await req.close().timeout(const Duration(seconds: 30));
     if (res.statusCode < 200 || res.statusCode >= 300) {
+      await res.drain<void>();
       throw EnsembleApiException('Download failed (${res.statusCode})', res.statusCode);
     }
-    return _readResponseBytes(res);
+    return res;
   }
+
+  Future<Uint8List> _downloadBytes(String fullOrRelativeUrl) async =>
+      _readResponseBytes(await _openDownload(fullOrRelativeUrl));
 
   void close() {
     _http.close(force: true);

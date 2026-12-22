@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
@@ -9,6 +8,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
+import 'download_actions.dart';
 import 'markdown_renderer.dart';
 import 'smooth_scroll.dart';
 
@@ -160,21 +160,12 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
   }
 
   Future<void> _download() async {
-    try {
-      final filename = widget.artifact.filePath.split('/').last.isNotEmpty
-          ? widget.artifact.filePath.split('/').last
-          : '${widget.artifact.title}.txt';
-      final loc = await getSaveLocation(suggestedName: filename);
-      if (loc == null) return;
-      final file = XFile.fromData(
-        Uint8List.fromList(utf8.encode(widget.artifact.content)),
-        name: filename,
-        mimeType: 'text/plain',
-      );
-      await file.saveTo(loc.path);
-    } catch (e) {
-      if (mounted) setState(() => _error = 'Save failed: $e');
-    }
+    final name = widget.artifact.filePath.split('/').last;
+    await downloadWithToast(
+      context,
+      filename: name.isNotEmpty ? name : '${widget.artifact.title}.txt',
+      write: bytesWriter(utf8.encode(widget.artifact.content)),
+    );
   }
 
   @override
