@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/foundation.dart';
+import 'app_logger.dart';
 
 class EnsembleWsClient {
   EnsembleWsClient({
@@ -71,7 +71,7 @@ class EnsembleWsClient {
         sock.add(jsonEncode(payload));
         return;
       } catch (e) {
-        debugPrint('WS send error: $e');
+        AppLogger.instance.warn('WS send failed: ${AppLogger.describeError(e)}');
       }
     }
     if (payload['type'] != 'ping' && _shouldConnect && !_disposed) {
@@ -92,7 +92,7 @@ class EnsembleWsClient {
         sock.add(jsonEncode(payload));
         return true;
       } catch (e) {
-        debugPrint('WS send error: $e');
+        AppLogger.instance.warn('WS send failed: ${AppLogger.describeError(e)}');
       }
     }
     return false;
@@ -133,7 +133,7 @@ class EnsembleWsClient {
       try {
         sock.add(jsonEncode(item));
       } catch (e) {
-        debugPrint('WS flush error: $e');
+        AppLogger.instance.warn('WS flush failed: ${AppLogger.describeError(e)}');
       }
     }
   }
@@ -180,6 +180,7 @@ class EnsembleWsClient {
       _socket = ws;
       final isReconnect = _hasConnectedOnce;
       _hasConnectedOnce = true;
+      AppLogger.instance.info(isReconnect ? 'WS reconnected' : 'WS connected');
       onConnectionChanged?.call(true);
       onConnected?.call(isReconnect);
       _flushPendingQueue();
@@ -211,11 +212,14 @@ class EnsembleWsClient {
               onMessage(decoded);
             }
           } catch (e) {
-            debugPrint('WS decode error: $e');
+            AppLogger.instance.warn('WS decode failed: ${AppLogger.describeError(e)}');
           }
         },
         onDone: () {
           if (_socket == ws) {
+            AppLogger.instance.warn(
+              'WS disconnected (code ${ws.closeCode ?? 'none'})',
+            );
             _socket = null;
             _pingTimer?.cancel();
             _pongTimeoutTimer?.cancel();
@@ -224,7 +228,7 @@ class EnsembleWsClient {
           }
         },
         onError: (Object err) {
-          debugPrint('WS error: $err');
+          AppLogger.instance.warn('WS error: ${AppLogger.describeError(err)}');
           if (_socket == ws) {
             _socket = null;
             _pingTimer?.cancel();
@@ -236,7 +240,7 @@ class EnsembleWsClient {
         cancelOnError: true,
       );
     } catch (e) {
-      debugPrint('WS connect failed: $e');
+      AppLogger.instance.warn('WS connect failed: ${AppLogger.describeError(e)}');
       _socket = null;
       _completeConnect(false);
       onConnectionChanged?.call(false);

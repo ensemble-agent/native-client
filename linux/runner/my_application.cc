@@ -394,6 +394,9 @@ static void window_channel_call_cb(FlMethodChannel* channel,
     bool dark = query_system_dark_mode(self);
     g_autoptr(FlValue) result = fl_value_new_bool(dark);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  } else if (std::strcmp(method, "present") == 0) {
+    if (self->main_window) gtk_window_present(self->main_window);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (std::strcmp(method, "getDisplayInfo") == 0) {
     refresh_window_monitor(self, false);
     g_autoptr(FlValue) info = build_display_info_value(self);

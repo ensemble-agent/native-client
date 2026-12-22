@@ -4,14 +4,18 @@ import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import '../models/ensemble_types.dart';
+import '../services/app_logger.dart';
 import '../services/audio_route_service.dart';
+import '../services/client_log_reporter.dart';
 import '../services/device/android_device_host.dart';
 import '../services/display_refresh_logger.dart';
 import '../services/ensemble_api_client.dart';
 import '../services/ensemble_ws_client.dart';
+import '../services/notification_service.dart';
 import '../services/storage_service.dart';
 import 'device_control_controller.dart';
 import 'device_control_controller_impl.dart';
@@ -28,7 +32,9 @@ class AppController extends ChangeNotifier {
     StreamingUpdateBatcher? streamBatcher,
     DeviceControlController? deviceControl,
     AndroidDeviceHost? androidDeviceHost,
+    NotificationService? notifications,
   })  : _storage = storage,
+        _notifications = notifications ?? LocalNotificationService(),
         _streamBatcher = streamBatcher ?? StreamingUpdateBatcher(),
         _androidDeviceHost = androidDeviceHost ?? AndroidDeviceHost.instance,
         _api = apiClient ??
@@ -100,6 +106,25 @@ class AppController extends ChangeNotifier {
     _notificationsEnabled = _storage.getNotificationsEnabled();
     _notificationSoundEnabled = _storage.getNotificationSoundEnabled();
     _markdownAutoFormatEnabled = _storage.getMarkdownAutoFormatEnabled();
+    _notificationKinds = {
+      for (final k in ChatNotificationKind.values)
+        if (_storage.getNotificationKindEnabled(k.name)) k,
+    };
+    _logReporter = ClientLogReporter(
+      send: _api.postClientLogs,
+      canSend: () => _user != null && _api.sessionCookie != null,
+      platform: Platform.operatingSystem,
+      appVersion: _appVersion,
+    );
+    AppLogger.instance.remoteSink = _logReporter.add;
+  }
+
+  static Future<String> _appVersion() async {
+    try {
+      return (await PackageInfo.fromPlatform()).version;
+    } catch (_) {
+      return 'unknown';
+    }
   }
 
   static const MethodChannel _assistantChannel =
@@ -113,6 +138,8 @@ class AppController extends ChangeNotifier {
   final EnsembleApiClient _api;
   final StreamingUpdateBatcher _streamBatcher;
   late final EnsembleWsClient _ws;
+  late final ClientLogReporter _logReporter;
+  final NotificationService _notifications;
   AudioRecorder? _dictationRecorder;
   AudioRecorder get _recorder => _dictationRecorder ??= AudioRecorder();
 
@@ -193,6 +220,10 @@ class AppController extends ChangeNotifier {
   bool _notificationSoundEnabled = true;
   bool _markdownAutoFormatEnabled = true;
   bool _appInBackground = false;
+  Set<ChatNotificationKind> _notificationKinds = {};
+  final Set<String> _notifiedPermissionIds = <String>{};
+  final Set<String> _subscribedConversationIds = <String>{};
+  String? _pendingNotificationConversationId;
 
   // Per-chat MCP server overrides
   List<UserMcpServerView> _userMcpServers = const [];
@@ -320,6 +351,116 @@ class AppController extends ChangeNotifier {
 
   void setAppInBackground(bool inBackground) {
     _appInBackground = inBackground;
+    if (!inBackground && _activeConversationId.isNotEmpty) {
+      unawaited(_notifications.cancel(_activeConversationId));
+    }
+  }
+
+  bool isNotificationKindEnabled(ChatNotificationKind kind) =>
+      _notificationKinds.contains(kind);
+
+  Future<void> setNotificationKindEnabled(
+    ChatNotificationKind kind,
+    bool enabled,
+  ) async {
+    enabled ? _notificationKinds.add(kind) : _notificationKinds.remove(kind);
+    await _storage.setNotificationKindEnabled(kind.name, enabled);
+    _notifyIfAlive(_runtimeNotifier);
+  }
+
+  Future<void> _notifyChat(ChatNotificationKind kind, String convId) async {
+    if (_disposed ||
+        convId.isEmpty ||
+        !notificationsEnabledByAdmin ||
+        !_notificationsEnabled ||
+        !_notificationKinds.contains(kind)) {
+      return;
+    }
+    final isOtherChat = convId != _activeConversationId;
+    if (!_appInBackground && !isOtherChat) return;
+    var title = 'Ensemble';
+    for (final c in _conversations) {
+      if (c.id == convId) {
+        title = c.title;
+        break;
+      }
+    }
+    unawaited(HapticFeedback.lightImpact());
+    if (isOtherChat) {
+      showToast(switch (kind) {
+        ChatNotificationKind.responseReady => '$title is ready.',
+        ChatNotificationKind.turnError => '$title finished with an error.',
+        ChatNotificationKind.permissionNeeded => '$title needs your approval.',
+      });
+    }
+    final sound = _notificationSoundEnabled;
+    final shown = await _notifications.show(
+      kind: kind,
+      conversationId: convId,
+      title: title,
+      sound: sound,
+    );
+    if (!shown && sound) {
+      unawaited(SystemSound.play(SystemSoundType.alert));
+    }
+  }
+
+  void _notifyPermission(String convId, PermissionRequestItem perm) {
+    if (perm.status != 'pending' ||
+        _userStoppedConversations.contains(convId) ||
+        !_notifiedPermissionIds.add(perm.requestId)) {
+      return;
+    }
+    unawaited(_notifyChat(ChatNotificationKind.permissionNeeded, convId));
+  }
+
+  Future<void> _requestNotificationPermissionOnce() async {
+    if (!notificationsEnabledByAdmin ||
+        !_notificationsEnabled ||
+        _storage.getNotificationPermissionRequested()) {
+      return;
+    }
+    await _storage.setNotificationPermissionRequested();
+    await _notifications.requestPermission();
+  }
+
+  Future<void> _openFromNotification(String convId) async {
+    if (_disposed || convId.isEmpty) return;
+    if (!_initialized || _user == null) {
+      _pendingNotificationConversationId = convId;
+      return;
+    }
+    await _presentWindow();
+    if (!_conversations.any((c) => c.id == convId)) return;
+    if (convId == _activeConversationId) {
+      await _notifications.cancel(convId);
+      return;
+    }
+    await openConversation(convId);
+  }
+
+  Future<void> _presentWindow() async {
+    if (!Platform.isLinux && !Platform.isWindows) return;
+    try {
+      await _windowChannel.invokeMethod('present');
+    } catch (e) {
+      AppLogger.instance.warn(
+        'Could not focus window: ${AppLogger.describeError(e)}',
+      );
+    }
+  }
+
+  Future<void> _initNotifications() async {
+    await _notifications.initialize(
+      (convId) => unawaited(_openFromNotification(convId)),
+    );
+    final launched = await _notifications.consumeLaunchConversationId();
+    if (launched != null) _pendingNotificationConversationId = launched;
+    final pending = _pendingNotificationConversationId;
+    if (pending != null && _user != null) {
+      _pendingNotificationConversationId = null;
+      await _openFromNotification(pending);
+    }
   }
 
   Future<void> setNotificationsEnabled(bool enabled) async {
@@ -624,6 +765,7 @@ class AppController extends ChangeNotifier {
       );
     }
     await _checkPendingAssistantLaunch();
+    await _initNotifications();
   }
 
   void _setupAssistantChannel() {
@@ -849,7 +991,9 @@ class AppController extends ChangeNotifier {
 
       await sendPrompt(trimmed);
     } catch (e) {
-      debugPrint('Assistant submission error: $e');
+      AppLogger.instance.error(
+        'Assistant submission error: ${AppLogger.describeError(e)}',
+      );
       showToast('Failed to send assistant request: $e');
     } finally {
       _handlingAssistant = false;
@@ -879,12 +1023,16 @@ class AppController extends ChangeNotifier {
       } else {
         await _deviceControlImpl?.onSignedOut();
         _ws.disconnect();
+        _logReporter.reset();
         await _storage.setAssistantConfigured(false);
         await _syncAssistantStateToNative();
       }
       return true;
     } catch (e) {
       _connectionError = e.toString();
+      AppLogger.instance.warn(
+        'Server connection failed: ${AppLogger.describeError(e)}',
+      );
       return false;
     } finally {
       _loadingAuth = false;
@@ -953,6 +1101,11 @@ class AppController extends ChangeNotifier {
     await stopLiveVoiceCall();
     await _deviceControlImpl?.onSignedOut();
     _ws.disconnect();
+    _logReporter.reset();
+    _notifiedPermissionIds.clear();
+    _subscribedConversationIds.clear();
+    _pendingNotificationConversationId = null;
+    unawaited(_notifications.cancelAll());
     await _api.logout();
     _user = null;
     _conversations = [];
@@ -1046,6 +1199,7 @@ class AppController extends ChangeNotifier {
     }
 
     await _syncAssistantStateToNative();
+    _logReporter.resume();
     _startSyncTimer();
     _conversationsNotifier.notify();
     _runtimeNotifier.notify();
@@ -1283,6 +1437,9 @@ class AppController extends ChangeNotifier {
           }
         },
         onError: (Object err) {
+          AppLogger.instance.warn(
+            'Live Voice socket error: ${AppLogger.describeError(err)}',
+          );
           if (seq == _liveCallSeq && _liveWs == ws) {
             _setLiveVoiceState((liveVoiceState ?? const LiveVoiceState(status: 'error'))
                 .copyWith(status: 'error', error: err.toString()));
@@ -1292,6 +1449,9 @@ class AppController extends ChangeNotifier {
         cancelOnError: true,
       );
     } catch (e) {
+      AppLogger.instance.warn(
+        'Live Voice connection failed: ${AppLogger.describeError(e)}',
+      );
       if (seq != _liveCallSeq) return;
       _setLiveVoiceState(LiveVoiceState(
         status: 'error',
@@ -1962,7 +2122,9 @@ class AppController extends ChangeNotifier {
     _notifyIfAlive(_artifactsNotifier);
     _notifyIfAlive(_composerNotifier);
 
+    _subscribedConversationIds.add(convId);
     _ws.send({'type': 'subscribe', 'conversationId': convId});
+    unawaited(_notifications.cancel(convId));
 
     try {
       final detail = await _api.fetchConversationDetail(convId);
@@ -2000,7 +2162,9 @@ class AppController extends ChangeNotifier {
       _notifyIfAlive(_artifactsNotifier);
       _notifyIfAlive(_runtimeNotifier);
     } catch (e) {
-      debugPrint('Failed to load conversation: $e');
+      AppLogger.instance.warn(
+        'Failed to load conversation: ${AppLogger.describeError(e)}',
+      );
     }
   }
 
@@ -2140,6 +2304,7 @@ class AppController extends ChangeNotifier {
           await _storage.setActiveConversationId(_user!.id, convId);
           if (_disposed) return;
         }
+        _subscribedConversationIds.add(convId);
         _sendWs({'type': 'subscribe', 'conversationId': convId});
         _notifyIfAlive(_conversationsNotifier);
         _notifyIfAlive(_runtimeNotifier);
@@ -2190,6 +2355,7 @@ class AppController extends ChangeNotifier {
         if (_thinkingLevel != null) 'thinkingLevel': _thinkingLevel!.wire,
         'deliveryMode': deliveryMode,
       });
+      unawaited(_requestNotificationPermissionOnce());
     } catch (_) {
       if (!_disposed) {
         _composerTextRevision++;
@@ -2636,6 +2802,16 @@ class AppController extends ChangeNotifier {
 
   void _handleWsConnected(bool isReconnect) {
     unawaited(_deviceControlImpl?.onWsConnected(isReconnect));
+    if (isReconnect) {
+      // A new socket has no subscriptions; keep hearing about running chats.
+      for (final c in _conversations) {
+        if (c.isRunning &&
+            c.id != _activeConversationId &&
+            _subscribedConversationIds.contains(c.id)) {
+          _ws.send({'type': 'subscribe', 'conversationId': c.id});
+        }
+      }
+    }
     if (_activeConversationId.isNotEmpty) {
       _ws.send({
         'type': 'subscribe',
@@ -2886,7 +3062,12 @@ class AppController extends ChangeNotifier {
       case 'message_snapshot':
         var incoming =
             ChatMessage.fromJson(msg['message'] as Map<String, dynamic>);
-        if (incoming.conversationId != _activeConversationId) return;
+        if (incoming.conversationId != _activeConversationId) {
+          for (final p in incoming.permissions) {
+            _notifyPermission(incoming.conversationId, p);
+          }
+          return;
+        }
         _messagesMutationSeq++;
         _flushPendingStreamUpdates(notify: false);
         final replace = msg['replace'] as bool? ?? false;
@@ -3116,19 +3297,28 @@ class AppController extends ChangeNotifier {
         return;
 
       case 'permission_request':
-        if (msg['conversationId']?.toString() != _activeConversationId) return;
-        _flushPendingStreamUpdates(notify: false);
-        final messageId = msg['messageId']?.toString() ?? '';
+        final convId = msg['conversationId']?.toString() ?? '';
         final perm = PermissionRequestItem.fromJson(
             msg['permission'] as Map<String, dynamic>);
+        _notifyPermission(convId, perm);
+        if (convId != _activeConversationId) return;
+        _flushPendingStreamUpdates(notify: false);
+        final messageId = msg['messageId']?.toString() ?? '';
         _updateMessageAt(
           messageId,
-          (m) => m.copyWith(permissions: [...m.permissions, perm]),
+          (m) => m.copyWith(permissions: [
+            ...m.permissions.where((p) => p.requestId != perm.requestId),
+            perm,
+          ]),
         );
         _notifyMessagesChanged();
         return;
 
       case 'permission_resolved':
+        unawaited(_notifications.cancel(
+          msg['conversationId']?.toString() ?? '',
+          ChatNotificationKind.permissionNeeded,
+        ));
         if (msg['conversationId']?.toString() != _activeConversationId) return;
         _flushPendingStreamUpdates(notify: false);
         final messageId = msg['messageId']?.toString() ?? '';
@@ -3167,30 +3357,17 @@ class AppController extends ChangeNotifier {
         final stopReason = msg['stopReason']?.toString();
         final isCancelled = _isCancelledStopReason(stopReason);
         final isOtherChat = convId != _activeConversationId;
-        if (!isCancelled &&
-            notificationsEnabledByAdmin &&
-            (_appInBackground || isOtherChat)) {
-          String convTitle = 'Ensemble';
-          for (final c in _conversations) {
-            if (c.id == convId) {
-              convTitle = c.title;
-              break;
-            }
-          }
-          if (_notificationSoundEnabled) {
-            unawaited(SystemSound.play(SystemSoundType.alert));
-          }
-          if (_notificationsEnabled) {
-            unawaited(HapticFeedback.lightImpact());
-            if (isOtherChat) {
-              final hasErr = (msg['error']?.toString() ?? '').isNotEmpty;
-              showToast(
-                hasErr
-                    ? '$convTitle finished with an error.'
-                    : '$convTitle is ready.',
-              );
-            }
-          }
+        unawaited(_notifications.cancel(
+          convId,
+          ChatNotificationKind.permissionNeeded,
+        ));
+        if (!isCancelled && !_userStoppedConversations.contains(convId)) {
+          unawaited(_notifyChat(
+            (msg['error']?.toString() ?? '').isNotEmpty
+                ? ChatNotificationKind.turnError
+                : ChatNotificationKind.responseReady,
+            convId,
+          ));
         }
         if (isOtherChat) return;
         _flushPendingStreamUpdates(notify: false);
@@ -3382,6 +3559,10 @@ class AppController extends ChangeNotifier {
       unawaited(_dictationRecorder!.dispose().catchError((_) {}));
     }
     unawaited(stopLiveVoiceCall());
+    if (AppLogger.instance.remoteSink == _logReporter.add) {
+      AppLogger.instance.remoteSink = null;
+    }
+    _logReporter.dispose();
     _ws.dispose();
     _api.close();
     _authNotifier.dispose();

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'screens/workspace_screen.dart';
+import 'services/app_logger.dart';
 import 'services/display_refresh_logger.dart';
 import 'services/storage_service.dart';
 import 'state/app_controller.dart';
@@ -10,6 +11,8 @@ import 'widgets/smooth_scroll.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppLogger.instance.installErrorHandlers();
+  await AppLogger.instance.init();
   DisplayRefreshLogger.instance.start();
   final storage = await StorageService.create();
   final controller = AppController(storage: storage);

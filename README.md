@@ -19,6 +19,8 @@
 
 - **100% Native Rendering**: Built with Flutter (Impeller/Skia) — zero Electron or WebView.
 - **Faithful Ensemble Design & Animations**: Light/Dark ChatGPT-inspired tokens, Ensemble Mint→Cyan→Indigo brand mark, spring-animated sidebar, provider-grouped Model & Thinking Picker, animated centered-to-docked composer, Markdown/LaTeX/syntax-highlighted code blocks, collapsible `Thinking` shimmer, tool call diffs/outputs, interactive ACP permission approval cards, task progress bars, context usage ring, and artifact viewer.
+- **System notifications** (Android, Windows, Linux, macOS) for finished responses, errors and permission requests in chats you are not looking at, while the app is running.
+- **Diagnostics**: size-capped local log files (Settings → Diagnostics); warnings and errors are also sent to the server's `/api/client-logs`.
 - **Android Digital Assistant Integration**:
   - Registers `EnsembleVoiceInteractionService` + `EnsembleVoiceInteractionSessionService` so Ensemble can be chosen as the system Digital Assistant app (power button / assistant gesture).
   - Displays a lightweight native overlay with an Apple-inspired reveal animation, model selector, prompt bar, and a screenshot button that attaches Android's `onHandleScreenshot` screen capture.

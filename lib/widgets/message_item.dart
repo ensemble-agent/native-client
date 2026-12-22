@@ -920,13 +920,26 @@ class _MessageItemViewState extends State<MessageItemView> {
             .toList()
         : const <ArtifactItem>[];
 
+    // Outcomes shown on tool rows; anything else falls back to its own line.
+    final decisions = <String, String>{
+      for (final p in msg.permissions)
+        if (p.toolCallId != null && p.decisionLabel != null)
+          p.toolCallId!: p.decisionLabel!,
+    };
+    final shownToolCallIds = <String>{
+      for (final seg in timeline.whereType<WorkTimelineSegment>())
+        for (final item in seg.items.whereType<ToolCallTimelineWorkItem>())
+          if (toolById.containsKey(item.toolCallId)) item.toolCallId,
+    };
+
     final bodyChildren = <Widget>[
       if (widget.tasksEnabled && msg.plan.isNotEmpty)
         _TaskProgressCard(entries: msg.plan, isStreaming: msg.isStreaming),
 
       for (var i = 0; i < timeline.length; i++)
         if (timeline[i] is WorkTimelineSegment)
-          _buildWorkSegment(timeline[i] as WorkTimelineSegment, toolById)
+          _buildWorkSegment(
+              timeline[i] as WorkTimelineSegment, toolById, decisions)
         else if (timeline[i] is ArtifactTimelineSegment &&
             artById.containsKey((timeline[i] as ArtifactTimelineSegment).artifactId))
           _ArtifactCard(
@@ -967,11 +980,21 @@ class _MessageItemViewState extends State<MessageItemView> {
         ),
 
       for (final perm in msg.permissions)
-        _PermissionCard(
-          perm: perm,
-          animateEntrance: _playEntrance || perm.status == 'pending',
-          onResolve: widget.onResolvePermission,
-        ),
+        if (perm.status == 'pending')
+          _PermissionCard(
+            key: ValueKey('perm_${perm.requestId}'),
+            perm: perm,
+            animateEntrance: true,
+            onResolve: widget.onResolvePermission,
+          )
+        else if (!shownToolCallIds.contains(perm.toolCallId))
+          Text(
+            '${perm.toolTitle ?? perm.toolName ?? 'Permission Request'}'
+            ' · ${perm.decisionLabel}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: t.textMuted),
+          ),
 
       if (msg.error != null && msg.error!.isNotEmpty)
         Container(
@@ -1143,6 +1166,7 @@ class _MessageItemViewState extends State<MessageItemView> {
   Widget _buildWorkSegment(
     WorkTimelineSegment seg,
     Map<String, ToolCallItem> toolById,
+    Map<String, String> decisions,
   ) {
     final entries = <_WorkEntry>[];
     for (final item in seg.items) {
@@ -1164,6 +1188,7 @@ class _MessageItemViewState extends State<MessageItemView> {
       key: ValueKey(seg.id),
       entries: entries,
       isLive: seg.isLive,
+      decisions: decisions,
       onOpenWorkspaceFile: widget.onOpenWorkspaceFile,
     );
   }
@@ -1767,11 +1792,13 @@ class _WorkSectionCard extends StatefulWidget {
     super.key,
     required this.entries,
     required this.isLive,
+    this.decisions = const {},
     this.onOpenWorkspaceFile,
   });
 
   final List<_WorkEntry> entries;
   final bool isLive;
+  final Map<String, String> decisions;
   final void Function(String path, {int? line})? onOpenWorkspaceFile;
 
   @override
@@ -1884,6 +1911,7 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
     return _ToolCallRow(
       key: ValueKey(toolEntry.id),
       tool: toolEntry.tool,
+      decision: widget.decisions[toolEntry.tool.toolCallId],
       onOpenWorkspaceFile: widget.onOpenWorkspaceFile,
     );
   }
@@ -2173,10 +2201,12 @@ class _ToolCallRow extends StatefulWidget {
   const _ToolCallRow({
     super.key,
     required this.tool,
+    this.decision,
     this.onOpenWorkspaceFile,
   });
 
   final ToolCallItem tool;
+  final String? decision;
   final void Function(String path, {int? line})? onOpenWorkspaceFile;
 
   @override
@@ -2225,6 +2255,13 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                       ),
                     ),
                   ),
+                  if (widget.decision != null) ...[
+                    Text(
+                      widget.decision!,
+                      style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   if (tool.status == 'completed')
                     const Icon(
                       LucideIcons.circleCheck,
@@ -2708,6 +2745,7 @@ class _TaskProgressCardState extends State<_TaskProgressCard> {
 
 class _PermissionCard extends StatelessWidget {
   const _PermissionCard({
+    super.key,
     required this.perm,
     required this.onResolve,
     this.animateEntrance = false,
@@ -2721,10 +2759,6 @@ class _PermissionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
-    final isPending = perm.status == 'pending';
-    final chosen = perm.options
-        .where((o) => o.optionId == perm.selectedOptionId)
-        .firstOrNull;
 
     final card = Container(
       padding: const EdgeInsets.all(16),
@@ -2752,11 +2786,7 @@ class _PermissionCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    isPending
-                        ? 'This ACP harness needs your approval before running this action.'
-                        : perm.status == 'cancelled'
-                            ? 'Permission request cancelled.'
-                            : 'Approved: ${chosen?.name ?? perm.selectedOptionId}',
+                    'This ACP harness needs your approval before running this action.',
                     style: TextStyle(fontSize: 12.5, color: t.textSecondary),
                   ),
                   if (perm.toolRawInput != null) ...[
@@ -2782,54 +2812,52 @@ class _PermissionCard extends StatelessWidget {
                       ),
                     ),
                   ],
-                  if (isPending) ...[
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final opt in perm.options)
-                          if (opt.kind.startsWith('reject'))
-                            OutlinedButton(
-                              onPressed: () =>
-                                  onResolve(perm.requestId, optionId: opt.optionId),
-                              style: OutlinedButton.styleFrom(
-                                side: BorderSide(color: t.border),
-                                shape: const StadiumBorder(),
-                              ),
-                              child: Text(
-                                opt.name,
-                                style: TextStyle(fontSize: 12.5, color: t.text),
-                              ),
-                            )
-                          else
-                            FilledButton(
-                              onPressed: () =>
-                                  onResolve(perm.requestId, optionId: opt.optionId),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: t.text,
-                                foregroundColor: t.bg,
-                                shape: const StadiumBorder(),
-                              ),
-                              child: Text(
-                                opt.name,
-                                style: const TextStyle(fontSize: 12.5),
-                              ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final opt in perm.options)
+                        if (opt.kind.startsWith('reject'))
+                          OutlinedButton(
+                            onPressed: () =>
+                                onResolve(perm.requestId, optionId: opt.optionId),
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: t.border),
+                              shape: const StadiumBorder(),
                             ),
-                        TextButton(
-                          onPressed: () =>
-                              onResolve(perm.requestId, cancelled: true),
-                          child: Text(
-                            'Cancel',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: t.textMuted,
+                            child: Text(
+                              opt.name,
+                              style: TextStyle(fontSize: 12.5, color: t.text),
+                            ),
+                          )
+                        else
+                          FilledButton(
+                            onPressed: () =>
+                                onResolve(perm.requestId, optionId: opt.optionId),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: t.text,
+                              foregroundColor: t.bg,
+                              shape: const StadiumBorder(),
+                            ),
+                            child: Text(
+                              opt.name,
+                              style: const TextStyle(fontSize: 12.5),
                             ),
                           ),
+                      TextButton(
+                        onPressed: () =>
+                            onResolve(perm.requestId, cancelled: true),
+                        child: Text(
+                          'Cancel',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: t.textMuted,
+                          ),
                         ),
-                      ],
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),

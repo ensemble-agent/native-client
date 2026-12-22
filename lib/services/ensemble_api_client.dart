@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 import '../models/ensemble_types.dart';
+import 'app_logger.dart';
 
 class EnsembleApiException implements Exception {
   EnsembleApiException(this.message, [this.statusCode]);
@@ -105,7 +106,54 @@ class EnsembleApiClient {
     return _decodeJsonObjectSync(bytes);
   }
 
+  Future<T> _logged<T>(
+    String method,
+    String path,
+    Future<T> Function() run,
+  ) async {
+    try {
+      return await run();
+    } catch (e) {
+      final status = switch (e) {
+        EnsembleApiException(:final statusCode) => statusCode,
+        SharedChatApiException(:final statusCode) => statusCode,
+        _ => null,
+      };
+      // Server error bodies can echo user input, so only the status is kept.
+      AppLogger.instance.log(
+        status != null && status >= 500 ? LogLevel.error : LogLevel.warn,
+        'API request failed: $method ${path.split('?').first} '
+        '${status != null ? 'status $status' : AppLogger.describeError(e)}',
+      );
+      rethrow;
+    }
+  }
+
+  /// Returns the status code. Deliberately unlogged, see `ClientLogReporter`.
+  Future<int> postClientLogs(Map<String, dynamic> body) async {
+    final req = await _http
+        .openUrl('POST', _uri('/api/client-logs'))
+        .timeout(const Duration(seconds: 15));
+    req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+    if (_sessionCookie != null && _sessionCookie!.isNotEmpty) {
+      req.headers.set(HttpHeaders.cookieHeader, _sessionCookie!);
+    }
+    final encoded = utf8.encode(jsonEncode(body));
+    req.contentLength = encoded.length;
+    req.add(encoded);
+    final res = await req.close().timeout(const Duration(seconds: 15));
+    await res.drain<void>();
+    return res.statusCode;
+  }
+
   Future<Uint8List> _requestRawBytes(
+    String method,
+    String path, {
+    Object? body,
+  }) =>
+      _logged(method, path, () => _rawBytes(method, path, body: body));
+
+  Future<Uint8List> _rawBytes(
     String method,
     String path, {
     Object? body,
@@ -403,7 +451,13 @@ class EnsembleApiClient {
         .toList();
   }
 
-  Future<SharedChatPayload> fetchSharedChat(String token) async {
+  Future<SharedChatPayload> fetchSharedChat(String token) => _logged(
+        'GET',
+        '/api/shared/[redacted]',
+        () => _fetchSharedChat(token),
+      );
+
+  Future<SharedChatPayload> _fetchSharedChat(String token) async {
     final req = await _http.openUrl(
       'GET',
       _uri('/api/shared/${Uri.encodeComponent(token)}'),
@@ -542,6 +596,23 @@ class EnsembleApiClient {
     required String filename,
     required String mimeType,
     required Uint8List bytes,
+  }) =>
+      _logged(
+        'POST',
+        '/api/conversations/$conversationId/attachments',
+        () => _uploadAttachment(
+          conversationId: conversationId,
+          filename: filename,
+          mimeType: mimeType,
+          bytes: bytes,
+        ),
+      );
+
+  Future<ChatAttachment> _uploadAttachment({
+    required String conversationId,
+    required String filename,
+    required String mimeType,
+    required Uint8List bytes,
   }) async {
     final path =
         '/api/conversations/${Uri.encodeComponent(conversationId)}/attachments'
@@ -578,6 +649,21 @@ class EnsembleApiClient {
   }
 
   Future<String> transcribeAudio({
+    required Uint8List bytes,
+    required String mimeType,
+    required String filename,
+  }) =>
+      _logged(
+        'POST',
+        '/api/audio/transcribe',
+        () => _transcribeAudio(
+          bytes: bytes,
+          mimeType: mimeType,
+          filename: filename,
+        ),
+      );
+
+  Future<String> _transcribeAudio({
     required Uint8List bytes,
     required String mimeType,
     required String filename,
@@ -663,6 +749,23 @@ class EnsembleApiClient {
     required String dir,
     required String filename,
     required Uint8List bytes,
+  }) =>
+      _logged(
+        'POST',
+        '/api/conversations/$conversationId/files/upload',
+        () => _uploadWorkspaceFile(
+          conversationId: conversationId,
+          dir: dir,
+          filename: filename,
+          bytes: bytes,
+        ),
+      );
+
+  Future<WorkspaceFileEntry> _uploadWorkspaceFile({
+    required String conversationId,
+    required String dir,
+    required String filename,
+    required Uint8List bytes,
   }) async {
     final path =
         '/api/conversations/${Uri.encodeComponent(conversationId)}/files/upload'
@@ -725,7 +828,14 @@ class EnsembleApiClient {
     return '$_baseUrl/api/conversations/${Uri.encodeComponent(conversationId)}/files/download?path=${Uri.encodeQueryComponent(path)}&inline=1';
   }
 
-  Future<Uint8List> downloadAuthenticatedBytes(String fullOrRelativeUrl) async {
+  Future<Uint8List> downloadAuthenticatedBytes(String fullOrRelativeUrl) =>
+      _logged(
+        'GET',
+        Uri.tryParse(fullOrRelativeUrl)?.path ?? 'download',
+        () => _downloadBytes(fullOrRelativeUrl),
+      );
+
+  Future<Uint8List> _downloadBytes(String fullOrRelativeUrl) async {
     final uri = fullOrRelativeUrl.startsWith('http')
         ? Uri.parse(fullOrRelativeUrl)
         : _uri(fullOrRelativeUrl);

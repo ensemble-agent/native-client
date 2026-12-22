@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:xterm/xterm.dart';
 import '../models/ensemble_types.dart';
 import '../services/ensemble_api_client.dart';
+import '../services/app_logger.dart';
 import '../theme/ensemble_theme.dart';
 import 'markdown_renderer.dart';
 import 'smooth_scroll.dart';
@@ -1082,6 +1083,9 @@ class _WorkspaceTerminalViewState extends State<_WorkspaceTerminalView>
           }
         },
         onError: (Object err) {
+          AppLogger.instance.warn(
+            'Terminal socket error: ${AppLogger.describeError(err)}',
+          );
           if (_ws == ws && mounted) {
             setState(() {
               _status = 'error';
@@ -1091,6 +1095,9 @@ class _WorkspaceTerminalViewState extends State<_WorkspaceTerminalView>
         },
       );
     } catch (e) {
+      AppLogger.instance.warn(
+        'Terminal connection failed: ${AppLogger.describeError(e)}',
+      );
       if (mounted) {
         setState(() {
           _status = 'error';

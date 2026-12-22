@@ -1147,6 +1147,7 @@ class PermissionRequestItem {
   const PermissionRequestItem({
     required this.requestId,
     required this.sessionId,
+    this.toolCallId,
     this.toolTitle,
     this.toolName,
     this.toolRawInput,
@@ -1157,6 +1158,7 @@ class PermissionRequestItem {
 
   final String requestId;
   final String sessionId;
+  final String? toolCallId;
   final String? toolTitle;
   final String? toolName;
   final Object? toolRawInput;
@@ -1164,10 +1166,21 @@ class PermissionRequestItem {
   final String status; // 'pending' | 'resolved' | 'cancelled'
   final String? selectedOptionId;
 
+  /// Outcome label once answered, null while pending.
+  String? get decisionLabel {
+    if (status == 'pending') return null;
+    if (status == 'cancelled') return 'Cancelled';
+    final rejected = options.any(
+      (o) => o.optionId == selectedOptionId && o.kind.startsWith('reject'),
+    );
+    return rejected ? 'Declined' : 'Accepted';
+  }
+
   PermissionRequestItem copyWith({String? status, String? selectedOptionId}) {
     return PermissionRequestItem(
       requestId: requestId,
       sessionId: sessionId,
+      toolCallId: toolCallId,
       toolTitle: toolTitle,
       toolName: toolName,
       toolRawInput: toolRawInput,
@@ -1190,6 +1203,7 @@ class PermissionRequestItem {
     return PermissionRequestItem(
       requestId: json['requestId']?.toString() ?? '',
       sessionId: json['sessionId']?.toString() ?? '',
+      toolCallId: tc['toolCallId']?.toString(),
       toolTitle: tc['title']?.toString(),
       toolName: tc['name']?.toString(),
       toolRawInput: tc['rawInput'],
@@ -1203,6 +1217,7 @@ class PermissionRequestItem {
         'requestId': requestId,
         'sessionId': sessionId,
         'toolCall': {
+          if (toolCallId != null) 'toolCallId': toolCallId,
           if (toolTitle != null) 'title': toolTitle,
           if (toolName != null) 'name': toolName,
           if (toolRawInput != null) 'rawInput': toolRawInput,
@@ -1218,6 +1233,7 @@ class PermissionRequestItem {
       other is PermissionRequestItem &&
           other.requestId == requestId &&
           other.sessionId == sessionId &&
+          other.toolCallId == toolCallId &&
           other.toolTitle == toolTitle &&
           other.toolName == toolName &&
           _jsonValueEquals(other.toolRawInput, toolRawInput) &&

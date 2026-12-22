@@ -34,7 +34,6 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
     private var pendingNotificationPermissionResult: ((Boolean) -> Unit)? = null
     private var pendingSettingsRequest: PendingSettingsRequest? = null
     private var activeDialogHandle: ActivePermissionDialogHandle? = null
-    private var promptedNotificationsOnce = false
 
     init {
         screenCaptureManager.onProjectionStopped = {
@@ -151,7 +150,6 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
         when (call.method) {
             "startForeground" -> {
                 val status = call.argument<String>("status") ?: ""
-                maybePromptNotificationsOnStart()
                 DeviceForegroundService.start(appContext, status)
                 result.success(true)
             }
@@ -560,9 +558,6 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
         negativeLabel: String,
         result: MethodChannel.Result,
     ) {
-        if (capability == "notifications") {
-            promptedNotificationsOnce = true
-        }
         val act = activityRef?.get()
         if (act == null || act.isFinishing || act.isDestroyed) {
             result.success(false)
@@ -664,16 +659,7 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             PackageManager.PERMISSION_GRANTED
     }
 
-    private fun maybePromptNotificationsOnStart() {
-        if (promptedNotificationsOnce || hasPostNotificationsPermission()) return
-        val act = activityRef?.get() ?: return
-        if (act.isFinishing || act.isDestroyed) return
-        promptedNotificationsOnce = true
-        requestPostNotifications { _ -> }
-    }
-
     private fun requestPostNotifications(callback: (Boolean) -> Unit) {
-        promptedNotificationsOnce = true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPostNotificationsPermission()) {
             callback(true)
             return
