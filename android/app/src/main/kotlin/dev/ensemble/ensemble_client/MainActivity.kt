@@ -165,6 +165,16 @@ class MainActivity : FlutterActivity() {
         registerDisplayListener()
         enableHighRefreshRate()
         handleAssistantIntent(intent)
+        forwardNotificationTap(savedInstanceState)
+    }
+
+    // With the warm engine a recreated activity gets a notification tap only in
+    // onCreate, which flutter_local_notifications does not report to Dart.
+    private fun forwardNotificationTap(savedInstanceState: Bundle?) {
+        val launch = intent ?: return
+        if (savedInstanceState != null || launch.action != "SELECT_NOTIFICATION") return
+        if (launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        super.onNewIntent(launch)
     }
 
     override fun onAttachedToWindow() {

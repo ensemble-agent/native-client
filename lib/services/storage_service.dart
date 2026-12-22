@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:math';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/ensemble_types.dart';
 import '../state/device_control_controller.dart';
+import 'app_logger.dart';
 
 class StorageService {
   StorageService._(this._prefs, this._secure);
@@ -45,7 +45,9 @@ class StorageService {
           .timeout(const Duration(seconds: 2));
       if (val != null && val.isNotEmpty) return val;
     } catch (e) {
-      debugPrint('Secure storage read fallback: $e');
+      AppLogger.instance.warn(
+        'Secure storage read fallback: ${AppLogger.describeError(e)}',
+      );
     }
     return _prefs.getString(_keySessionCookie);
   }
@@ -66,7 +68,9 @@ class StorageService {
           .write(key: _keySessionCookie, value: cookie)
           .timeout(const Duration(seconds: 2));
     } catch (e) {
-      debugPrint('Secure storage write fallback: $e');
+      AppLogger.instance.warn(
+        'Secure storage write fallback: ${AppLogger.describeError(e)}',
+      );
     }
     await _prefs.setString(_keySessionCookie, cookie);
     await _prefs.setBool(_keyAssistantConfigured, true);
@@ -196,6 +200,18 @@ class StorageService {
 
   Future<void> setNotificationSoundEnabled(bool enabled) =>
       _prefs.setBool('ensemble.notificationSoundEnabled', enabled);
+
+  bool getNotificationKindEnabled(String kind) =>
+      _prefs.getBool('ensemble.notify.$kind') ?? true;
+
+  Future<void> setNotificationKindEnabled(String kind, bool enabled) =>
+      _prefs.setBool('ensemble.notify.$kind', enabled);
+
+  bool getNotificationPermissionRequested() =>
+      _prefs.getBool('ensemble.notificationPermissionRequested') ?? false;
+
+  Future<void> setNotificationPermissionRequested() =>
+      _prefs.setBool('ensemble.notificationPermissionRequested', true);
 
   bool getMarkdownAutoFormatEnabled() =>
       _prefs.getBool('ensemble.markdownAutoFormatEnabled') ?? true;

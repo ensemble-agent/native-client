@@ -5,9 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../models/device_protocol.dart';
 import '../models/ensemble_types.dart';
+import '../services/app_logger.dart';
 import '../services/device/device_executor.dart';
+import '../services/notification_service.dart';
 import '../state/app_controller.dart';
 import '../state/device_control_controller.dart';
 import '../theme/ensemble_theme.dart';
@@ -978,9 +981,10 @@ class _SettingsModalState extends State<SettingsModal>
             children: [
               _ResponsiveSettingsRow(
                 icon: LucideIcons.bell,
-                title: 'Answer-ready notifications',
-                subtitle: 'Notify when a response finishes while you are in another chat or the app is in the background',
+                title: 'Notifications',
+                subtitle: 'Notify about chats you are not looking at, while the app is running',
                 trailing: Switch(
+                  key: const ValueKey('notifications-switch'),
                   value: ctrl.notificationsEnabled,
                   onChanged: (next) async {
                     await ctrl.setNotificationsEnabled(next);
@@ -988,17 +992,56 @@ class _SettingsModalState extends State<SettingsModal>
                   },
                 ),
               ),
+              for (final (kind, icon, title, subtitle) in const [
+                (
+                  ChatNotificationKind.responseReady,
+                  LucideIcons.circleCheck,
+                  'Response finished',
+                  'A response is ready to read',
+                ),
+                (
+                  ChatNotificationKind.turnError,
+                  LucideIcons.circleAlert,
+                  'Response errors',
+                  'A turn ended with an error',
+                ),
+                (
+                  ChatNotificationKind.permissionNeeded,
+                  LucideIcons.shieldAlert,
+                  'Permission needed',
+                  'A tool is waiting for your approval',
+                ),
+              ]) ...[
+                Divider(height: 18, color: t.border),
+                _ResponsiveSettingsRow(
+                  icon: icon,
+                  title: title,
+                  subtitle: subtitle,
+                  trailing: Switch(
+                    key: ValueKey('notify-${kind.name}-switch'),
+                    value: ctrl.isNotificationKindEnabled(kind),
+                    onChanged: ctrl.notificationsEnabled
+                        ? (next) async {
+                            await ctrl.setNotificationKindEnabled(kind, next);
+                            if (mounted) setState(() {});
+                          }
+                        : null,
+                  ),
+                ),
+              ],
               Divider(height: 18, color: t.border),
               _ResponsiveSettingsRow(
                 icon: LucideIcons.volume2,
                 title: 'Notification sound',
-                subtitle: 'Play a system alert sound when a response completes',
+                subtitle: 'Play a sound with each notification',
                 trailing: Switch(
                   value: ctrl.notificationSoundEnabled,
-                  onChanged: (next) async {
-                    await ctrl.setNotificationSoundEnabled(next);
-                    if (mounted) setState(() {});
-                  },
+                  onChanged: ctrl.notificationsEnabled
+                      ? (next) async {
+                          await ctrl.setNotificationSoundEnabled(next);
+                          if (mounted) setState(() {});
+                        }
+                      : null,
                 ),
               ),
             ],
@@ -1052,6 +1095,10 @@ class _SettingsModalState extends State<SettingsModal>
             ),
           ],
         ),
+        const SizedBox(height: 18),
+        _SettingsSectionLabel(label: 'DIAGNOSTICS'),
+        const SizedBox(height: 8),
+        const _DiagnosticsCard(),
         const SizedBox(height: 18),
         Container(
           key: _shortcutsSectionKey,
@@ -2304,6 +2351,67 @@ const List<_ShortcutInfo> _kKeyboardShortcuts = [
     ['Esc'],
   ),
 ];
+
+class _DiagnosticsCard extends StatelessWidget {
+  const _DiagnosticsCard();
+
+  Future<void> _copy(BuildContext context, String text) async {
+    await Clipboard.setData(ClipboardData(text: text));
+  }
+
+  Future<void> _openFolder(String path) async {
+    try {
+      if (await launchUrl(Uri.directory(path))) return;
+      AppLogger.instance.warn('Could not open log folder');
+    } catch (e) {
+      AppLogger.instance.warn(
+        'Could not open log folder: ${AppLogger.describeError(e)}',
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final path = AppLogger.instance.directoryPath;
+    // Android keeps app storage private, so there is no folder to open there.
+    final canOpen = Platform.isLinux || Platform.isWindows || Platform.isMacOS;
+    return _SettingsCard(
+      children: [
+        _SettingsRow(
+          icon: LucideIcons.fileText,
+          title: 'Log files',
+          subtitle: path ?? 'Log files are unavailable on this device',
+          trailing: const SizedBox.shrink(),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (path != null && canOpen)
+              OutlinedButton(
+                onPressed: () => _openFolder(path),
+                child: Text('Open folder', style: TextStyle(color: t.text)),
+              ),
+            if (path != null)
+              OutlinedButton(
+                onPressed: () => _copy(context, path),
+                child: Text('Copy path', style: TextStyle(color: t.text)),
+              ),
+            OutlinedButton(
+              onPressed: () async {
+                final logs = await AppLogger.instance.readAll();
+                if (context.mounted) await _copy(context, logs);
+              },
+              child: Text('Copy logs', style: TextStyle(color: t.text)),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
 
 class _SettingsSectionLabel extends StatelessWidget {
   const _SettingsSectionLabel({required this.label});
