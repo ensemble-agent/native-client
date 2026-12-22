@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
+import 'download_actions.dart';
 import 'markdown_renderer.dart';
 import 'smooth_scroll.dart';
 import 'spring_animations.dart';
@@ -86,6 +87,15 @@ Future<void> _showImageLightboxDialog(
                   ),
                   const SizedBox(width: 12),
                   IconButton(
+                    tooltip: 'Download',
+                    onPressed: () => downloadWithToast(
+                      ctx,
+                      filename: title,
+                      write: bytesWriter(bytes),
+                    ),
+                    icon: const Icon(LucideIcons.download, color: Colors.white),
+                  ),
+                  IconButton(
                     tooltip: 'Close',
                     onPressed: () => Navigator.of(ctx).pop(),
                     icon: const Icon(LucideIcons.x, color: Colors.white),
@@ -140,6 +150,7 @@ class MessageItemView extends StatefulWidget {
     required this.tasksEnabled,
     required this.resolveDownloadUrl,
     required this.fetchBytes,
+    this.downloadToFile,
     required this.onOpenArtifact,
     required this.onResolvePermission,
     this.animateEntrance = false,
@@ -161,6 +172,7 @@ class MessageItemView extends StatefulWidget {
   final bool tasksEnabled;
   final String Function(String convId, String path) resolveDownloadUrl;
   final Future<Uint8List> Function(String url) fetchBytes;
+  final Future<void> Function(String url, File target)? downloadToFile;
   final ValueChanged<ArtifactItem> onOpenArtifact;
   final void Function(String requestId, {String? optionId, bool cancelled})
       onResolvePermission;
@@ -803,6 +815,10 @@ class _MessageItemViewState extends State<MessageItemView> {
                                   att.workspacePath,
                                 ),
                                 fetchBytes: widget.fetchBytes,
+                                downloadToFile: widget.downloadToFile ??
+                                    (url, file) async => file.writeAsBytes(
+                                          await widget.fetchBytes(url),
+                                        ),
                               ),
                           ],
                         ),
@@ -1570,11 +1586,13 @@ class _AttachmentCard extends StatefulWidget {
     required this.attachment,
     required this.url,
     required this.fetchBytes,
+    required this.downloadToFile,
   });
 
   final ChatAttachment attachment;
   final String url;
   final Future<Uint8List> Function(String url) fetchBytes;
+  final Future<void> Function(String url, File target) downloadToFile;
 
   @override
   State<_AttachmentCard> createState() => _AttachmentCardState();
@@ -1604,6 +1622,27 @@ class _AttachmentCardState extends State<_AttachmentCard> {
             _bytesFuture == null)) {
       _bytesFuture = widget.fetchBytes(widget.url);
     }
+  }
+
+  Widget _buildDownload(BuildContext context) {
+    // Shared views only have workspace-relative paths they cannot fetch.
+    if (!widget.url.startsWith('http')) return const SizedBox.shrink();
+    return IconButton(
+      tooltip: 'Download ${widget.attachment.name}',
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.all(6),
+      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+      icon: Icon(
+        LucideIcons.download,
+        size: 14,
+        color: context.tokens.textSecondary,
+      ),
+      onPressed: () => downloadWithToast(
+        context,
+        filename: widget.attachment.name,
+        write: (file) => widget.downloadToFile(widget.url, file),
+      ),
+    );
   }
 
   @override
@@ -1707,6 +1746,7 @@ class _AttachmentCardState extends State<_AttachmentCard> {
                     sizeLabel,
                     style: TextStyle(fontSize: 10.5, color: t.textMuted),
                   ),
+                  _buildDownload(context),
                 ],
               ),
             ),
@@ -1756,6 +1796,7 @@ class _AttachmentCardState extends State<_AttachmentCard> {
               ],
             ),
           ),
+          _buildDownload(context),
         ],
       ),
     );

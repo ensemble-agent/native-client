@@ -1277,6 +1277,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                                     ctrl.workspaceDownloadUrl,
                                                 fetchBytes: ctrl
                                                     .downloadAuthenticatedBytes,
+                                                downloadToFile:
+                                                    ctrl.downloadToFile,
                                                 onOpenArtifact:
                                                     ctrl.openArtifact,
                                                 onOpenWorkspaceFile:

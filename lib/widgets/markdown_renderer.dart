@@ -7,8 +7,10 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:url_launcher/url_launcher.dart';
+import '../services/workspace_links.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
+import 'download_actions.dart';
 import 'smooth_scroll.dart';
 
 /// Bounded LRU cache for parsed Markdown ASTs so repeated builds and chat
@@ -570,7 +572,7 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
             final recognizer = TapGestureRecognizer()
               ..onTap = () {
                 if (widget.onOpenWorkspaceFile != null) {
-                  final parsed = _parseWorkspaceFileHref(href);
+                  final parsed = parseWorkspaceFileHref(href);
                   if (parsed != null) {
                     widget.onOpenWorkspaceFile!(parsed.path, line: parsed.line);
                     return;
@@ -619,55 +621,6 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
     return spans;
   }
 
-  static ({String path, int? line})? _parseWorkspaceFileHref(String rawHref) {
-    final href = rawHref.trim();
-    if (href.isEmpty) return null;
-
-    final lower = href.toLowerCase();
-    if (lower.startsWith('http://') ||
-        lower.startsWith('https://') ||
-        lower.startsWith('mailto:') ||
-        lower.startsWith('tel:')) {
-      return null;
-    }
-
-    int? line;
-    var pathPart = href;
-    final hashIdx = pathPart.indexOf('#');
-    if (hashIdx >= 0) {
-      final frag = pathPart.substring(hashIdx + 1);
-      pathPart = pathPart.substring(0, hashIdx);
-      final lineMatch = RegExp(r'^L?(\d+)').firstMatch(frag);
-      if (lineMatch != null) {
-        line = int.tryParse(lineMatch.group(1)!);
-      }
-    }
-
-    if (pathPart.startsWith('file:///workspace/')) {
-      pathPart = pathPart.substring('file:///workspace/'.length);
-    } else if (pathPart.startsWith('file://')) {
-      pathPart = pathPart.substring('file://'.length);
-    } else if (pathPart.startsWith('/workspace/')) {
-      pathPart = pathPart.substring('/workspace/'.length);
-    } else if (pathPart == '/workspace') {
-      return (path: '', line: null);
-    } else if (pathPart.contains('/files/download')) {
-      final u = Uri.tryParse(pathPart);
-      final qp = u?.queryParameters['path'];
-      if (qp != null && qp.isNotEmpty) {
-        return (path: qp, line: line);
-      }
-      return null;
-    } else if (pathPart.startsWith('/api/') || pathPart.startsWith('#')) {
-      return null;
-    }
-
-    if (pathPart.startsWith('./')) pathPart = pathPart.substring(2);
-    pathPart = pathPart.replaceAll(RegExp(r'^/+'), '');
-    if (pathPart.isEmpty) return null;
-    return (path: Uri.decodeFull(pathPart), line: line);
-  }
-
   List<InlineSpan> _parseInlineMathSpans(
     BuildContext context,
     String text,
@@ -708,15 +661,13 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
     final t = context.tokens;
     final src = img.attributes['src'] ?? '';
     final convId = widget.conversationId;
+    final file = parseWorkspaceFileHref(src);
     final resolved = (convId != null &&
             convId.isNotEmpty &&
             widget.resolveDownloadUrl != null &&
-            !src.startsWith('http://') &&
-            !src.startsWith('https://'))
-        ? widget.resolveDownloadUrl!(
-            convId,
-            src.replaceFirst(RegExp(r'^/workspace/'), ''),
-          )
+            file != null &&
+            file.path.isNotEmpty)
+        ? widget.resolveDownloadUrl!(convId, file.path)
         : src;
 
     if (widget.fetchBytes != null && resolved.isNotEmpty) {
@@ -741,13 +692,37 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
                 ),
               );
             }
-            return ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.memory(
-                snap.data!,
-                fit: BoxFit.contain,
-                width: 340,
-              ),
+            return Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.memory(
+                    snap.data!,
+                    fit: BoxFit.contain,
+                    width: 340,
+                  ),
+                ),
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: IconButton.filled(
+                    tooltip: 'Download image',
+                    visualDensity: VisualDensity.compact,
+                    style: IconButton.styleFrom(
+                      backgroundColor: t.popover,
+                      foregroundColor: t.text,
+                    ),
+                    onPressed: () => downloadWithToast(
+                      context,
+                      filename: file?.path ??
+                          Uri.tryParse(src)?.pathSegments.lastOrNull ??
+                          'image',
+                      write: bytesWriter(snap.data!),
+                    ),
+                    icon: const Icon(LucideIcons.download, size: 14),
+                  ),
+                ),
+              ],
             );
           },
         ),

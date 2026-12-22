@@ -2792,6 +2792,9 @@ class AppController extends ChangeNotifier {
   Future<Uint8List> downloadAuthenticatedBytes(String url) =>
       _api.downloadAuthenticatedBytes(url);
 
+  Future<void> downloadToFile(String url, File target) =>
+      _api.downloadToFile(url, target);
+
   void showToast(String message) {
     _toastTimer?.cancel();
     toastNotifier.value = message;

@@ -10,6 +10,7 @@ import '../models/ensemble_types.dart';
 import '../services/ensemble_api_client.dart';
 import '../services/app_logger.dart';
 import '../theme/ensemble_theme.dart';
+import 'download_actions.dart';
 import 'markdown_renderer.dart';
 import 'smooth_scroll.dart';
 import 'spring_animations.dart';
@@ -64,14 +65,17 @@ class _WorkspacePanelState extends State<WorkspacePanel>
   bool _savingFile = false;
   bool _previewMarkdown = false;
   Uint8List? _openImageBytes;
+  int _dirSeq = 0;
+  int _fileSeq = 0;
 
   @override
   void initState() {
     super.initState();
     _tabSlideCtrl = AnimationController.unbounded(vsync: this, value: 0.0);
-    _loadDirectory('.');
     if (widget.requestedFile != null) {
       _handleRequestedFile(widget.requestedFile!);
+    } else {
+      _loadDirectory('.');
     }
   }
 
@@ -83,6 +87,7 @@ class _WorkspacePanelState extends State<WorkspacePanel>
       _openFile = null;
       _openImageBytes = null;
       _dirty = false;
+      _fileSeq++;
       _loadDirectory('.');
     }
     if (widget.requestedFile != null &&
@@ -104,11 +109,20 @@ class _WorkspacePanelState extends State<WorkspacePanel>
       await _loadDirectory('.');
       return;
     }
-    final parts = clean.split('/').where((p) => p.isNotEmpty).toList();
-    final parent =
-        parts.length > 1 ? parts.sublist(0, parts.length - 1).join('/') : '.';
-    unawaited(_loadDirectory(parent));
-    await _openFileByPath(clean);
+    // The server may find the file in a subfolder, so the listing follows the
+    // resolved path.
+    final resolved = await _openFileByPath(clean);
+    if (!mounted || widget.requestedFile?.nonce != req.nonce) return;
+    final path = resolved ?? clean;
+    final slash = path.lastIndexOf('/');
+    final parent = slash > 0 ? path.substring(0, slash) : '.';
+    if (resolved == null && !_dirty) {
+      setState(() {
+        _openFile = null;
+        _openImageBytes = null;
+      });
+    }
+    await _loadDirectory(parent, keepError: resolved == null, quiet: true);
   }
 
   void _setTab(String next) {
@@ -129,26 +143,32 @@ class _WorkspacePanelState extends State<WorkspacePanel>
     super.dispose();
   }
 
-  Future<void> _loadDirectory(String path) async {
+  /// [quiet] failures leave the current error and view alone.
+  Future<void> _loadDirectory(
+    String path, {
+    bool keepError = false,
+    bool quiet = false,
+  }) async {
+    final seq = ++_dirSeq;
     setState(() {
       _loadingFiles = true;
-      _fileError = null;
+      if (!keepError) _fileError = null;
     });
     try {
       final res = await widget.apiClient.fetchWorkspaceFiles(
         widget.conversationId,
         path: path,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _dirSeq) return;
       setState(() {
         _currentPath = res.path.isEmpty ? '.' : res.path;
         _entries = res.entries;
         _loadingFiles = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _dirSeq) return;
       setState(() {
-        _fileError = e.toString();
+        if (!quiet) _fileError = e.toString();
         _loadingFiles = false;
       });
     }
@@ -162,12 +182,14 @@ class _WorkspacePanelState extends State<WorkspacePanel>
     await _openFileByPath(entry.path, nameHint: entry.name, sizeHint: entry.size, modifiedHint: entry.modifiedAt);
   }
 
-  Future<void> _openFileByPath(
+  /// Returns the path of the opened file, or null if it could not be opened.
+  Future<String?> _openFileByPath(
     String path, {
     String? nameHint,
     int? sizeHint,
     int? modifiedHint,
   }) async {
+    final seq = ++_fileSeq;
     setState(() {
       _loadingFiles = true;
       _fileError = null;
@@ -182,7 +204,7 @@ class _WorkspacePanelState extends State<WorkspacePanel>
           path,
         );
         final bytes = await widget.apiClient.downloadAuthenticatedBytes(url);
-        if (!mounted) return;
+        if (!mounted || seq != _fileSeq) return null;
         setState(() {
           _openImageBytes = bytes;
           _openFile = WorkspaceFileContent(
@@ -198,29 +220,52 @@ class _WorkspacePanelState extends State<WorkspacePanel>
           _dirty = false;
           _loadingFiles = false;
         });
-        return;
+        return path;
       }
 
       final content = await widget.apiClient.fetchWorkspaceFileContent(
         widget.conversationId,
         path,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _fileSeq) return null;
+      final resolved = content.path.isEmpty ? path : content.path;
       setState(() {
-        _openFile = content;
+        _openFile = content.path.isEmpty
+            ? WorkspaceFileContent(
+                path: path,
+                name: name,
+                size: content.size,
+                modifiedAt: content.modifiedAt,
+                mimeType: content.mimeType,
+                isBinary: content.isBinary,
+                tooLarge: content.tooLarge,
+                content: content.content,
+              )
+            : content;
         _editorCtrl.text = content.content;
         _dirty = false;
-        _previewMarkdown = name.toLowerCase().endsWith('.md');
+        _previewMarkdown = resolved.toLowerCase().endsWith('.md');
         _loadingFiles = false;
       });
+      return resolved;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _fileSeq) return null;
       setState(() {
         _fileError = e.toString();
         _loadingFiles = false;
       });
+      return null;
     }
   }
+
+  Future<void> _download(String path) => downloadWithToast(
+        context,
+        filename: path.split('/').last,
+        write: (file) => widget.apiClient.downloadToFile(
+          widget.apiClient.workspaceDownloadUrl(widget.conversationId, path),
+          file,
+        ),
+      );
 
   Future<void> _saveCurrentFile() async {
     final file = _openFile;
@@ -618,6 +663,21 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                                       ),
                                     ),
                                   const SizedBox(width: 6),
+                                  if (!entry.isDirectory)
+                                    InkWell(
+                                      key: ValueKey('download-${entry.path}'),
+                                      mouseCursor: SystemMouseCursors.click,
+                                      onTap: () => _download(entry.path),
+                                      borderRadius: BorderRadius.circular(6),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(6),
+                                        child: Icon(
+                                          LucideIcons.download,
+                                          size: 14,
+                                          color: t.textMuted,
+                                        ),
+                                      ),
+                                    ),
                                   InkWell(
                                     mouseCursor: SystemMouseCursors.click,
                                     onTap: () => _deleteEntry(entry),
@@ -692,6 +752,16 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                     color: t.textSecondary,
                   ),
                 ),
+              IconButton(
+                onPressed: () => _download(file.path),
+                tooltip: 'Download',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  LucideIcons.download,
+                  size: 16,
+                  color: t.textSecondary,
+                ),
+              ),
               if (canPresentArtifact)
                 IconButton(
                   onPressed: _presentArtifact,
@@ -723,6 +793,16 @@ class _WorkspacePanelState extends State<WorkspacePanel>
             ],
           ),
         ),
+        if (_fileError != null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            color: const Color(0x1AF43F5E),
+            child: Text(
+              _fileError!,
+              style: const TextStyle(fontSize: 12, color: Color(0xFFFB7185)),
+            ),
+          ),
         Expanded(
           child: _openImageBytes != null
               ? Container(
@@ -733,21 +813,32 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                     ),
                   ),
                 )
-              : file.isBinary
+              : file.isBinary || file.tooLarge
                   ? Center(
-                      child: Text(
-                        'Binary file (${_formatSize(file.size)})',
-                        style: TextStyle(color: t.textMuted),
-                      ),
-                    )
-                  : file.tooLarge
-                      ? Center(
-                          child: Text(
-                            'File exceeds 2 MB editor limit (${_formatSize(file.size)})',
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            file.isBinary
+                                ? 'Binary file (${_formatSize(file.size)})'
+                                : 'File exceeds 2 MB editor limit (${_formatSize(file.size)})',
+                            textAlign: TextAlign.center,
                             style: TextStyle(color: t.textMuted),
                           ),
-                        )
-                      : _previewMarkdown
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: () => _download(file.path),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: t.text,
+                              foregroundColor: t.bg,
+                            ),
+                            icon: const Icon(LucideIcons.download, size: 15),
+                            label: const Text('Download'),
+                          ),
+                        ],
+                      ),
+                    )
+                  : _previewMarkdown
                           ? SingleChildScrollView(
                               controller: _previewScrollCtrl,
                               padding: const EdgeInsets.all(16),

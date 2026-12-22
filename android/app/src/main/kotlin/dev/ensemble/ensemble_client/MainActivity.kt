@@ -99,6 +99,9 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, FileSaver.CHANNEL)
+            .setMethodCallHandler { call, result -> FileSaver.handle(this, call, result) }
+
         if (!::audioRouteManager.isInitialized) {
             audioRouteManager = AudioRouteManager(applicationContext) { state ->
                 try {
@@ -330,6 +333,7 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
+        if (FileSaver.onActivityResult(this, requestCode, resultCode, data)) return
         if (EnsembleApplication.deviceChannelHandler(applicationContext)
                 .onActivityResult(requestCode, resultCode, data)
         ) {
