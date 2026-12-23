@@ -129,7 +129,16 @@ class _AuthViewState extends State<AuthView> {
                           color: t.textMuted,
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Many agents. One workspace.',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: t.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
                       Text(
                         _isRegister ? 'Create your account' : 'Welcome back',
                         style: TextStyle(
@@ -296,6 +305,14 @@ class _AuthViewState extends State<AuthView> {
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        'Inspired by T3 Code & LibreChat',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: t.textMuted,
+                        ),
                       ),
                     ],
                   ),

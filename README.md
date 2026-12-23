@@ -1,55 +1,44 @@
 <p align="center">
-  <img src="assets/icon.svg" alt="Ensemble" width="88" height="88" />
+  <img src="assets/banner.svg" alt="Ensemble Native — Many agents. Every screen." width="100%" />
 </p>
 
-<h1 align="center">Ensemble Native Client</h1>
+<h1 align="center">Ensemble Native</h1>
 
 <p align="center">
-  Native Dart/Flutter client for <a href="https://github.com/ensemble-agent/ensemble">Ensemble</a> — multi-user ACP &amp; Direct API AI workspace with isolated per-chat Docker containers.
+  <a href="https://github.com/ensemble-agent/native-client/releases"><img src="https://img.shields.io/github/v/release/ensemble-agent/native-client?style=flat-square&color=10B981" alt="Latest release" /></a>
+  <a href="https://github.com/ensemble-agent/ensemble"><img src="https://img.shields.io/badge/workspace-ensemble-06B6D4?style=flat-square" alt="Ensemble workspace" /></a>
+  <a href="https://github.com/ensemble-agent/ensemble/blob/main/docs/branding.md"><img src="https://img.shields.io/badge/brand-guidelines-6366F1?style=flat-square" alt="Brand guidelines" /></a>
 </p>
 
-## Supported Targets
+<p align="center"><strong>Many agents. Every screen.</strong><br />Native Flutter client for your self-hosted Ensemble workspace.</p>
 
-- **Windows**: `x86_64` & `ARM64`
-- **Linux**: `x86_64` & `ARM64`
-- **macOS**: `x86_64` & `ARM64`
-- **Android**: `ARM64` (`arm64-v8a`)
+<p align="center"><em>Inspired by <a href="https://github.com/pingdotgg/t3code">T3 Code</a> and <a href="https://github.com/LibreChat-AI/LibreChat">LibreChat</a>.</em></p>
 
-## Features
+![Ensemble Native desktop client](screenshots/desktop.png)
 
-- **100% Native Rendering**: Built with Flutter (Impeller/Skia) — zero Electron or WebView.
-- **Faithful Ensemble Design & Animations**: Light/Dark ChatGPT-inspired tokens, Ensemble Mint→Cyan→Indigo brand mark, spring-animated sidebar, provider-grouped Model & Thinking Picker, animated centered-to-docked composer, Markdown/LaTeX/syntax-highlighted code blocks, collapsible `Thinking` shimmer, tool call diffs/outputs, interactive ACP permission approval cards, task progress bars, context usage ring, and artifact viewer.
-- **System notifications** (Android, Windows, Linux, macOS) for finished responses, errors and permission requests in chats you are not looking at, while the app is running.
-- **Downloads**: save workspace files, attachments, images and artifacts through the native save dialog (desktop) or document picker (Android).
-- **Diagnostics**: size-capped local log files (Settings → Diagnostics); warnings and errors are also sent to the server's `/api/client-logs`.
-- **Android Digital Assistant Integration**:
-  - Registers `EnsembleVoiceInteractionService` + `EnsembleVoiceInteractionSessionService` so Ensemble can be chosen as the system Digital Assistant app (power button / assistant gesture).
-  - Displays a lightweight native overlay with an Apple-inspired reveal animation, model selector, prompt bar, and a screenshot button that attaches Android's `onHandleScreenshot` screen capture.
-  - Pre-warms a cached `FlutterEngine` (`FlutterEngineCache`) while the service/overlay is active so sending a prompt transitions smoothly into the full app with zero cold-start delay.
+## What you get
 
-## Production CI Builds
+- **100% native Flutter** — no Electron or WebView; crisp Impeller/Skia rendering with spring animations on Linux, macOS, Windows and Android.
+- **Faithful Ensemble workspace** — streaming thoughts, plans, tool diffs, ACP permission cards, context ring, model/thinking picker, artifacts, files and terminal.
+- **Desktop & Android** — x86_64 and ARM64 builds for desktop, plus ARM64 Android APKs/AABs and Android Digital Assistant integration.
+- **Fits your flow** — system notifications, native save dialogs, downloads, diagnostics and light/dark themes that match the web app.
 
-GitHub Actions (`.github/workflows/build.yml`) builds and publishes release artifacts for:
-- `Ensemble-x86_64.AppImage`, `Ensemble-aarch64.AppImage`, `ensemble-linux-x86_64.tar.gz`, and `ensemble-linux-arm64.tar.gz`
-- `ensemble-windows-x86_64.zip` and `ensemble-windows-arm64.zip`
-- `ensemble-macos-x86_64.zip` and `ensemble-macos-arm64.zip`
-- `ensemble-android-arm64.apk` and `ensemble-android-arm64.aab`
+## Download
 
-### Android Release Signing
+Grab the latest binaries from [GitHub Releases](https://github.com/ensemble-agent/native-client/releases):
 
-Release builds use a persistent signing key so Android updates install in place without uninstalling the app.
+`Linux` (AppImage, tar.gz) · `macOS` (zip) · `Windows` (zip) · `Android` (APK, AAB)
 
-1. Generate a keystore once and back it up safely outside Git:
-   ```bash
-   keytool -genkey -v -keystore ensemble-release.jks \
-     -keyalg RSA -keysize 2048 -validity 10000 \
-     -alias ensemble
-   ```
-2. Add these GitHub Actions secrets in repository settings:
-   - `ANDROID_KEYSTORE_BASE64` — `base64 -w0 ensemble-release.jks`
-   - `ANDROID_KEYSTORE_PASSWORD`
-   - `ANDROID_KEY_ALIAS`
-   - `ANDROID_KEY_PASSWORD`
-3. For local signed builds, create an ignored `android/key.properties` file with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` (or set `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`).
+## Build from source
 
-Non-release CI builds fall back to the debug key when secrets are absent; tagged/release builds fail if the signing secrets are missing or incomplete. Switching existing installs from debug-signed APKs to the permanent release key requires one final uninstall/reinstall.
+```bash
+flutter pub get
+flutter run -d linux      # or macos, windows, android
+```
+
+Release builds are produced by GitHub Actions in [`.github/workflows/build.yml`](.github/workflows/build.yml). Android release signing is documented there.
+
+## Links
+
+- [Ensemble workspace](https://github.com/ensemble-agent/ensemble) · [Brand guidelines and assets](https://github.com/ensemble-agent/ensemble/blob/main/docs/branding.md)
+- [Live deployment](https://chat.kkuczewski.xyz) · [Device control docs](docs/device-control.md)
