@@ -11,6 +11,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../services/clipboard_attachment_service.dart';
 import '../theme/ensemble_theme.dart';
+import 'image_lightbox.dart';
 import 'markdown_prompt_formatter.dart';
 import 'spring_animations.dart';
 import 'themed_select.dart';
@@ -1125,13 +1126,23 @@ class _PendingAttachmentChip extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (isImg)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Image.memory(
-                item.bytes!,
-                width: 34,
-                height: 34,
-                fit: BoxFit.cover,
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => showImageLightboxDialog(
+                  context,
+                  bytes: item.bytes!,
+                  title: item.name,
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.memory(
+                    item.bytes!,
+                    width: 34,
+                    height: 34,
+                    fit: BoxFit.cover,
+                  ),
+                ),
               ),
             )
           else

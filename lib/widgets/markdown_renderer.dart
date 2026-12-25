@@ -11,6 +11,7 @@ import '../services/workspace_links.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'download_actions.dart';
+import 'image_lightbox.dart';
 import 'smooth_scroll.dart';
 
 /// Bounded LRU cache for parsed Markdown ASTs so repeated builds and chat
@@ -692,14 +693,28 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
                 ),
               );
             }
+            final bytes = snap.data!;
+            final filename = file?.path ??
+                Uri.tryParse(src)?.pathSegments.lastOrNull ??
+                'image';
             return Stack(
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: Image.memory(
-                    snap.data!,
-                    fit: BoxFit.contain,
-                    width: 340,
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () => showImageLightboxDialog(
+                      context,
+                      bytes: bytes,
+                      title: filename,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Image.memory(
+                        bytes,
+                        fit: BoxFit.contain,
+                        width: 340,
+                      ),
+                    ),
                   ),
                 ),
                 Positioned(
@@ -714,10 +729,8 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
                     ),
                     onPressed: () => downloadWithToast(
                       context,
-                      filename: file?.path ??
-                          Uri.tryParse(src)?.pathSegments.lastOrNull ??
-                          'image',
-                      write: bytesWriter(snap.data!),
+                      filename: filename,
+                      write: bytesWriter(bytes),
                     ),
                     icon: const Icon(LucideIcons.download, size: 14),
                   ),

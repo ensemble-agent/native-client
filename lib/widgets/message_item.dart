@@ -10,6 +10,7 @@ import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
 import 'download_actions.dart';
+import 'image_lightbox.dart';
 import 'markdown_renderer.dart';
 import 'smooth_scroll.dart';
 import 'spring_animations.dart';
@@ -51,93 +52,6 @@ Uint8List? _tryDecodeBase64Image(String? raw) {
   } catch (_) {
     return null;
   }
-}
-
-Future<void> _showImageLightboxDialog(
-  BuildContext context, {
-  required Uint8List bytes,
-  required String title,
-}) {
-  final t = context.tokens;
-  return showDialog<void>(
-    context: context,
-    barrierColor: Colors.black.withValues(alpha: 0.85),
-    builder: (ctx) => Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.all(20),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  IconButton(
-                    tooltip: 'Download',
-                    onPressed: () => downloadWithToast(
-                      ctx,
-                      filename: title,
-                      write: bytesWriter(bytes),
-                    ),
-                    icon: const Icon(LucideIcons.download, color: Colors.white),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    icon: const Icon(LucideIcons.x, color: Colors.white),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Flexible(
-                child: Container(
-                  constraints: BoxConstraints(
-                    maxWidth: MediaQuery.sizeOf(ctx).width * 0.9,
-                    maxHeight: MediaQuery.sizeOf(ctx).height * 0.8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: t.codeBg,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: InteractiveViewer(
-                    minScale: 0.5,
-                    maxScale: 5.0,
-                    child: Image.memory(
-                      bytes,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const Padding(
-                        padding: EdgeInsets.all(32),
-                        child: Icon(
-                          LucideIcons.imageOff,
-                          size: 36,
-                          color: Colors.white54,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    ),
-  );
 }
 
 class MessageItemView extends StatefulWidget {
@@ -1331,7 +1245,7 @@ class _EditExistingAttachmentChipState
       if (widget.cachedBytes != null) {
         final bytes = widget.cachedBytes!;
         leading = GestureDetector(
-          onTap: () => _showImageLightboxDialog(
+          onTap: () => showImageLightboxDialog(
             context,
             bytes: bytes,
             title: widget.attachment.name,
@@ -1389,7 +1303,7 @@ class _EditExistingAttachmentChipState
             }
             final bytes = snap.data!;
             return GestureDetector(
-              onTap: () => _showImageLightboxDialog(
+              onTap: () => showImageLightboxDialog(
                 ctx,
                 bytes: bytes,
                 title: widget.attachment.name,
@@ -1496,19 +1410,32 @@ class _EditPendingAttachmentChip extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (isImg)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.memory(
-                item.bytes!,
-                width: 34,
-                height: 34,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => Container(
-                  width: 34,
-                  height: 34,
-                  color: t.surface,
-                  child:
-                      Icon(LucideIcons.imageOff, size: 15, color: t.textMuted),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => showImageLightboxDialog(
+                  context,
+                  bytes: item.bytes!,
+                  title: item.name,
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.memory(
+                    item.bytes!,
+                    width: 34,
+                    height: 34,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      width: 34,
+                      height: 34,
+                      color: t.surface,
+                      child: Icon(
+                        LucideIcons.imageOff,
+                        size: 15,
+                        color: t.textMuted,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             )
@@ -1699,7 +1626,7 @@ class _AttachmentCardState extends State<_AttachmentCard> {
                 return MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
-                    onTap: () => _showImageLightboxDialog(
+                    onTap: () => showImageLightboxDialog(
                       ctx,
                       bytes: bytes,
                       title: attachment.name,
@@ -2524,7 +2451,7 @@ class _ToolImagePreview extends StatelessWidget {
             MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
-                onTap: () => _showImageLightboxDialog(
+                onTap: () => showImageLightboxDialog(
                   context,
                   bytes: bytes,
                   title: label,
