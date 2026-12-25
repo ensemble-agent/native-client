@@ -48,14 +48,12 @@ class EnsembleSidebar extends StatefulWidget {
     required this.darkMode,
     required this.draftsByConversation,
     required this.newChatDraft,
-    required this.workspaceExplorerEnabled,
     required this.sidebarWidth,
     required this.isMobileDrawer,
     required this.onResizeWidth,
     this.onResizeEnd,
     required this.onSelectConversation,
     required this.onNewChat,
-    required this.onOpenWorkspace,
     required this.onDeleteConversation,
     required this.onTogglePin,
     this.sharingEnabled = true,
@@ -76,14 +74,12 @@ class EnsembleSidebar extends StatefulWidget {
   final bool darkMode;
   final Map<String, String> draftsByConversation;
   final String newChatDraft;
-  final bool workspaceExplorerEnabled;
   final double sidebarWidth;
   final bool isMobileDrawer;
   final ValueChanged<double> onResizeWidth;
   final VoidCallback? onResizeEnd;
   final ValueChanged<String> onSelectConversation;
   final VoidCallback onNewChat;
-  final VoidCallback onOpenWorkspace;
   final ValueChanged<Conversation> onDeleteConversation;
   final ValueChanged<Conversation> onTogglePin;
   final bool sharingEnabled;
@@ -378,40 +374,6 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                           ),
                         ),
                       ),
-                      if (widget.workspaceExplorerEnabled &&
-                          widget.activeConversationId.isNotEmpty)
-                        InkWell(
-                          mouseCursor: SystemMouseCursors.click,
-                          hoverColor: t.surfaceHover.withValues(alpha: 0.85),
-                          onTap: () {
-                            widget.onOpenWorkspace();
-                            if (widget.isMobileDrawer) widget.onClose();
-                          },
-                          borderRadius: BorderRadius.circular(10),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 10,
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  LucideIcons.folderCode,
-                                  size: 16,
-                                  color: t.textSecondary,
-                                ),
-                                const SizedBox(width: 10),
-                                Flexible(
-                                  child: Text(
-                                    'Files & Terminal',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 14, color: t.text),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
                     ],
                   ),
                 ),

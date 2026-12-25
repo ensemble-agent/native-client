@@ -780,8 +780,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         final user = ctrl.user;
         if (user == null) return const SizedBox.shrink();
         final drawerW = min(max(ctrl.sidebarWidth, 280.0), screenWidth * 0.84);
-        final workspaceExplorerEnabled =
-            ctrl.authStatus?.workspaceExplorerEnabled ?? true;
         return EnsembleSidebar(
           user: user,
           models: ctrl.models,
@@ -791,7 +789,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           chatCollaborationEnabled: ctrl.chatCollaborationEnabled,
           draftsByConversation: ctrl.draftsByConversation,
           newChatDraft: ctrl.newChatDraft,
-          workspaceExplorerEnabled: workspaceExplorerEnabled,
           sidebarWidth: isDesktop ? ctrl.sidebarWidth : drawerW,
           isMobileDrawer: !isDesktop,
           onResizeWidth: ctrl.setSidebarWidth,
@@ -806,7 +803,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             _setWorkspaceOpen(false);
             ctrl.startNewChat();
           },
-          onOpenWorkspace: () => _setWorkspaceOpen(true),
           onDeleteConversation: _confirmDeleteConversation,
           onTogglePin: ctrl.togglePinConversation,
           sharingEnabled: ctrl.chatSharingEnabled,
@@ -994,8 +990,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     containerStatus == 'starting' ||
                     containerStatus == 'initializing';
                 final activeArtifact = ctrl.activeArtifact;
-                final workspaceExplorerEnabled =
-                    ctrl.authStatus?.workspaceExplorerEnabled ?? true;
 
                 return Container(
                   height: 56,
@@ -1073,19 +1067,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                             size: 17.5,
                             color: (activeConv.shareToken?.isNotEmpty ?? false)
                                 ? EnsembleTokens.cyan
-                                : t.textSecondary,
-                          ),
-                        ),
-                      if (workspaceExplorerEnabled &&
-                          ctrl.activeConversationId.isNotEmpty)
-                        IconButton(
-                          tooltip: 'Files & Terminal',
-                          onPressed: () => _setWorkspaceOpen(!_workspaceOpen),
-                          icon: Icon(
-                            LucideIcons.folderCode,
-                            size: 18,
-                            color: _workspaceOpen
-                                ? EnsembleTokens.mint
                                 : t.textSecondary,
                           ),
                         ),
