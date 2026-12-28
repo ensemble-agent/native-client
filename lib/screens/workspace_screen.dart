@@ -1145,7 +1145,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   child: Padding(
                     padding: const EdgeInsets.only(bottom: 6),
                     child: Text(
-                      'Chat container stopped — workspace files persist across sessions. Send a message to resume.',
+                      'Container stopped — files persist. Send a message to resume.',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 11.5, color: t.textMuted),
                     ),

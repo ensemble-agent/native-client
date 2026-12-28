@@ -316,7 +316,7 @@ class _SharedChatViewState extends State<SharedChatView> {
                                 const SizedBox(height: 12),
                                 Center(
                                   child: Text(
-                                    'Read-only shared conversation from Ensemble. Workspace files and attachments are not included.',
+                                    'Read-only shared chat. Files and attachments are excluded.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
                                       fontSize: 11.5,

@@ -614,7 +614,7 @@ class _SettingsModalState extends State<SettingsModal>
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'All share links you have created. Removing a link immediately stops it from working.',
+                        'Removing a link revokes access immediately.',
                         style: TextStyle(fontSize: 12, color: t.textMuted),
                       ),
                     ],
@@ -940,7 +940,7 @@ class _SettingsModalState extends State<SettingsModal>
             _ResponsiveSettingsRow(
               icon: LucideIcons.shield,
               title: 'Default permission policy',
-              subtitle: 'Default tool approval mode for new chats (per-model overrides take priority)',
+              subtitle: 'Default approval mode for new chats.',
               trailing: EnsembleThemedDropdown<PermissionPolicy>(
                 selectedValue: ctrl.defaultPermissionPolicy,
                 minWidth: 210,
@@ -982,7 +982,7 @@ class _SettingsModalState extends State<SettingsModal>
               _ResponsiveSettingsRow(
                 icon: LucideIcons.bell,
                 title: 'Notifications',
-                subtitle: 'Notify about chats you are not looking at, while the app is running',
+                subtitle: 'Alerts for inactive chats while running.',
                 trailing: Switch(
                   key: const ValueKey('notifications-switch'),
                   value: ctrl.notificationsEnabled,
@@ -1056,7 +1056,7 @@ class _SettingsModalState extends State<SettingsModal>
               icon: LucideIcons.code,
               title: 'Markdown auto-formatting',
               subtitle:
-                  'Close code blocks on ``` and continue lists, checklists, and quotes on new lines',
+                  'Auto-close code blocks and continue lists/quotes on Enter.',
               trailing: Switch(
                 value: ctrl.markdownAutoFormatEnabled,
                 onChanged: (next) async {
@@ -1190,7 +1190,7 @@ class _SettingsModalState extends State<SettingsModal>
       padding: const EdgeInsets.all(20),
       children: [
         Text(
-          'Toggle which models appear in your model picker across Ensemble.',
+          'Toggle which models appear in the picker.',
           style: TextStyle(fontSize: 12.5, color: t.textSecondary),
         ),
         const SizedBox(height: 12),
@@ -1490,7 +1490,7 @@ class _SettingsModalState extends State<SettingsModal>
                       : LucideIcons.laptop,
                   title: 'Allow this device to be controlled',
                   subtitle:
-                      'Off by default. Only chats you share with can call tools.',
+                      'Off by default. Only attached chats can call tools.',
                   trailing: _EnsembleSwitch(
                     key: const ValueKey('remote-master-switch'),
                     value: s.enabled,
@@ -2215,7 +2215,7 @@ class _SettingsModalState extends State<SettingsModal>
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Invoke Ensemble anywhere via power button hold or corner swipe, with optional screen capture.',
+                        'Open Ensemble via power button or corner swipe.',
                         style: TextStyle(
                           fontSize: 12,
                           height: 1.35,
