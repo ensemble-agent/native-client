@@ -354,7 +354,7 @@ class _ShareDialogState extends State<ShareDialog> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              'Public no-account links are disabled by the administrator. Sharing is limited to registered users.',
+                              'Public links disabled by admin. Registered users only.',
                               style: TextStyle(fontSize: 11.5, color: t.textMuted),
                             ),
                           ),
@@ -391,7 +391,7 @@ class _ShareDialogState extends State<ShareDialog> {
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
-                                      'Stops working after the first view. Must be public and cannot be opened while signed in to Ensemble.',
+                                      'Expires after first view. Public and signed-out only.',
                                       style: TextStyle(
                                         fontSize: 11.5,
                                         height: 1.38,
@@ -687,7 +687,7 @@ class _ShareDialogState extends State<ShareDialog> {
                           border: Border.all(color: t.border),
                         ),
                         child: Text(
-                          'Sharing is off. Choose who can view this chat and link options above, then create a share link.',
+                          'Sharing is off. Choose access options and create a link.',
                           style: TextStyle(
                             fontSize: 12,
                             height: 1.4,
@@ -719,7 +719,7 @@ class _ShareDialogState extends State<ShareDialog> {
                       ),
 
                     Text(
-                      'Shared chats are read-only snapshots of the conversation. Workspace files, terminal sessions, and uploaded attachments are not shared.',
+                      'Read-only snapshot. Workspace files, terminal, and attachments are excluded.',
                       style: TextStyle(
                         fontSize: 11.5,
                         height: 1.4,

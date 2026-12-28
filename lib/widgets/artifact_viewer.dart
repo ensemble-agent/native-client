@@ -567,7 +567,7 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Interactive ${art.type.toUpperCase()} sandbox rendering is available in the Ensemble web app. Viewing highlighted source here.',
+                  'Interactive preview is web-only. Showing source here.',
                   style: TextStyle(fontSize: 12, color: t.textSecondary),
                 ),
               ),
