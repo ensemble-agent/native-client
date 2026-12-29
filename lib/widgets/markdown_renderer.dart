@@ -556,14 +556,25 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
             break;
           case 'code':
             spans.add(
-              TextSpan(
-                text: ' ${node.textContent} ',
-                style: (baseStyle ?? const TextStyle()).copyWith(
-                  fontFamily: 'JetBrainsMono',
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w500,
-                  color: t.text,
-                  backgroundColor: t.surface,
+              WidgetSpan(
+                alignment: PlaceholderAlignment.baseline,
+                baseline: TextBaseline.alphabetic,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  margin: const EdgeInsets.symmetric(horizontal: 1),
+                  decoration: BoxDecoration(
+                    color: t.surface,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    node.textContent,
+                    style: (baseStyle ?? const TextStyle()).copyWith(
+                      fontFamily: 'JetBrainsMono',
+                      fontSize: 13.0,
+                      fontWeight: FontWeight.w500,
+                      color: t.text,
+                    ),
+                  ),
                 ),
               ),
             );
@@ -631,14 +642,20 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
     if (!text.contains(r'$')) {
       return [TextSpan(text: text, style: style)];
     }
-    final re = RegExp(r'\$([^$\n]+?)\$');
+    final re = RegExp(r'(?<!\\)\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\d)');
     final out = <InlineSpan>[];
     var last = 0;
     for (final m in re.allMatches(text)) {
+      final inner = m.group(1)!;
+      // Avoid treating currency pairs like "$5 and $10" as inline LaTeX.
+      if (RegExp(r'^\d[\d.,]*\s+(?:and|or|to|–|-)\s+', caseSensitive: false)
+          .hasMatch(inner)) {
+        continue;
+      }
       if (m.start > last) {
         out.add(TextSpan(text: text.substring(last, m.start), style: style));
       }
-      final expr = m.group(1)!.trim();
+      final expr = inner.trim();
       out.add(
         WidgetSpan(
           alignment: PlaceholderAlignment.middle,
@@ -679,6 +696,34 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
         child: FutureBuilder<Uint8List>(
           future: future,
           builder: (context, snap) {
+            if (snap.hasError) {
+              final alt = img.attributes['alt']?.trim();
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: t.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: t.border),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(LucideIcons.imageOff, size: 16, color: t.textMuted),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        (alt != null && alt.isNotEmpty)
+                            ? alt
+                            : 'Failed to load image',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12.5, color: t.textMuted),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
             if (!snap.hasData) {
               return Container(
                 height: 140,
@@ -694,47 +739,111 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
               );
             }
             final bytes = snap.data!;
+            final alt = img.attributes['alt']?.trim();
             final filename = file?.path ??
                 Uri.tryParse(src)?.pathSegments.lastOrNull ??
                 'image';
-            return Stack(
+            final canOpenFile =
+                widget.onOpenWorkspaceFile != null && file != null && file.path.isNotEmpty;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: () => showImageLightboxDialog(
-                      context,
-                      bytes: bytes,
-                      title: filename,
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Image.memory(
-                        bytes,
-                        fit: BoxFit.contain,
-                        width: 340,
+                Stack(
+                  children: [
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => showImageLightboxDialog(
+                          context,
+                          bytes: bytes,
+                          title: filename,
+                          onOpenFile: canOpenFile
+                              ? () => widget.onOpenWorkspaceFile!(
+                                    file.path,
+                                    line: file.line,
+                                  )
+                              : null,
+                        ),
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 420),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: t.border),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x18000000),
+                                blurRadius: 8,
+                                offset: Offset(0, 2),
+                              ),
+                            ],
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: Image.memory(
+                            bytes,
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, _, _) => Padding(
+                              padding: const EdgeInsets.all(20),
+                              child: Icon(
+                                LucideIcons.imageOff,
+                                size: 24,
+                                color: t.textMuted,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-                Positioned(
-                  top: 6,
-                  right: 6,
-                  child: IconButton.filled(
-                    tooltip: 'Download image',
-                    visualDensity: VisualDensity.compact,
-                    style: IconButton.styleFrom(
-                      backgroundColor: t.popover,
-                      foregroundColor: t.text,
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (canOpenFile) ...[
+                            IconButton.filled(
+                              tooltip: 'Open file',
+                              visualDensity: VisualDensity.compact,
+                              style: IconButton.styleFrom(
+                                backgroundColor: t.popover,
+                                foregroundColor: t.text,
+                              ),
+                              onPressed: () => widget.onOpenWorkspaceFile!(
+                                file.path,
+                                line: file.line,
+                              ),
+                              icon: const Icon(LucideIcons.folderOpen, size: 14),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          IconButton.filled(
+                            tooltip: 'Download image',
+                            visualDensity: VisualDensity.compact,
+                            style: IconButton.styleFrom(
+                              backgroundColor: t.popover,
+                              foregroundColor: t.text,
+                            ),
+                            onPressed: () => downloadWithToast(
+                              context,
+                              filename: filename,
+                              write: bytesWriter(bytes),
+                            ),
+                            icon: const Icon(LucideIcons.download, size: 14),
+                          ),
+                        ],
+                      ),
                     ),
-                    onPressed: () => downloadWithToast(
-                      context,
-                      filename: filename,
-                      write: bytesWriter(bytes),
-                    ),
-                    icon: const Icon(LucideIcons.download, size: 14),
-                  ),
+                  ],
                 ),
+                if (alt != null && alt.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    alt,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                  ),
+                ],
               ],
             );
           },
@@ -746,17 +855,14 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
 
   Widget _buildTable(BuildContext context, md.Element table) {
     final t = context.tokens;
-    final rows = <List<String>>[];
+    final rows = <List<md.Element>>[];
     bool hasHeader = false;
 
     for (final section in (table.children ?? const []).whereType<md.Element>()) {
       if (section.tag == 'thead') hasHeader = true;
       for (final tr in (section.children ?? const []).whereType<md.Element>()) {
         if (tr.tag != 'tr') continue;
-        final cells = (tr.children ?? const [])
-            .whereType<md.Element>()
-            .map((c) => c.textContent)
-            .toList();
+        final cells = (tr.children ?? const []).whereType<md.Element>().toList();
         if (cells.isNotEmpty) rows.add(cells);
       }
     }
@@ -774,7 +880,6 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
           defaultColumnWidth: const IntrinsicColumnWidth(),
           border: TableBorder(
             horizontalInside: BorderSide(color: t.border),
-            verticalInside: BorderSide(color: t.border),
           ),
           children: [
             for (var rIdx = 0; rIdx < rows.length; rIdx++)
@@ -789,16 +894,24 @@ class _MarkdownAstViewState extends State<_MarkdownAstView> {
                         horizontal: 14,
                         vertical: 10,
                       ),
-                      child: Text(
-                        cIdx < rows[rIdx].length ? rows[rIdx][cIdx] : '',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: hasHeader && rIdx == 0
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                          color: t.text,
-                        ),
-                      ),
+                      child: cIdx < rows[rIdx].length
+                          ? Text.rich(
+                              TextSpan(
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: hasHeader && rIdx == 0
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                  color: t.text,
+                                ),
+                                children: _buildInlineSpans(
+                                  context,
+                                  rows[rIdx][cIdx].children ??
+                                      [md.Text(rows[rIdx][cIdx].textContent)],
+                                ),
+                              ),
+                            )
+                          : const SizedBox.shrink(),
                     ),
                 ],
               ),

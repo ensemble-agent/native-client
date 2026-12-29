@@ -35,6 +35,8 @@ class WorkspacePanel extends StatefulWidget {
     required this.onClose,
     this.requestedFile,
     this.onArtifactPresented,
+    this.maxUploadSizeMb,
+    this.onShowToast,
   });
 
   final String conversationId;
@@ -42,6 +44,8 @@ class WorkspacePanel extends StatefulWidget {
   final VoidCallback onClose;
   final WorkspaceFileRequest? requestedFile;
   final ValueChanged<ArtifactItem>? onArtifactPresented;
+  final int? maxUploadSizeMb;
+  final ValueChanged<String>? onShowToast;
 
   @override
   State<WorkspacePanel> createState() => _WorkspacePanelState();
@@ -59,11 +63,16 @@ class _WorkspacePanelState extends State<WorkspacePanel>
 
   WorkspaceFileContent? _openFile;
   final TextEditingController _editorCtrl = TextEditingController();
+  final ScrollController _editorScrollCtrl = ScrollController();
   final SmoothScrollController _fileListScrollCtrl = SmoothScrollController();
   final SmoothScrollController _previewScrollCtrl = SmoothScrollController();
   bool _dirty = false;
   bool _savingFile = false;
+  bool _savedRecently = false;
+  Timer? _savedTimer;
+  bool _uploading = false;
   bool _previewMarkdown = false;
+  int? _highlightedLine;
   Uint8List? _openImageBytes;
   int _dirSeq = 0;
   int _fileSeq = 0;
@@ -111,7 +120,7 @@ class _WorkspacePanelState extends State<WorkspacePanel>
     }
     // The server may find the file in a subfolder, so the listing follows the
     // resolved path.
-    final resolved = await _openFileByPath(clean);
+    final resolved = await _openFileByPath(clean, lineHint: req.line);
     if (!mounted || widget.requestedFile?.nonce != req.nonce) return;
     final path = resolved ?? clean;
     final slash = path.lastIndexOf('/');
@@ -136,8 +145,10 @@ class _WorkspacePanelState extends State<WorkspacePanel>
 
   @override
   void dispose() {
+    _savedTimer?.cancel();
     _tabSlideCtrl.dispose();
     _editorCtrl.dispose();
+    _editorScrollCtrl.dispose();
     _fileListScrollCtrl.dispose();
     _previewScrollCtrl.dispose();
     super.dispose();
@@ -188,12 +199,15 @@ class _WorkspacePanelState extends State<WorkspacePanel>
     String? nameHint,
     int? sizeHint,
     int? modifiedHint,
+    int? lineHint,
   }) async {
     final seq = ++_fileSeq;
     setState(() {
       _loadingFiles = true;
       _fileError = null;
       _openImageBytes = null;
+      _highlightedLine = lineHint;
+      _savedRecently = false;
     });
     try {
       final name = nameHint ?? path.split('/').last;
@@ -202,6 +216,7 @@ class _WorkspacePanelState extends State<WorkspacePanel>
         final url = widget.apiClient.workspaceDownloadUrl(
           widget.conversationId,
           path,
+          inline: true,
         );
         final bytes = await widget.apiClient.downloadAuthenticatedBytes(url);
         if (!mounted || seq != _fileSeq) return null;
@@ -244,9 +259,18 @@ class _WorkspacePanelState extends State<WorkspacePanel>
             : content;
         _editorCtrl.text = content.content;
         _dirty = false;
-        _previewMarkdown = resolved.toLowerCase().endsWith('.md');
+        _previewMarkdown =
+            lineHint == null && resolved.toLowerCase().endsWith('.md');
         _loadingFiles = false;
       });
+      if (lineHint != null && lineHint > 0 && !content.isBinary && !content.tooLarge) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || seq != _fileSeq || !_editorScrollCtrl.hasClients) return;
+          final targetY = ((lineHint - 1) * 18.75 - 48.0)
+              .clamp(0.0, _editorScrollCtrl.position.maxScrollExtent);
+          _editorScrollCtrl.jumpTo(targetY);
+        });
+      }
       return resolved;
     } catch (e) {
       if (!mounted || seq != _fileSeq) return null;
@@ -281,8 +305,14 @@ class _WorkspacePanelState extends State<WorkspacePanel>
       setState(() {
         _dirty = false;
         _savingFile = false;
+        _savedRecently = true;
       });
-      await _loadDirectory(_currentPath);
+      _savedTimer?.cancel();
+      _savedTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted) setState(() => _savedRecently = false);
+      });
+      widget.onShowToast?.call('Saved ${file.name}');
+      await _loadDirectory(_currentPath, quiet: true);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -311,43 +341,49 @@ class _WorkspacePanelState extends State<WorkspacePanel>
   Future<void> _createItem({required bool isFolder}) async {
     final ctrl = TextEditingController();
     final t = context.tokens;
-    final name = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: t.popover,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: t.border),
-        ),
-        title: Text(
-          isFolder ? 'New Folder' : 'New File',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: t.text),
-        ),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          style: TextStyle(color: t.text, fontSize: 14),
-          decoration: InputDecoration(
-            hintText: isFolder ? 'folder-name' : 'script.py',
-            hintStyle: TextStyle(color: t.textMuted),
+    String? name;
+    try {
+      name = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: t.popover,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: t.border),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text('Cancel', style: TextStyle(color: t.textSecondary)),
+          title: Text(
+            isFolder ? 'New Folder' : 'New File',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: t.text),
           ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            style: FilledButton.styleFrom(
-              backgroundColor: t.text,
-              foregroundColor: t.bg,
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
+            style: TextStyle(color: t.text, fontSize: 14),
+            decoration: InputDecoration(
+              hintText: isFolder ? 'folder-name' : 'script.py',
+              hintStyle: TextStyle(color: t.textMuted),
             ),
-            child: const Text('Create'),
           ),
-        ],
-      ),
-    );
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('Cancel', style: TextStyle(color: t.textSecondary)),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+              style: FilledButton.styleFrom(
+                backgroundColor: t.text,
+                foregroundColor: t.bg,
+              ),
+              child: const Text('Create'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      ctrl.dispose();
+    }
     if (name == null || name.isEmpty) return;
 
     final targetPath = _currentPath == '.' || _currentPath.isEmpty
@@ -359,32 +395,96 @@ class _WorkspacePanelState extends State<WorkspacePanel>
           widget.conversationId,
           targetPath,
         );
+        await _loadDirectory(_currentPath);
       } else {
         await widget.apiClient.saveWorkspaceFileContent(
           widget.conversationId,
           targetPath,
           '',
         );
+        await _loadDirectory(_currentPath, quiet: true);
+        await _openFileByPath(targetPath);
       }
-      await _loadDirectory(_currentPath);
     } catch (e) {
       if (mounted) setState(() => _fileError = e.toString());
     }
   }
 
   Future<void> _uploadFiles() async {
+    if (_uploading) return;
     final files = await openFiles();
     if (files.isEmpty) return;
-    for (final f in files) {
-      final bytes = await f.readAsBytes();
-      await widget.apiClient.uploadWorkspaceFile(
-        conversationId: widget.conversationId,
-        dir: _currentPath == '.' ? '' : _currentPath,
-        filename: f.name,
-        bytes: bytes,
+    final maxMb = widget.maxUploadSizeMb;
+    setState(() {
+      _uploading = true;
+      _fileError = null;
+    });
+    try {
+      for (final f in files) {
+        final bytes = await f.readAsBytes();
+        if (maxMb != null && maxMb > 0 && bytes.length > maxMb * 1024 * 1024) {
+          throw EnsembleApiException(
+            '${f.name} exceeds the $maxMb MB upload limit.',
+            413,
+          );
+        }
+        await widget.apiClient.uploadWorkspaceFile(
+          conversationId: widget.conversationId,
+          dir: _currentPath == '.' ? '' : _currentPath,
+          filename: f.name,
+          bytes: bytes,
+        );
+      }
+      widget.onShowToast?.call(
+        files.length == 1
+            ? 'Uploaded ${files.first.name}'
+            : 'Uploaded ${files.length} files',
       );
+      await _loadDirectory(_currentPath);
+    } catch (e) {
+      if (mounted) setState(() => _fileError = 'Upload failed: $e');
+    } finally {
+      if (mounted) setState(() => _uploading = false);
     }
-    await _loadDirectory(_currentPath);
+  }
+
+  Future<void> _confirmDeleteEntry(WorkspaceFileEntry entry) async {
+    final t = context.tokens;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: t.popover,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: t.border),
+        ),
+        title: Text(
+          entry.isDirectory ? 'Delete Folder' : 'Delete File',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: t.text),
+        ),
+        content: Text(
+          'Delete "${entry.name}"${entry.isDirectory ? ' and its contents' : ''}? This cannot be undone.',
+          style: TextStyle(fontSize: 13.5, color: t.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text('Cancel', style: TextStyle(color: t.textSecondary)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFE11D48),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await _deleteEntry(entry);
+    }
   }
 
   Future<void> _deleteEntry(WorkspaceFileEntry entry) async {
@@ -499,6 +599,7 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                             conversationId: widget.conversationId,
                             apiClient: widget.apiClient,
                             isActive: !isFiles,
+                            onProcessExit: () => _loadDirectory(_currentPath, quiet: true),
                           ),
                         ),
                       ),
@@ -541,16 +642,68 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                 ),
               ),
               Expanded(
-                child: Text(
-                  _currentPath == '.' || _currentPath.isEmpty
-                      ? '/workspace'
-                      : '/workspace/$_currentPath',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: 'JetBrainsMono',
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: t.text,
+                child: EnsembleHorizontalScroll(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        onTap: () => _loadDirectory('.'),
+                        borderRadius: BorderRadius.circular(5),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                          child: Text(
+                            '/workspace',
+                            style: TextStyle(
+                              fontFamily: 'JetBrainsMono',
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: _currentPath == '.' || _currentPath.isEmpty
+                                  ? t.text
+                                  : t.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (_currentPath != '.' && _currentPath.isNotEmpty)
+                        for (var i = 0; i < _currentPath.split('/').where((p) => p.isNotEmpty).length; i++)
+                          Builder(
+                            builder: (_) {
+                              final parts = _currentPath.split('/').where((p) => p.isNotEmpty).toList();
+                              final seg = parts[i];
+                              final target = parts.sublist(0, i + 1).join('/');
+                              final isLast = i == parts.length - 1;
+                              return Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '/',
+                                    style: TextStyle(
+                                      fontFamily: 'JetBrainsMono',
+                                      fontSize: 12,
+                                      color: t.textMuted,
+                                    ),
+                                  ),
+                                  InkWell(
+                                    onTap: isLast ? null : () => _loadDirectory(target),
+                                    borderRadius: BorderRadius.circular(5),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+                                      child: Text(
+                                        seg,
+                                        style: TextStyle(
+                                          fontFamily: 'JetBrainsMono',
+                                          fontSize: 12,
+                                          fontWeight: isLast ? FontWeight.w600 : FontWeight.w400,
+                                          color: isLast ? t.text : t.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                    ],
                   ),
                 ),
               ),
@@ -567,16 +720,34 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                 icon: Icon(LucideIcons.folderPlus, size: 16, color: t.textSecondary),
               ),
               IconButton(
-                onPressed: _uploadFiles,
-                tooltip: 'Upload File',
+                onPressed: _uploading ? null : _uploadFiles,
+                tooltip: _uploading ? 'Uploading...' : 'Upload File',
                 visualDensity: VisualDensity.compact,
-                icon: Icon(LucideIcons.upload, size: 16, color: t.textSecondary),
+                icon: _uploading
+                    ? SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: t.textSecondary,
+                        ),
+                      )
+                    : Icon(LucideIcons.upload, size: 16, color: t.textSecondary),
               ),
               IconButton(
-                onPressed: () => _loadDirectory(_currentPath),
+                onPressed: _loadingFiles ? null : () => _loadDirectory(_currentPath),
                 tooltip: 'Refresh',
                 visualDensity: VisualDensity.compact,
-                icon: Icon(LucideIcons.refreshCw, size: 15, color: t.textSecondary),
+                icon: _loadingFiles
+                    ? SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: t.textSecondary,
+                        ),
+                      )
+                    : Icon(LucideIcons.refreshCw, size: 15, color: t.textSecondary),
               ),
             ],
           ),
@@ -680,7 +851,7 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                                     ),
                                   InkWell(
                                     mouseCursor: SystemMouseCursors.click,
-                                    onTap: () => _deleteEntry(entry),
+                                    onTap: () => _confirmDeleteEntry(entry),
                                     borderRadius: BorderRadius.circular(6),
                                     child: Padding(
                                       padding: const EdgeInsets.all(6),
@@ -729,15 +900,65 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                 icon: Icon(LucideIcons.arrowLeft, size: 17, color: t.text),
               ),
               Expanded(
-                child: Text(
-                  '${file.path}${_dirty ? ' •' : ''}',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: 'JetBrainsMono',
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: t.text,
-                  ),
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        file.path,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: 'JetBrainsMono',
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: t.text,
+                        ),
+                      ),
+                    ),
+                    if (_highlightedLine != null && _highlightedLine! > 0) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: t.surface,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(color: t.border),
+                        ),
+                        child: Text(
+                          'L$_highlightedLine',
+                          style: TextStyle(
+                            fontFamily: 'JetBrainsMono',
+                            fontSize: 10.5,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (_dirty) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: const Color(0x1AF59E0B),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: const Text(
+                          'Unsaved',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFFF59E0B),
+                          ),
+                        ),
+                      ),
+                    ] else if (_savedRecently) ...[
+                      const SizedBox(width: 6),
+                      const Icon(
+                        LucideIcons.check,
+                        size: 13,
+                        color: EnsembleTokens.mint,
+                      ),
+                    ],
+                  ],
                 ),
               ),
               if (isMd && !file.isBinary)
@@ -845,25 +1066,55 @@ class _WorkspacePanelState extends State<WorkspacePanel>
                               child: MarkdownRenderer(
                                 content: _editorCtrl.text,
                                 enableSelectionArea: true,
+                                conversationId: widget.conversationId,
+                                resolveDownloadUrl: (cid, p) => widget.apiClient
+                                    .workspaceDownloadUrl(cid, p, inline: true),
+                                fetchBytes:
+                                    widget.apiClient.downloadAuthenticatedBytes,
+                                onOpenWorkspaceFile: (p, {line}) {
+                                  _openFileByPath(p, lineHint: line);
+                                },
                               ),
                             )
-                          : TextField(
-                              controller: _editorCtrl,
-                              maxLines: null,
-                              expands: true,
-                              onChanged: (_) {
-                                if (!_dirty) setState(() => _dirty = true);
+                          : CallbackShortcuts(
+                              bindings: {
+                                const SingleActivator(
+                                  LogicalKeyboardKey.keyS,
+                                  control: true,
+                                ): () {
+                                  if (_dirty && !_savingFile) _saveCurrentFile();
+                                },
+                                const SingleActivator(
+                                  LogicalKeyboardKey.keyS,
+                                  meta: true,
+                                ): () {
+                                  if (_dirty && !_savingFile) _saveCurrentFile();
+                                },
                               },
-                              textAlignVertical: TextAlignVertical.top,
-                              style: TextStyle(
-                                fontFamily: 'JetBrainsMono',
-                                fontSize: 12.5,
-                                height: 1.5,
-                                color: t.text,
-                              ),
-                              decoration: const InputDecoration(
-                                border: InputBorder.none,
-                                contentPadding: EdgeInsets.all(14),
+                              child: TextField(
+                                controller: _editorCtrl,
+                                scrollController: _editorScrollCtrl,
+                                maxLines: null,
+                                expands: true,
+                                onChanged: (_) {
+                                  if (!_dirty) {
+                                    setState(() {
+                                      _dirty = true;
+                                      _savedRecently = false;
+                                    });
+                                  }
+                                },
+                                textAlignVertical: TextAlignVertical.top,
+                                style: TextStyle(
+                                  fontFamily: 'JetBrainsMono',
+                                  fontSize: 12.5,
+                                  height: 1.5,
+                                  color: t.text,
+                                ),
+                                decoration: const InputDecoration(
+                                  border: InputBorder.none,
+                                  contentPadding: EdgeInsets.all(14),
+                                ),
                               ),
                             ),
         ),
@@ -1007,11 +1258,13 @@ class _WorkspaceTerminalView extends StatefulWidget {
     required this.conversationId,
     required this.apiClient,
     required this.isActive,
+    this.onProcessExit,
   });
 
   final String conversationId;
   final EnsembleApiClient apiClient;
   final bool isActive;
+  final VoidCallback? onProcessExit;
 
   @override
   State<_WorkspaceTerminalView> createState() => _WorkspaceTerminalViewState();
@@ -1155,9 +1408,14 @@ class _WorkspaceTerminalViewState extends State<_WorkspaceTerminalView>
               _terminal.write(data);
             } else if (type == 'exit') {
               if (mounted) setState(() => _status = 'exited');
-              _terminal.write('\r\n\x1b[90m[Process exited]\x1b[0m\r\n');
+              final code = msg['exitCode'] ?? msg['code'];
+              final codeLabel = code != null ? ' (exit $code)' : '';
+              _terminal.write('\r\n\x1b[90m[Process exited$codeLabel]\x1b[0m\r\n');
+              widget.onProcessExit?.call();
             } else if (type == 'error') {
-              final err = msg['error']?.toString() ?? 'Terminal error';
+              final err = msg['message']?.toString() ??
+                  msg['error']?.toString() ??
+                  'Terminal error';
               if (mounted) {
                 setState(() {
                   _status = 'error';
@@ -1286,6 +1544,40 @@ class _WorkspaceTerminalViewState extends State<_WorkspaceTerminalView>
                 ),
               ),
               const SizedBox(width: 4),
+              InkWell(
+                mouseCursor: SystemMouseCursors.click,
+                onTap: _status == 'ready' ? () => _sendSequence('\x03') : null,
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Text(
+                    'Ctrl+C',
+                    style: TextStyle(
+                      fontFamily: 'JetBrainsMono',
+                      fontSize: 11,
+                      color: _status == 'ready'
+                          ? const Color(0xFFB4B4B4)
+                          : const Color(0xFF5A5A5A),
+                    ),
+                  ),
+                ),
+              ),
+              InkWell(
+                mouseCursor: SystemMouseCursors.click,
+                onTap: () => _terminal.write('\x1b[2J\x1b[3J\x1b[H'),
+                borderRadius: BorderRadius.circular(6),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Text(
+                    'Clear',
+                    style: TextStyle(
+                      fontFamily: 'JetBrainsMono',
+                      fontSize: 11,
+                      color: Color(0xFFB4B4B4),
+                    ),
+                  ),
+                ),
+              ),
               TextButton.icon(
                 onPressed: () {
                   _disconnect();

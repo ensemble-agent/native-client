@@ -145,8 +145,12 @@ class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton>
                 .clamp(140.0, screen.height);
         final preferAbove = widget.followerAnchor.y > 0;
         final flipDown = preferAbove && spaceAbove < 220 && spaceBelow > spaceAbove + 40;
-        final effTargetAnchor = flipDown ? Alignment.bottomRight : widget.targetAnchor;
-        final effFollowerAnchor = flipDown ? Alignment.topRight : widget.followerAnchor;
+        final effTargetAnchor = flipDown
+            ? Alignment(widget.targetAnchor.x, 1.0)
+            : widget.targetAnchor;
+        final effFollowerAnchor = flipDown
+            ? Alignment(widget.followerAnchor.x, -1.0)
+            : widget.followerAnchor;
         final effOffset = Offset(
           widget.offset.dx + extraDx,
           flipDown ? 8.0 : widget.offset.dy,

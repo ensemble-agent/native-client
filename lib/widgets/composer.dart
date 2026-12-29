@@ -65,6 +65,8 @@ class ComposerBox extends StatefulWidget {
     this.focusNode,
     this.onEditLastUserMessage,
     this.markdownAutoFormatEnabled = true,
+    this.contextIndicatorEnabled = true,
+    this.maxUploadSizeMb,
   });
 
   final String input;
@@ -119,6 +121,8 @@ class ComposerBox extends StatefulWidget {
   final FocusNode? focusNode;
   final VoidCallback? onEditLastUserMessage;
   final bool markdownAutoFormatEnabled;
+  final bool contextIndicatorEnabled;
+  final int? maxUploadSizeMb;
 
   @override
   State<ComposerBox> createState() => _ComposerBoxState();
@@ -153,14 +157,22 @@ class _ComposerBoxState extends State<ComposerBox> {
     _hookedFocusNode = node;
     _prevOnKeyEvent = node.onKeyEvent;
     node.onKeyEvent = _handleComposerKeyEvent;
+    node.addListener(_handleFocusChanged);
   }
 
   void _detachFocusKeyHandler() {
     final node = _hookedFocusNode;
     if (node != null) {
+      node.removeListener(_handleFocusChanged);
       node.onKeyEvent = _prevOnKeyEvent;
       _hookedFocusNode = null;
       _prevOnKeyEvent = null;
+    }
+  }
+
+  void _handleFocusChanged() {
+    if (!(_hookedFocusNode?.hasFocus ?? false) && _ctrlHeld && mounted) {
+      setState(() => _ctrlHeld = false);
     }
   }
 
@@ -285,7 +297,13 @@ class _ComposerBoxState extends State<ComposerBox> {
 
   void _submitText(String text, {String deliveryMode = 'steer'}) {
     if (!_canSendText(text)) return;
-    setState(() => _sendLocked = true);
+    if (widget.isRecordingVoice) {
+      widget.onToggleVoiceInput();
+    }
+    setState(() {
+      _sendLocked = true;
+      _ctrlHeld = false;
+    });
     widget.onSend(text, deliveryMode: deliveryMode);
   }
 
@@ -531,6 +549,10 @@ class _ComposerBoxState extends State<ComposerBox> {
                     widget.onInputChanged(next.text);
                     return;
                   }
+                  final composing = _textCtrl.value.composing;
+                  if (composing.isValid && !composing.isCollapsed) {
+                    return;
+                  }
                   if (computeCanSend(_textCtrl.text)) {
                     _submitText(_textCtrl.text, deliveryMode: 'steer');
                   }
@@ -546,6 +568,15 @@ class _ComposerBoxState extends State<ComposerBox> {
                     _textCtrl.text,
                     deliveryMode: widget.isStreaming ? 'queue' : 'steer',
                   );
+                }
+              },
+              const SingleActivator(
+                LogicalKeyboardKey.enter,
+                meta: true,
+                includeRepeats: false,
+              ): () {
+                if (computeCanSend(_textCtrl.text)) {
+                  _submitText(_textCtrl.text, deliveryMode: 'steer');
                 }
               },
             },
@@ -646,8 +677,10 @@ class _ComposerBoxState extends State<ComposerBox> {
                       text.trim().isNotEmpty || hasAnyPendingReady;
                   final canSend =
                       !widget.isSending && !_sendLocked && !hasUploading && hasContent;
-                  final showContext = widget.contextUsage != null;
-                  final showMic = widget.voiceInputEnabled && !widget.isStreaming;
+                  final showContext =
+                      widget.contextIndicatorEnabled && widget.contextUsage != null;
+                  final showMic = widget.voiceInputEnabled &&
+                      (!isCompact || !widget.isStreaming);
                   final showLiveCall = widget.liveVoiceEnabled &&
                       !widget.isStreaming &&
                       (!hasContent || widget.isLiveCallActive);
@@ -2025,21 +2058,81 @@ class _ContextDetailsContent extends StatelessWidget {
             ? const Color(0xFFF59E0B)
             : EnsembleTokens.mint;
 
+    final effectiveSegments = <ContextBreakdownSegment>[];
+    var addedDraft = false;
+    for (final s in usage.segments) {
+      if (draftTokens > 0 && s.key == 'messages') {
+        final nextTok = s.tokens + draftTokens;
+        effectiveSegments.add(
+          ContextBreakdownSegment(
+            key: s.key,
+            label: s.label,
+            tokens: nextTok,
+            percent: ((nextTok / win) * 100).clamp(0.0, 100.0),
+          ),
+        );
+        addedDraft = true;
+      } else {
+        effectiveSegments.add(s);
+      }
+    }
+    if (draftTokens > 0 && !addedDraft) {
+      effectiveSegments.add(
+        ContextBreakdownSegment(
+          key: 'messages',
+          label: 'Draft',
+          tokens: draftTokens,
+          percent: ((draftTokens / win) * 100).clamp(0.0, 100.0),
+        ),
+      );
+    }
+    final isHarness = usage.source.toLowerCase() == 'harness';
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              'Context Window',
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
-                color: popT.text,
+            Expanded(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Context Window',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: popT.text,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: popT.bg,
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(color: popT.border),
+                    ),
+                    child: Text(
+                      isHarness ? 'Harness' : 'Estimated',
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w500,
+                        color: popT.textMuted,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
+            const SizedBox(width: 6),
             Container(
               padding: const EdgeInsets.symmetric(
                 horizontal: 7,
@@ -2063,9 +2156,20 @@ class _ContextDetailsContent extends StatelessWidget {
         ),
         const SizedBox(height: 3),
         Text(
-          '${_formatContextTokens(totalUsed)} / ${_formatContextTokens(win)} tokens${autoCompactEnabled ? ' · Auto-compact at ${usage.thresholdPercent}%' : ''}',
+          '${_formatContextTokens(totalUsed)} / ${_formatContextTokens(win)} tokens${autoCompactEnabled ? ' · Auto-compact at ${usage.thresholdPercent}%' : ' · Auto-compact disabled'}',
           style: TextStyle(fontSize: 11.5, color: popT.textMuted),
         ),
+        if (usage.compactedCount > 0) ...[
+          const SizedBox(height: 2),
+          Text(
+            'Compacted ${usage.compactedCount}×',
+            style: TextStyle(
+              fontSize: 10.5,
+              color: popT.textSecondary,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
         const SizedBox(height: 10),
         // Stacked multi-color progress bar with threshold marker
         LayoutBuilder(
@@ -2073,7 +2177,7 @@ class _ContextDetailsContent extends StatelessWidget {
             final barW = barConstraints.maxWidth;
             final thrX =
                 (usage.thresholdPercent / 100.0).clamp(0.05, 0.98) * barW;
-            final nonEmptySegs = usage.segments
+            final nonEmptySegs = effectiveSegments
                 .where((s) => s.tokens > 0 || s.percent > 0)
                 .toList();
             final rawSegWidths = [
@@ -2143,49 +2247,60 @@ class _ContextDetailsContent extends StatelessWidget {
           },
         ),
         const SizedBox(height: 12),
-        for (final seg in usage.segments)
+        if (effectiveSegments.isEmpty)
           Padding(
-            padding: const EdgeInsets.only(bottom: 5),
-            child: Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: _segmentColor(seg.key),
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    seg.label,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: popT.textSecondary,
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              'No context usage recorded yet.',
+              style: TextStyle(fontSize: 11.5, color: popT.textMuted),
+            ),
+          )
+        else
+          for (final seg in effectiveSegments)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 5),
+              child: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: _segmentColor(seg.key),
+                      shape: BoxShape.circle,
                     ),
                   ),
-                ),
-                Text(
-                  '${_formatContextTokens(seg.tokens)} (${seg.percent}%)',
-                  style: TextStyle(
-                    fontFamily: 'JetBrainsMono',
-                    fontSize: 11,
-                    color: popT.text,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      seg.label,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: popT.textSecondary,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                  Text(
+                    '${_formatContextTokens(seg.tokens)} (${seg.percent.toStringAsFixed(seg.percent % 1 == 0 ? 0 : 1)}%)',
+                    style: TextStyle(
+                      fontFamily: 'JetBrainsMono',
+                      fontSize: 11,
+                      color: popT.text,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-        if (hasConversation && usage.canCompact && !isStreaming) ...[
+        if (hasConversation) ...[
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
-              onPressed: () {
-                onClose();
-                onCompact();
-              },
+              onPressed: (!usage.canCompact || isStreaming || usage.isCompacting)
+                  ? null
+                  : () {
+                      onClose();
+                      onCompact();
+                    },
               style: OutlinedButton.styleFrom(
                 foregroundColor: popT.text,
                 side: BorderSide(color: popT.border),
@@ -2194,14 +2309,25 @@ class _ContextDetailsContent extends StatelessWidget {
                 ),
                 padding: const EdgeInsets.symmetric(vertical: 9),
               ),
-              icon: Icon(
-                LucideIcons.minimize2,
-                size: 13.5,
-                color: popT.text,
-              ),
-              label: const Text(
-                'Compact Context',
-                style: TextStyle(fontSize: 12),
+              icon: usage.isCompacting
+                  ? SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: popT.textSecondary,
+                      ),
+                    )
+                  : Icon(
+                      LucideIcons.minimize2,
+                      size: 13.5,
+                      color: (!usage.canCompact || isStreaming)
+                          ? popT.textMuted
+                          : popT.text,
+                    ),
+              label: Text(
+                usage.isCompacting ? 'Compacting...' : 'Compact Context',
+                style: const TextStyle(fontSize: 12),
               ),
             ),
           ),
@@ -2353,6 +2479,8 @@ class _ChatMcpButton extends StatelessWidget {
     required VoidCallback onReset,
   }) async {
     final t = context.tokens;
+    final localSet = Set<String>.of(effectiveSet);
+    var localCustom = overrideIds != null;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -2360,103 +2488,159 @@ class _ChatMcpButton extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 10, 6),
-                child: Row(
-                  children: [
-                    Icon(LucideIcons.plug, size: 16, color: t.textSecondary),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Chat MCP Servers (${effectiveSet.length}/${servers.length})',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: t.text,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 10, 6),
+                  child: Row(
+                    children: [
+                      Icon(LucideIcons.plug, size: 16, color: t.textSecondary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Chat MCP Servers (${localSet.length}/${servers.length})',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: t.text,
+                          ),
                         ),
                       ),
-                    ),
-                    if (overrideIds != null)
-                      TextButton(
-                        onPressed: () {
-                          onReset();
-                          Navigator.of(ctx).pop();
-                        },
-                        child: const Text(
-                          'Reset',
-                          style: TextStyle(fontSize: 12),
+                      if (localCustom)
+                        TextButton(
+                          onPressed: () {
+                            onReset();
+                            Navigator.of(ctx).pop();
+                          },
+                          child: const Text(
+                            'Reset',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      IconButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: Icon(
+                          LucideIcons.x,
+                          size: 18,
+                          color: t.textSecondary,
                         ),
                       ),
-                    IconButton(
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: Icon(
-                        LucideIcons.x,
-                        size: 18,
-                        color: t.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    overrideIds != null
-                        ? 'Using custom MCP servers for this chat'
-                        : 'Using your default MCP server settings',
-                    style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                    ],
                   ),
                 ),
-              ),
-              Divider(height: 1, color: t.border),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: servers.length,
-                  itemBuilder: (_, idx) {
-                    final srv = servers[idx];
-                    final enabled = effectiveSet.contains(srv.id);
-                    return SwitchListTile(
-                      dense: true,
-                      value: enabled,
-                      onChanged: (_) {
-                        onToggle(srv.id);
-                        Navigator.of(ctx).pop();
-                      },
-                      title: Text(
-                        srv.name,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: t.text,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          localCustom
+                              ? 'Custom MCP servers for this chat'
+                              : 'Using default MCP settings',
+                          style: TextStyle(fontSize: 11.5, color: t.textMuted),
                         ),
                       ),
-                      subtitle: srv.description.isNotEmpty
-                          ? Text(
-                              srv.description,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: t.textMuted,
-                              ),
-                            )
-                          : null,
-                    );
-                  },
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: Size.zero,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                        ),
+                        onPressed: () {
+                          for (final srv in servers) {
+                            if (!localSet.contains(srv.id)) {
+                              localSet.add(srv.id);
+                              onToggle(srv.id);
+                            }
+                          }
+                          setSheetState(() => localCustom = true);
+                        },
+                        child: const Text(
+                          'Enable all',
+                          style: TextStyle(fontSize: 11.5),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: Size.zero,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                        ),
+                        onPressed: () {
+                          for (final srv in servers) {
+                            if (localSet.contains(srv.id)) {
+                              localSet.remove(srv.id);
+                              onToggle(srv.id);
+                            }
+                          }
+                          setSheetState(() => localCustom = true);
+                        },
+                        child: const Text(
+                          'Disable all',
+                          style: TextStyle(fontSize: 11.5),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+                Divider(height: 1, color: t.border),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: servers.length,
+                    itemBuilder: (_, idx) {
+                      final srv = servers[idx];
+                      final enabled = localSet.contains(srv.id);
+                      return SwitchListTile(
+                        dense: true,
+                        value: enabled,
+                        onChanged: (_) {
+                          setSheetState(() {
+                            localCustom = true;
+                            if (localSet.contains(srv.id)) {
+                              localSet.remove(srv.id);
+                            } else {
+                              localSet.add(srv.id);
+                            }
+                          });
+                          onToggle(srv.id);
+                        },
+                        title: Text(
+                          srv.name,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: t.text,
+                          ),
+                        ),
+                        subtitle: srv.description.isNotEmpty
+                            ? Text(
+                                srv.description,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: t.textMuted,
+                                ),
+                              )
+                            : null,
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

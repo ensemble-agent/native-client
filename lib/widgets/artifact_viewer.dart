@@ -20,6 +20,10 @@ class ArtifactViewerPanel extends StatefulWidget {
     required this.onSelectArtifact,
     required this.onRefresh,
     required this.onClose,
+    this.conversationId,
+    this.resolveDownloadUrl,
+    this.fetchBytes,
+    this.onOpenWorkspaceFile,
   });
 
   final ArtifactItem artifact;
@@ -27,9 +31,33 @@ class ArtifactViewerPanel extends StatefulWidget {
   final ValueChanged<ArtifactItem> onSelectArtifact;
   final Future<void> Function(String artifactId) onRefresh;
   final VoidCallback onClose;
+  final String? conversationId;
+  final String Function(String conversationId, String path)? resolveDownloadUrl;
+  final Future<Uint8List> Function(String url)? fetchBytes;
+  final void Function(String path, {int? line})? onOpenWorkspaceFile;
 
   @override
   State<ArtifactViewerPanel> createState() => _ArtifactViewerPanelState();
+}
+
+IconData _artifactIconForType(String type) {
+  switch (type.toLowerCase()) {
+    case 'html':
+      return LucideIcons.globe;
+    case 'svg':
+    case 'image':
+      return LucideIcons.image;
+    case 'mermaid':
+      return LucideIcons.gitBranch;
+    case 'markdown':
+      return LucideIcons.fileText;
+    case 'csv':
+      return LucideIcons.table;
+    case 'react':
+    case 'code':
+    default:
+      return LucideIcons.code2;
+  }
 }
 
 class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
@@ -190,7 +218,11 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
               ),
               child: Row(
                 children: [
-                  Icon(LucideIcons.fileCode2, size: 17, color: t.textSecondary),
+                  Icon(
+                    _artifactIconForType(art.type),
+                    size: 17,
+                    color: t.textSecondary,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: widget.artifacts.length > 1
@@ -302,9 +334,22 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
                       showSelectedIcon: false,
                       style: ButtonStyle(
                         visualDensity: VisualDensity.compact,
+                        mouseCursor: WidgetStateMouseCursor.clickable,
                         textStyle: WidgetStateProperty.all(
                           const TextStyle(fontSize: 11),
                         ),
+                      ),
+                    ),
+                  if (widget.onOpenWorkspaceFile != null &&
+                      art.filePath.trim().isNotEmpty)
+                    IconButton(
+                      tooltip: 'Open in Workspace',
+                      onPressed: () =>
+                          widget.onOpenWorkspaceFile!(art.filePath),
+                      icon: Icon(
+                        LucideIcons.folderOpen,
+                        size: 16,
+                        color: t.textSecondary,
                       ),
                     ),
                   IconButton(
@@ -432,6 +477,10 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
           child: MarkdownRenderer(
             content: art.content,
             enableSelectionArea: true,
+            conversationId: widget.conversationId,
+            resolveDownloadUrl: widget.resolveDownloadUrl,
+            fetchBytes: widget.fetchBytes,
+            onOpenWorkspaceFile: widget.onOpenWorkspaceFile,
           ),
         ),
       );

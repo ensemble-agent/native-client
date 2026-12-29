@@ -28,9 +28,11 @@ class SettingsModal extends StatefulWidget {
     super.key,
     required this.controller,
     this.initialScrollToShortcuts = false,
+    this.initialTab = 0,
   });
   final AppController controller;
   final bool initialScrollToShortcuts;
+  final int initialTab;
 
   @override
   State<SettingsModal> createState() => _SettingsModalState();
@@ -58,6 +60,8 @@ class _SettingsModalState extends State<SettingsModal>
   final TextEditingController _deviceNameCtrl = TextEditingController();
   final FocusNode _deviceNameFocus = FocusNode();
   final TextEditingController _allowlistInputCtrl = TextEditingController();
+  final TextEditingController _modelSearchCtrl = TextEditingController();
+  bool _showHiddenModels = false;
   bool _deviceNameDirty = false;
 
   @override
@@ -72,12 +76,14 @@ class _SettingsModalState extends State<SettingsModal>
     _deviceNameFocus.removeListener(_onDeviceNameFocusChange);
     _deviceNameFocus.dispose();
     _allowlistInputCtrl.dispose();
+    _modelSearchCtrl.dispose();
     super.dispose();
   }
 
   @override
   void initState() {
     super.initState();
+    _tab = widget.initialTab.clamp(0, 4);
     WidgetsBinding.instance.addObserver(this);
     _deviceNameCtrl.text =
         widget.controller.deviceControl.settings.deviceName;
@@ -938,6 +944,46 @@ class _SettingsModalState extends State<SettingsModal>
             ),
             Divider(height: 20, color: t.border),
             _ResponsiveSettingsRow(
+              icon: LucideIcons.sparkles,
+              title: 'Default model (this device)',
+              subtitle: 'Used when starting a new chat here.',
+              trailing: EnsembleThemedDropdown<String>(
+                selectedValue: ctrl.defaultModelId ?? '',
+                minWidth: 210,
+                maxWidth: 260,
+                targetAnchor: Alignment.bottomRight,
+                followerAnchor: Alignment.topRight,
+                offset: const Offset(0, 6),
+                options: [
+                  const ThemedSelectOption<String>(
+                    value: '',
+                    label: 'Use last selected',
+                  ),
+                  for (final m in ctrl.models)
+                    ThemedSelectOption<String>(
+                      value: m.id,
+                      label: m.displayName,
+                    ),
+                ],
+                onSelected: (picked) async {
+                  await ctrl.setDefaultModelId(picked.isEmpty ? null : picked);
+                  if (mounted) setState(() {});
+                },
+                triggerBuilder: (_, toggle, _) {
+                  final defId = ctrl.defaultModelId;
+                  final defLabel = (defId == null || defId.isEmpty)
+                      ? 'Use last selected'
+                      : (ctrl.models
+                              .where((m) => m.id == defId)
+                              .firstOrNull
+                              ?.displayName ??
+                          'Use last selected');
+                  return _buildSelectTrigger(t, defLabel, toggle);
+                },
+              ),
+            ),
+            Divider(height: 20, color: t.border),
+            _ResponsiveSettingsRow(
               icon: LucideIcons.shield,
               title: 'Default permission policy',
               subtitle: 'Default approval mode for new chats.',
@@ -1082,7 +1128,7 @@ class _SettingsModalState extends State<SettingsModal>
               icon: LucideIcons.user,
               label: 'Account',
               value:
-                  '${ctrl.user?.username ?? ''} (${ctrl.user?.email ?? ''})',
+                  '${ctrl.user?.username ?? ''} (${ctrl.user?.email ?? ''})${ctrl.user?.role == 'admin' ? ' · Admin' : ''}',
             ),
             Divider(height: 18, color: t.border),
             _KeyValueRow(
@@ -1183,60 +1229,193 @@ class _SettingsModalState extends State<SettingsModal>
       );
     }
     final list = _allModels ?? const <UserModelOption>[];
+    final hiddenCount = list.where((m) => m.isHidden).length;
+    final q = _modelSearchCtrl.text.trim().toLowerCase();
+    final filtered = list.where((m) {
+      if (!_showHiddenModels && m.isHidden) return false;
+      if (q.isEmpty) return true;
+      final groupLabel = resolveModelProviderGroup(m).label.toLowerCase();
+      return m.displayName.toLowerCase().contains(q) ||
+          (m.description?.toLowerCase().contains(q) ?? false) ||
+          groupLabel.contains(q);
+    }).toList();
+
     return ListView(
       key: const ValueKey('settings-models'),
       controller: _modelsScrollCtrl,
       physics: const FluidClampingScrollPhysics(),
       padding: const EdgeInsets.all(20),
       children: [
-        Text(
-          'Toggle which models appear in the picker.',
-          style: TextStyle(fontSize: 12.5, color: t.textSecondary),
-        ),
-        const SizedBox(height: 12),
-        _SettingsCard(
+        Row(
           children: [
-            for (var i = 0; i < list.length; i++) ...[
-              if (i > 0) Divider(height: 18, color: t.border),
-              Row(
-                children: [
-                  ModelIcon(iconKey: list[i].iconKey, size: 18),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          list[i].displayName,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                            color: t.text,
-                          ),
-                        ),
-                        if (list[i].description?.isNotEmpty == true)
-                          Text(
-                            list[i].description!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11.5, color: t.textMuted),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  _EnsembleSwitch(
-                    value: !list[i].isHidden,
-                    onChanged: (visible) async {
-                      await ctrl.toggleHiddenModel(list[i].id, !visible);
-                      await _loadAllModels();
-                    },
-                  ),
-                ],
+            Expanded(
+              child: Text(
+                'Toggle which models appear in the picker.',
+                style: TextStyle(fontSize: 12.5, color: t.textSecondary),
               ),
-            ],
+            ),
+            if (hiddenCount > 0)
+              TextButton(
+                onPressed: () =>
+                    setState(() => _showHiddenModels = !_showHiddenModels),
+                child: Text(
+                  _showHiddenModels
+                      ? 'Hide hidden'
+                      : 'Show all ($hiddenCount hidden)',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+              ),
           ],
         ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _modelSearchCtrl,
+          onChanged: (_) => setState(() {}),
+          style: TextStyle(fontSize: 13, color: t.text),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Search models or providers...',
+            hintStyle: TextStyle(fontSize: 12.5, color: t.textMuted),
+            prefixIcon: Icon(LucideIcons.search, size: 14, color: t.textMuted),
+            suffixIcon: q.isNotEmpty
+                ? IconButton(
+                    onPressed: () {
+                      _modelSearchCtrl.clear();
+                      setState(() {});
+                    },
+                    icon: Icon(LucideIcons.x, size: 13, color: t.textMuted),
+                  )
+                : null,
+            filled: true,
+            fillColor: t.bg,
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(color: t.border),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(color: t.border),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10),
+              borderSide: BorderSide(color: t.textMuted),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (filtered.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 28),
+            child: Center(
+              child: Text(
+                q.isNotEmpty
+                    ? 'No models match "$q".'
+                    : 'All models are hidden. Tap "Show all" above to restore them.',
+                style: TextStyle(fontSize: 12.5, color: t.textMuted),
+              ),
+            ),
+          )
+        else
+          _SettingsCard(
+            children: [
+              for (var i = 0; i < filtered.length; i++) ...[
+                if (i > 0) Divider(height: 18, color: t.border),
+                Builder(
+                  builder: (_) {
+                    final m = filtered[i];
+                    final groupLabel = resolveModelProviderGroup(m).label;
+                    return Row(
+                      children: [
+                        ModelIcon(iconKey: m.iconKey, size: 18),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 3,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    m.displayName,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: m.isHidden ? t.textMuted : t.text,
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5,
+                                      vertical: 1,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: t.bg,
+                                      borderRadius: BorderRadius.circular(5),
+                                      border: Border.all(color: t.border),
+                                    ),
+                                    child: Text(
+                                      groupLabel,
+                                      style: TextStyle(
+                                        fontSize: 9.5,
+                                        color: t.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                  if (m.maxPermissionPolicy != null &&
+                                      m.maxPermissionPolicy !=
+                                          PermissionPolicy.autoAll)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x1AF59E0B),
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: Text(
+                                        'max: ${m.maxPermissionPolicy!.wire}',
+                                        style: const TextStyle(
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: Color(0xFFF59E0B),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              if (m.description?.isNotEmpty == true)
+                                Text(
+                                  m.description!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: t.textMuted,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        _EnsembleSwitch(
+                          value: !m.isHidden,
+                          onChanged: (visible) async {
+                            await ctrl.toggleHiddenModel(m.id, !visible);
+                            await _loadAllModels();
+                          },
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
       ],
     );
   }
@@ -2331,9 +2510,9 @@ const List<_ShortcutInfo> _kKeyboardShortcuts = [
     ['Ctrl/Cmd', 'V'],
   ),
   _ShortcutInfo(
-    'Submit / send',
-    'Send message or submit edited prompt (Ctrl/Cmd+Enter)',
-    ['Ctrl/Cmd', 'Enter'],
+    'Queue while streaming',
+    'Queue follow-up while agent is running (Ctrl+Enter)',
+    ['Ctrl', 'Enter'],
   ),
   _ShortcutInfo(
     'Open settings',

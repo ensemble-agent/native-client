@@ -2309,48 +2309,69 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                     if (part.type == 'diff')
                       Container(
                         margin: const EdgeInsets.only(bottom: 6),
-                        padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
                           color: t.codeBg,
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: t.border),
                         ),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             if (part.path != null)
-                              Text(
-                                part.path!,
-                                style: TextStyle(
-                                  fontFamily: 'JetBrainsMono',
-                                  fontSize: 10.5,
-                                  color: t.textSecondary,
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  border: Border(
+                                    bottom: BorderSide(color: t.border),
+                                  ),
+                                ),
+                                child: Text(
+                                  part.path!,
+                                  style: TextStyle(
+                                    fontFamily: 'JetBrainsMono',
+                                    fontSize: 10.5,
+                                    color: t.textSecondary,
+                                  ),
                                 ),
                               ),
-                            if (part.oldText != null)
-                              Text(
-                                part.oldText!
-                                    .split('\n')
-                                    .map((l) => '- $l')
-                                    .join('\n'),
-                                style: const TextStyle(
-                                  fontFamily: 'JetBrainsMono',
-                                  fontSize: 11,
-                                  color: Color(0xFFFB7185),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 208),
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.all(10),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (part.oldText != null)
+                                      Text(
+                                        part.oldText!
+                                            .split('\n')
+                                            .map((l) => '- $l')
+                                            .join('\n'),
+                                        style: const TextStyle(
+                                          fontFamily: 'JetBrainsMono',
+                                          fontSize: 11,
+                                          color: Color(0xFFFB7185),
+                                        ),
+                                      ),
+                                    if (part.newText != null)
+                                      Text(
+                                        part.newText!
+                                            .split('\n')
+                                            .map((l) => '+ $l')
+                                            .join('\n'),
+                                        style: const TextStyle(
+                                          fontFamily: 'JetBrainsMono',
+                                          fontSize: 11,
+                                          color: Color(0xFF34D399),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
-                            if (part.newText != null)
-                              Text(
-                                part.newText!
-                                    .split('\n')
-                                    .map((l) => '+ $l')
-                                    .join('\n'),
-                                style: const TextStyle(
-                                  fontFamily: 'JetBrainsMono',
-                                  fontSize: 11,
-                                  color: Color(0xFF34D399),
-                                ),
-                              ),
+                            ),
                           ],
                         ),
                       )
@@ -2392,23 +2413,38 @@ class _ToolCallRowState extends State<_ToolCallRow> {
                             tool.title,
                       )
                     else
-                      Container(
-                        constraints: const BoxConstraints(maxHeight: 200),
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: t.codeBg,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: SingleChildScrollView(
-                          child: Text(
-                            _safePrettyJson(tool.rawOutput),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            'OUTPUT',
                             style: TextStyle(
-                              fontFamily: 'JetBrainsMono',
-                              fontSize: 11.5,
-                              color: t.textSecondary,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.8,
+                              color: t.textMuted,
                             ),
                           ),
-                        ),
+                          const SizedBox(height: 4),
+                          Container(
+                            constraints: const BoxConstraints(maxHeight: 200),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: t.codeBg,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: SingleChildScrollView(
+                              child: Text(
+                                _safePrettyJson(tool.rawOutput),
+                                style: TextStyle(
+                                  fontFamily: 'JetBrainsMono',
+                                  fontSize: 11.5,
+                                  color: t.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                 ],
               ),
@@ -2581,6 +2617,17 @@ class _TaskProgressCardState extends State<_TaskProgressCard> {
                         ),
                       ),
                     ),
+                    if (widget.isStreaming && !allDone) ...[
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 11,
+                        height: 11,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.6,
+                          color: t.textMuted,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
                 Row(
@@ -2656,21 +2703,70 @@ class _TaskProgressCardState extends State<_TaskProgressCard> {
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Text(
-                              step.content,
-                              style: TextStyle(
-                                fontSize: 13,
-                                decoration: step.status == 'completed' ||
-                                        step.status == 'cancelled'
-                                    ? TextDecoration.lineThrough
-                                    : null,
-                                color: step.status == 'completed' ||
-                                        step.status == 'cancelled'
-                                    ? t.textMuted
-                                    : step.status == 'failed'
-                                        ? const Color(0xFFFB7185)
-                                        : t.text,
-                              ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        step.content,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: step.status == 'in_progress'
+                                              ? FontWeight.w600
+                                              : FontWeight.w400,
+                                          decoration:
+                                              step.status == 'completed' ||
+                                                      step.status == 'cancelled'
+                                                  ? TextDecoration.lineThrough
+                                                  : null,
+                                          color: step.status == 'completed' ||
+                                                  step.status == 'cancelled'
+                                              ? t.textMuted
+                                              : step.status == 'failed'
+                                                  ? const Color(0xFFFB7185)
+                                                  : t.text,
+                                        ),
+                                      ),
+                                    ),
+                                    if (step.priority.toLowerCase() == 'high')
+                                      Container(
+                                        margin: const EdgeInsets.only(left: 6),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0x1AF43F5E),
+                                          borderRadius:
+                                              BorderRadius.circular(4),
+                                        ),
+                                        child: const Text(
+                                          'High',
+                                          style: TextStyle(
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFFFB7185),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                if (step.status == 'in_progress' &&
+                                    step.activeForm != null &&
+                                    step.activeForm!.trim().isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 1),
+                                    child: Text(
+                                      step.activeForm!.trim(),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: t.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                         ],
@@ -2698,6 +2794,13 @@ class _TaskProgressCardState extends State<_TaskProgressCard> {
         LucideIcons.circleX,
         size: 14,
         color: Color(0xFFF43F5E),
+      );
+    }
+    if (status == 'cancelled') {
+      return Icon(
+        LucideIcons.circleMinus,
+        size: 14,
+        color: t.textMuted,
       );
     }
     if (status == 'in_progress') {
@@ -2851,6 +2954,26 @@ class _ArtifactCard extends StatelessWidget {
   final bool isActive;
   final VoidCallback onOpen;
 
+  IconData _iconForArtifactType(String type) {
+    switch (type.toLowerCase()) {
+      case 'html':
+        return LucideIcons.globe;
+      case 'svg':
+      case 'image':
+        return LucideIcons.image;
+      case 'mermaid':
+        return LucideIcons.gitBranch;
+      case 'markdown':
+        return LucideIcons.fileText;
+      case 'csv':
+        return LucideIcons.table;
+      case 'react':
+      case 'code':
+      default:
+        return LucideIcons.code2;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
@@ -2858,7 +2981,7 @@ class _ArtifactCard extends StatelessWidget {
       onTap: onOpen,
       scaleDown: 0.99,
       child: Container(
-        constraints: const BoxConstraints(maxWidth: 440),
+        constraints: const BoxConstraints(maxWidth: 448),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
           color: isActive ? t.surface : t.surface.withValues(alpha: 0.55),
@@ -2877,7 +3000,11 @@ class _ArtifactCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: t.border),
               ),
-              child: Icon(LucideIcons.fileCode2, size: 17, color: t.text),
+              child: Icon(
+                _iconForArtifactType(artifact.type),
+                size: 17,
+                color: t.text,
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(

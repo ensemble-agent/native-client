@@ -63,16 +63,22 @@ class StorageService {
       await _prefs.setBool(_keyAssistantConfigured, false);
       return;
     }
+    var storedSecurely = false;
     try {
       await _secure
           .write(key: _keySessionCookie, value: cookie)
           .timeout(const Duration(seconds: 2));
+      storedSecurely = true;
     } catch (e) {
       AppLogger.instance.warn(
         'Secure storage write fallback: ${AppLogger.describeError(e)}',
       );
     }
-    await _prefs.setString(_keySessionCookie, cookie);
+    if (storedSecurely) {
+      await _prefs.remove(_keySessionCookie);
+    } else {
+      await _prefs.setString(_keySessionCookie, cookie);
+    }
     await _prefs.setBool(_keyAssistantConfigured, true);
   }
 
@@ -95,6 +101,20 @@ class StorageService {
 
   Future<void> setSelectedModelId(String id) =>
       _prefs.setString(_keySelectedModelId, id);
+
+  String? getDefaultModelId(String userId) {
+    final val = _prefs.getString('ensemble.defaultModelId.$userId');
+    return (val != null && val.isNotEmpty) ? val : null;
+  }
+
+  Future<void> setDefaultModelId(String userId, String? modelId) async {
+    final key = 'ensemble.defaultModelId.$userId';
+    if (modelId == null || modelId.trim().isEmpty) {
+      await _prefs.remove(key);
+    } else {
+      await _prefs.setString(key, modelId.trim());
+    }
+  }
 
   String? getDefaultPermissionPolicy() =>
       _prefs.getString(_keyDefaultPermissionPolicy);

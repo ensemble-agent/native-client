@@ -9,6 +9,7 @@ import '../models/ensemble_types.dart';
 import '../state/app_controller.dart';
 import '../theme/ensemble_theme.dart';
 import '../widgets/artifact_viewer.dart';
+import '../widgets/browser_viewer.dart';
 import '../widgets/composer.dart';
 import '../widgets/container_progress_banner.dart';
 import '../widgets/device_activity_log.dart';
@@ -53,6 +54,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   late final AnimationController _composerDockCtrl;
   late final AnimationController _messageRevealCtrl;
   ArtifactItem? _lastArtifact;
+  bool _lastRightPanelWasBrowser = false;
   int _lastLaunchNonce = 0;
   WorkspaceFileRequest? _workspaceFileRequest;
   int _workspaceFileNonce = 0;
@@ -68,6 +70,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _approvalDialogScheduled = false;
   bool _approvalDialogPopping = false;
   bool _shareDeviceArmedForNewChat = false;
+  bool _hoveringArtifactResize = false;
+  bool _draggingArtifactResize = false;
+  double _artifactDragStartX = 0.0;
+  double _artifactDragStartPct = 48.0;
 
   @override
   void initState() {
@@ -105,6 +111,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     ctrl.assistantListenable.addListener(_onAssistantChanged);
     ctrl.conversationsListenable.addListener(_onConversationsChanged);
     ctrl.artifactsListenable.addListener(_onArtifactsChanged);
+    ctrl.browserListenable.addListener(_onBrowserChanged);
     ctrl.messagesListenable.addListener(_onMessagesChanged);
     ctrl.deviceControl.addListener(_onDeviceControlChanged);
     _onDeviceControlChanged();
@@ -191,17 +198,46 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _setWorkspaceOpen(false);
       }
       _lastArtifact = activeArt;
+      _lastRightPanelWasBrowser = false;
       if (_artifactCtrl.value < 1.0) {
         _artifactCtrl.animateSpringTo(1.0, spring: EnsembleSprings.sheet);
       }
-    } else if (_artifactCtrl.value > 0.0) {
+    } else if (!ctrl.browserPanelOpen && _artifactCtrl.value > 0.0) {
       _artifactCtrl
           .animateSpringTo(0.0, spring: EnsembleSprings.sheet)
           .whenCompleteOrCancel(() {
         if (mounted &&
             widget.controller.activeArtifact == null &&
+            !widget.controller.browserPanelOpen &&
             _artifactCtrl.value <= 0.001) {
-          setState(() => _lastArtifact = null);
+          setState(() {
+            _lastArtifact = null;
+            _lastRightPanelWasBrowser = false;
+          });
+        }
+      });
+    }
+  }
+
+  void _onBrowserChanged() {
+    final open = ctrl.browserPanelOpen && ctrl.activeConversationId.isNotEmpty;
+    if (open) {
+      if (_workspaceOpen) {
+        _setWorkspaceOpen(false);
+      }
+      _lastRightPanelWasBrowser = true;
+      if (_artifactCtrl.value < 1.0) {
+        _artifactCtrl.animateSpringTo(1.0, spring: EnsembleSprings.sheet);
+      }
+    } else if (ctrl.activeArtifact == null && _artifactCtrl.value > 0.0) {
+      _artifactCtrl
+          .animateSpringTo(0.0, spring: EnsembleSprings.sheet)
+          .whenCompleteOrCancel(() {
+        if (mounted &&
+            widget.controller.activeArtifact == null &&
+            !widget.controller.browserPanelOpen &&
+            _artifactCtrl.value <= 0.001) {
+          setState(() => _lastRightPanelWasBrowser = false);
         }
       });
     }
@@ -331,7 +367,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _setWorkspaceOpen(true);
   }
 
-  void _openSettings({bool scrollToShortcuts = false}) {
+  void _openSettings({bool scrollToShortcuts = false, int initialTab = 0}) {
     final isMobile = MediaQuery.sizeOf(context).width < 640;
     showGeneralDialog<void>(
       context: context,
@@ -348,11 +384,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           ? SettingsModal(
               controller: widget.controller,
               initialScrollToShortcuts: scrollToShortcuts,
+              initialTab: initialTab,
             )
           : Center(
               child: SettingsModal(
                 controller: widget.controller,
                 initialScrollToShortcuts: scrollToShortcuts,
+                initialTab: initialTab,
               ),
             ),
     );
@@ -442,6 +480,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   bool _handleEscapeShortcut() {
     final isDesktop = MediaQuery.sizeOf(context).width >= 768;
+    if (ctrl.browserPanelOpen) {
+      ctrl.closeBrowserPanel();
+      return true;
+    }
     if (ctrl.activeArtifact != null) {
       ctrl.closeArtifact();
       return true;
@@ -506,8 +548,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.keyE) {
-        _editLastUserMessage();
-        return KeyEventResult.handled;
+        final primaryFocus = FocusManager.instance.primaryFocus;
+        final inEditable =
+            primaryFocus?.context?.widget is EditableText;
+        if (!inEditable && !ctrl.isStreaming) {
+          _editLastUserMessage();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
       }
       if (key == LogicalKeyboardKey.bracketLeft ||
           key == LogicalKeyboardKey.braceLeft) {
@@ -662,6 +710,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     ctrl.assistantListenable.removeListener(_onAssistantChanged);
     ctrl.conversationsListenable.removeListener(_onConversationsChanged);
     ctrl.artifactsListenable.removeListener(_onArtifactsChanged);
+    ctrl.browserListenable.removeListener(_onBrowserChanged);
     ctrl.messagesListenable.removeListener(_onMessagesChanged);
     ctrl.deviceControl.removeListener(_onDeviceControlChanged);
     _scrollCtrl.removeListener(_onScroll);
@@ -814,6 +863,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           onLogout: ctrl.logout,
           onClose: () => _setSidebarOpen(false),
           searchOpenNonce: _sidebarSearchNonce,
+          runningConversationIds: ctrl.runningConversationIds,
+          onDiscardNewChatDraft: ctrl.discardNewChatDraft,
         );
       },
     );
@@ -879,82 +930,266 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   ctrl.deviceControl,
                 ]),
                 builder: (_, _) {
-                  final maxAllowedPerm =
-                      ctrl.selectedModel?.maxPermissionPolicy ??
-                          PermissionPolicy.autoAll;
-                  final dc = ctrl.deviceControl;
-                  final activeConvId = ctrl.activeConversationId;
-                  final canShareDevice = dc.settings.enabled &&
-                      dc.registrationError != 'disabled_by_admin';
-                  final isDeviceShared = activeConvId.isNotEmpty
-                      ? dc.isAttached(activeConvId)
-                      : _shareDeviceArmedForNewChat;
-                  return ComposerBox(
-                    focusNode: _composerFocusNode,
-                    onEditLastUserMessage: _editLastUserMessage,
-                    markdownAutoFormatEnabled: ctrl.markdownAutoFormatEnabled,
-                    input: ctrl.composerInput,
-                    inputRevision: ctrl.composerTextRevision,
-                    isStreaming: ctrl.isStreaming,
-                    isSending: ctrl.isSendingPrompt,
-                    fileUploadsEnabled:
-                        ctrl.authStatus?.fileUploadsEnabled ?? true,
-                    voiceInputEnabled:
-                        ctrl.authStatus?.voiceInputEnabled ?? true,
-                    liveVoiceEnabled:
-                        ctrl.authStatus?.liveVoiceEnabled ?? true,
-                    isRecordingVoice: ctrl.isRecordingVoice,
-                    transcribingVoice: ctrl.transcribingVoice,
-                    isLiveCallActive: ctrl.isLiveCallActive,
-                    pendingAttachments: ctrl.pendingAttachments,
-                    permissionPolicy: ctrl.permissionPolicy,
-                    maxPermissionPolicy: maxAllowedPerm,
-                    runtimeState: ctrl.runtimeState,
-                    contextUsage: ctrl.contextUsage,
-                    autoCompactEnabled:
-                        ctrl.authStatus?.autoCompactEnabled ?? true,
-                    hasConversation: activeConvId.isNotEmpty,
-                    canShareDevice: canShareDevice,
-                    isDeviceShared: isDeviceShared,
-                    chatCollaborationEnabled: ctrl.chatCollaborationEnabled,
-                    conversations: ctrl.conversations,
-                    activeConversationId: activeConvId,
-                    referencedChatIds: ctrl.referencedChatIds,
-                    onAddReferencedChat: ctrl.addReferencedChat,
-                    onToggleReferencedChat: ctrl.toggleReferencedChat,
-                    onRemoveReferencedChat: ctrl.removeReferencedChat,
-                    customMcpEnabled: ctrl.customMcpEnabled,
-                    userMcpServers: ctrl.userMcpServers,
-                    chatMcpOverride: ctrl.chatMcpOverride,
-                    effectiveChatMcpSet: ctrl.effectiveChatMcpSet,
-                    onToggleChatMcpServer: ctrl.toggleChatMcpServer,
-                    onResetChatMcpServers: ctrl.resetChatMcpServers,
-                    onToggleShareDevice: () {
-                      if (activeConvId.isEmpty) {
-                        final nextArmed = !_shareDeviceArmedForNewChat;
-                        setState(() => _shareDeviceArmedForNewChat = nextArmed);
-                        if (nextArmed && !dc.registered) {
-                          unawaited(dc.updateSettings(dc.settings));
-                        }
-                        return;
-                      }
-                      final nextAttached = !isDeviceShared;
-                      if (nextAttached && !dc.registered) {
-                        unawaited(dc.updateSettings(dc.settings));
-                      }
-                      unawaited(dc.setAttached(activeConvId, nextAttached));
-                    },
-                    onInputChanged: ctrl.setComposerInput,
-                    onSend: (text, {deliveryMode = 'steer'}) =>
-                        ctrl.sendPrompt(text, deliveryMode: deliveryMode),
-                    onCancelTurn: ctrl.cancelTurn,
-                    onChangePermissionPolicy: ctrl.setPermissionPolicy,
-                    onChangeMode: ctrl.setSessionMode,
-                    onAttachBytes: ctrl.stageAttachmentBytes,
-                    onRemoveAttachment: ctrl.removePendingAttachment,
-                    onCompactContext: ctrl.compactActiveConversation,
-                    onToggleVoiceInput: ctrl.toggleVoiceDictation,
-                    onToggleLiveCall: ctrl.toggleLiveVoiceCall,
+                  final queued = ctrl.queuedPrompts;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (queued.isNotEmpty)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                          decoration: BoxDecoration(
+                            color: t.surface.withValues(alpha: 0.9),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: t.border),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(
+                                    LucideIcons.listPlus,
+                                    size: 13.5,
+                                    color: EnsembleTokens.mint,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Queued prompts (${queued.length})',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: t.textSecondary,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    'Runs next',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: t.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxHeight: 120),
+                                child: ListView.separated(
+                                  shrinkWrap: true,
+                                  itemCount: queued.length,
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(height: 4),
+                                  itemBuilder: (_, idx) {
+                                    final item = queued[idx];
+                                    return Container(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        10,
+                                        5,
+                                        6,
+                                        5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: t.bg.withValues(alpha: 0.75),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: t.border),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Text(
+                                            '#${idx + 1}',
+                                            style: TextStyle(
+                                              fontFamily: 'JetBrainsMono',
+                                              fontSize: 10.5,
+                                              color: t.textMuted,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              item.content,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: t.text,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Tooltip(
+                                            message: ctrl.isStreaming
+                                                ? 'Interrupt & steer now'
+                                                : 'Run now',
+                                            child: InkWell(
+                                              onTap: () => ctrl.runQueuedPrompt(
+                                                item.id,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(7),
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 7,
+                                                  vertical: 3,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  border: Border.all(
+                                                    color: t.border,
+                                                  ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(7),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      LucideIcons
+                                                          .cornerDownRight,
+                                                      size: 11.5,
+                                                      color: t.textSecondary,
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    Text(
+                                                      'Steer',
+                                                      style: TextStyle(
+                                                        fontSize: 10.5,
+                                                        fontWeight:
+                                                            FontWeight.w500,
+                                                        color: t.textSecondary,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Tooltip(
+                                            message: 'Remove from queue',
+                                            child: InkWell(
+                                              onTap: () => ctrl
+                                                  .cancelQueuedPrompt(item.id),
+                                              borderRadius:
+                                                  BorderRadius.circular(7),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.all(4),
+                                                child: Icon(
+                                                  LucideIcons.x,
+                                                  size: 12.5,
+                                                  color: t.textMuted,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      Builder(
+                        builder: (_) {
+                          final maxAllowedPerm =
+                              ctrl.selectedModel?.maxPermissionPolicy ??
+                                  PermissionPolicy.autoAll;
+                          final dc = ctrl.deviceControl;
+                          final activeConvId = ctrl.activeConversationId;
+                          final canShareDevice = dc.settings.enabled &&
+                              dc.registrationError != 'disabled_by_admin';
+                          final isDeviceShared = activeConvId.isNotEmpty
+                              ? dc.isAttached(activeConvId)
+                              : _shareDeviceArmedForNewChat;
+                          return ComposerBox(
+                            focusNode: _composerFocusNode,
+                            onEditLastUserMessage: _editLastUserMessage,
+                            markdownAutoFormatEnabled:
+                                ctrl.markdownAutoFormatEnabled,
+                            input: ctrl.composerInput,
+                            inputRevision: ctrl.composerTextRevision,
+                            isStreaming: ctrl.isStreaming,
+                            isSending: ctrl.isSendingPrompt,
+                            fileUploadsEnabled:
+                                ctrl.authStatus?.fileUploadsEnabled ?? true,
+                            voiceInputEnabled:
+                                ctrl.authStatus?.voiceInputEnabled ?? true,
+                            liveVoiceEnabled:
+                                ctrl.authStatus?.liveVoiceEnabled ?? true,
+                            contextIndicatorEnabled:
+                                ctrl.authStatus?.contextIndicatorEnabled ??
+                                    true,
+                            maxUploadSizeMb: ctrl.authStatus?.maxUploadSizeMb,
+                            isRecordingVoice: ctrl.isRecordingVoice,
+                            transcribingVoice: ctrl.transcribingVoice,
+                            isLiveCallActive: ctrl.isLiveCallActive,
+                            pendingAttachments: ctrl.pendingAttachments,
+                            permissionPolicy: ctrl.permissionPolicy,
+                            maxPermissionPolicy: maxAllowedPerm,
+                            runtimeState: ctrl.runtimeState,
+                            contextUsage: ctrl.contextUsage,
+                            autoCompactEnabled:
+                                ctrl.authStatus?.autoCompactEnabled ?? true,
+                            hasConversation: activeConvId.isNotEmpty,
+                            canShareDevice: canShareDevice,
+                            isDeviceShared: isDeviceShared,
+                            chatCollaborationEnabled:
+                                ctrl.chatCollaborationEnabled,
+                            conversations: ctrl.conversations,
+                            activeConversationId: activeConvId,
+                            referencedChatIds: ctrl.referencedChatIds,
+                            onAddReferencedChat: ctrl.addReferencedChat,
+                            onToggleReferencedChat: ctrl.toggleReferencedChat,
+                            onRemoveReferencedChat: ctrl.removeReferencedChat,
+                            customMcpEnabled: ctrl.customMcpEnabled,
+                            userMcpServers: ctrl.userMcpServers,
+                            chatMcpOverride: ctrl.chatMcpOverride,
+                            effectiveChatMcpSet: ctrl.effectiveChatMcpSet,
+                            onToggleChatMcpServer: ctrl.toggleChatMcpServer,
+                            onResetChatMcpServers: ctrl.resetChatMcpServers,
+                            onToggleShareDevice: () {
+                              if (activeConvId.isEmpty) {
+                                final nextArmed = !_shareDeviceArmedForNewChat;
+                                setState(
+                                  () => _shareDeviceArmedForNewChat = nextArmed,
+                                );
+                                if (nextArmed && !dc.registered) {
+                                  unawaited(dc.updateSettings(dc.settings));
+                                }
+                                return;
+                              }
+                              final nextAttached = !isDeviceShared;
+                              if (nextAttached && !dc.registered) {
+                                unawaited(dc.updateSettings(dc.settings));
+                              }
+                              unawaited(
+                                dc.setAttached(activeConvId, nextAttached),
+                              );
+                            },
+                            onInputChanged: ctrl.setComposerInput,
+                            onSend: (text, {deliveryMode = 'steer'}) =>
+                                ctrl.sendPrompt(
+                                  text,
+                                  deliveryMode: deliveryMode,
+                                ),
+                            onCancelTurn: ctrl.cancelTurn,
+                            onChangePermissionPolicy: ctrl.setPermissionPolicy,
+                            onChangeMode: ctrl.setSessionMode,
+                            onAttachBytes: ctrl.stageAttachmentBytes,
+                            onRemoveAttachment: ctrl.removePendingAttachment,
+                            onCompactContext: ctrl.compactActiveConversation,
+                            onToggleVoiceInput: ctrl.toggleVoiceDictation,
+                            onToggleLiveCall: ctrl.toggleLiveVoiceCall,
+                          );
+                        },
+                      ),
+                    ],
                   );
                 },
               ),
@@ -978,6 +1213,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 ctrl.runtimeListenable,
                 ctrl.conversationsListenable,
                 ctrl.artifactsListenable,
+                ctrl.browserListenable,
                 ctrl.authListenable,
               ]),
               builder: (context, _) {
@@ -990,10 +1226,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     containerStatus == 'starting' ||
                     containerStatus == 'initializing';
                 final activeArtifact = ctrl.activeArtifact;
+                final showBrowserControl = ctrl.browserEnabledByAdmin &&
+                    ctrl.activeConversationId.isNotEmpty;
+                final browserState = ctrl.browserState;
+                final browserRunning = browserState?.isRunning == true;
+                final browserAgentActive = browserState?.agentActive == true;
+                final browserOpen = ctrl.browserPanelOpen;
+                final showArtifactsControl =
+                    (ctrl.authStatus?.artifactsEnabled ?? true) &&
+                        ctrl.artifacts.isNotEmpty;
 
                 return Container(
                   height: 56,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
                     border: isDesktop
                         ? null
@@ -1002,27 +1247,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   child: Row(
                     children: [
                       if (showLeftMenuButton) ...[
-                        IconButton(
+                        _HeaderIconButton(
                           tooltip: 'Open sidebar',
                           onPressed: () => _setSidebarOpen(true),
-                          icon: Icon(
-                            LucideIcons.panelLeft,
-                            size: 20,
-                            color: t.textSecondary,
-                          ),
+                          icon: LucideIcons.panelLeft,
                         ),
+                        const SizedBox(width: 2),
                         if (isDesktop)
-                          IconButton(
+                          _HeaderIconButton(
                             tooltip: 'New chat',
                             onPressed: () {
                               _setWorkspaceOpen(false);
                               ctrl.startNewChat();
                             },
-                            icon: Icon(
-                              LucideIcons.squarePen,
-                              size: 18,
-                              color: t.textSecondary,
-                            ),
+                            icon: LucideIcons.squarePen,
                           ),
                       ],
                       Expanded(
@@ -1037,85 +1275,211 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                     true,
                             onSelectModel: ctrl.selectModel,
                             onSelectThinkingLevel: ctrl.selectThinkingLevel,
-                            onManageVisibility: _openSettings,
+                            onManageVisibility: () =>
+                                _openSettings(initialTab: 1),
                           ),
                         ),
                       ),
-                      if (!isDesktop)
-                        IconButton(
-                          tooltip: 'New chat',
-                          onPressed: () {
-                            _setWorkspaceOpen(false);
-                            ctrl.startNewChat();
-                          },
-                          icon: Icon(
-                            LucideIcons.squarePen,
-                            size: 18,
-                            color: t.textSecondary,
-                          ),
-                        ),
-                      if (ctrl.chatSharingEnabled && activeConv != null)
-                        IconButton(
-                          tooltip: 'Share chat',
-                          onPressed: () => showShareDialog(
-                            context,
-                            controller: ctrl,
-                            conversation: activeConv,
-                          ),
-                          icon: Icon(
-                            LucideIcons.share2,
-                            size: 17.5,
+                      if (isDesktop) ...[
+                        if (ctrl.chatSharingEnabled && activeConv != null) ...[
+                          _HeaderIconButton(
+                            tooltip: 'Share chat',
+                            onPressed: () => showShareDialog(
+                              context,
+                              controller: ctrl,
+                              conversation: activeConv,
+                            ),
+                            icon: LucideIcons.share2,
                             color: (activeConv.shareToken?.isNotEmpty ?? false)
                                 ? EnsembleTokens.cyan
                                 : t.textSecondary,
                           ),
-                        ),
-                      if ((ctrl.authStatus?.artifactsEnabled ?? true) &&
-                          ctrl.artifacts.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 2),
-                          child: TextButton.icon(
+                          const SizedBox(width: 4),
+                        ],
+                        if (showArtifactsControl) ...[
+                          _HeaderChipButton(
+                            tooltip: 'Artifacts (${ctrl.artifacts.length})',
+                            active: activeArtifact != null && !browserOpen,
                             onPressed: () {
-                              if (activeArtifact != null) {
+                              if (activeArtifact != null && !browserOpen) {
                                 ctrl.closeArtifact();
                               } else {
                                 ctrl.openArtifact(ctrl.artifacts.first);
                               }
                             },
-                            style: TextButton.styleFrom(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 8),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              backgroundColor: activeArtifact != null
-                                  ? t.surface
-                                  : Colors.transparent,
-                              foregroundColor: activeArtifact != null
-                                  ? t.text
-                                  : t.textSecondary,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
+                            icon: LucideIcons.sparkles,
+                            label: 'Artifacts (${ctrl.artifacts.length})',
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        if (showBrowserControl) ...[
+                          _HeaderChipButton(
+                            tooltip: 'Browser',
+                            active: browserOpen,
+                            onPressed: ctrl.toggleBrowserPanel,
+                            icon: LucideIcons.globe,
+                            label: 'Browser',
+                            dotColor: browserAgentActive
+                                ? const Color(0xFF38BDF8)
+                                : browserRunning
+                                    ? EnsembleTokens.mint
+                                    : null,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        if (containerActive)
+                          _HeaderIconButton(
+                            tooltip: 'End chat container',
+                            onPressed: _confirmEndChat,
+                            icon: LucideIcons.power,
+                          ),
+                      ] else ...[
+                        _HeaderIconButton(
+                          tooltip: 'New chat',
+                          onPressed: () {
+                            _setWorkspaceOpen(false);
+                            ctrl.startNewChat();
+                          },
+                          icon: LucideIcons.squarePen,
+                        ),
+                        if (showArtifactsControl) ...[
+                          const SizedBox(width: 2),
+                          _HeaderIconButton(
+                            tooltip: 'Artifacts (${ctrl.artifacts.length})',
+                            active: activeArtifact != null && !browserOpen,
+                            badgeCount: ctrl.artifacts.length,
+                            onPressed: () {
+                              if (activeArtifact != null && !browserOpen) {
+                                ctrl.closeArtifact();
+                              } else {
+                                ctrl.openArtifact(ctrl.artifacts.first);
+                              }
+                            },
+                            icon: LucideIcons.sparkles,
+                          ),
+                        ],
+                        if (ctrl.chatSharingEnabled && activeConv != null) ...[
+                          const SizedBox(width: 2),
+                          _HeaderIconButton(
+                            tooltip: 'Share chat',
+                            onPressed: () => showShareDialog(
+                              context,
+                              controller: ctrl,
+                              conversation: activeConv,
+                            ),
+                            icon: LucideIcons.share2,
+                            color: (activeConv.shareToken?.isNotEmpty ?? false)
+                                ? EnsembleTokens.cyan
+                                : t.textSecondary,
+                          ),
+                        ],
+                        if (showBrowserControl || containerActive) ...[
+                          const SizedBox(width: 2),
+                          PopupMenuButton<String>(
+                            tooltip: 'More actions',
+                            color: t.popover,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: BorderSide(color: t.border),
+                            ),
+                            onSelected: (val) {
+                              if (val == 'browser') {
+                                ctrl.toggleBrowserPanel();
+                              } else if (val == 'end') {
+                                _confirmEndChat();
+                              }
+                            },
+                            itemBuilder: (_) => [
+                              if (showBrowserControl)
+                                PopupMenuItem<String>(
+                                  value: 'browser',
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        LucideIcons.globe,
+                                        size: 16,
+                                        color: t.textSecondary,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          'Browser',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w500,
+                                            color: t.text,
+                                          ),
+                                        ),
+                                      ),
+                                      if (browserAgentActive || browserRunning)
+                                        Container(
+                                          width: 7,
+                                          height: 7,
+                                          decoration: BoxDecoration(
+                                            color: browserAgentActive
+                                                ? const Color(0xFF38BDF8)
+                                                : EnsembleTokens.mint,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              if (containerActive)
+                                const PopupMenuItem<String>(
+                                  value: 'end',
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        LucideIcons.power,
+                                        size: 16,
+                                        color: Color(0xFFFB7185),
+                                      ),
+                                      SizedBox(width: 10),
+                                      Text(
+                                        'End chat container',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500,
+                                          color: Color(0xFFFB7185),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                            child: SizedBox(
+                              width: 36,
+                              height: 36,
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  Icon(
+                                    LucideIcons.ellipsis,
+                                    size: 18,
+                                    color: t.textSecondary,
+                                  ),
+                                  if (browserAgentActive || browserRunning)
+                                    Positioned(
+                                      top: 7,
+                                      right: 7,
+                                      child: Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          color: browserAgentActive
+                                              ? const Color(0xFF38BDF8)
+                                              : EnsembleTokens.mint,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
-                            icon: const Icon(LucideIcons.sparkles, size: 15),
-                            label: Text(
-                              isDesktop
-                                  ? 'Artifacts (${ctrl.artifacts.length})'
-                                  : '${ctrl.artifacts.length}',
-                              style: const TextStyle(fontSize: 12.5),
-                            ),
                           ),
-                        ),
-                      if (containerActive)
-                        IconButton(
-                          tooltip: 'End chat container',
-                          onPressed: _confirmEndChat,
-                          icon: Icon(
-                            LucideIcons.power,
-                            size: 17,
-                            color: t.textSecondary,
-                          ),
-                        ),
+                        ],
+                      ],
                     ],
                   ),
                 );
@@ -1145,7 +1509,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   child: Padding(
                     padding: const EdgeInsets.only(bottom: 6),
                     child: Text(
-                      'Container stopped — files persist. Send a message to resume.',
+                      'Chat container stopped — workspace files persist across sessions. Send a message to resume.',
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 11.5, color: t.textMuted),
                     ),
@@ -1254,8 +1618,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                                 tasksEnabled: ctrl.authStatus
                                                         ?.tasksEnabled ??
                                                     true,
-                                                resolveDownloadUrl:
-                                                    ctrl.workspaceDownloadUrl,
+                                                resolveDownloadUrl: (cid, p) =>
+                                                    ctrl.workspaceDownloadUrl(
+                                                      cid,
+                                                      p,
+                                                      inline: true,
+                                                    ),
                                                 fetchBytes: ctrl
                                                     .downloadAuthenticatedBytes,
                                                 downloadToFile:
@@ -1442,37 +1810,62 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 valueListenable: ctrl.toastNotifier,
                 builder: (_, toast, _) {
                   if (toast == null) return const SizedBox.shrink();
+                  final isError = toast.toLowerCase().contains('fail') ||
+                      toast.toLowerCase().contains('error') ||
+                      toast.toLowerCase().contains('exceed');
                   return Positioned(
                     top: 12,
-                    left: 0,
-                    right: 0,
-                    child: Center(
-                      child: SpringEntrance(
-                        offsetY: -10,
-                        duration: const Duration(milliseconds: 220),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: t.popover,
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: t.border),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x33000000),
-                                blurRadius: 16,
-                                offset: Offset(0, 6),
-                              ),
-                            ],
-                          ),
-                          child: Text(
-                            toast,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
-                              color: t.text,
+                    left: 16,
+                    right: 16,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Center(
+                        child: SpringEntrance(
+                          offsetY: -10,
+                          duration: const Duration(milliseconds: 220),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: t.popover.withValues(alpha: 0.96),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: t.border),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x33000000),
+                                  blurRadius: 16,
+                                  offset: Offset(0, 6),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  isError
+                                      ? LucideIcons.info
+                                      : LucideIcons.circleCheck,
+                                  size: 14.5,
+                                  color: isError
+                                      ? const Color(0xFFF59E0B)
+                                      : EnsembleTokens.mint,
+                                ),
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(
+                                    toast,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: t.text,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -1545,6 +1938,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           conversationId: convId,
                           apiClient: ctrl.apiClient,
                           requestedFile: _workspaceFileRequest,
+                          maxUploadSizeMb: ctrl.authStatus?.maxUploadSizeMb,
+                          onShowToast: ctrl.showToast,
                           onClose: () => _setWorkspaceOpen(false),
                           onArtifactPresented: (art) {
                             ctrl.openArtifact(art);
@@ -1560,20 +1955,29 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           ListenableBuilder(
             listenable: Listenable.merge([
               ctrl.artifactsListenable,
+              ctrl.browserListenable,
               ctrl.artifactWidthPctNotifier,
             ]),
             builder: (_, _) {
               final activeArtifact = ctrl.activeArtifact;
+              final browserOpen =
+                  ctrl.browserPanelOpen && ctrl.activeConversationId.isNotEmpty;
+              final showBrowser = browserOpen ||
+                  (activeArtifact == null && _lastRightPanelWasBrowser);
+              final anyOpen = activeArtifact != null || browserOpen;
               return AnimatedBuilder(
                 animation: _artifactCtrl,
                 builder: (_, _) {
                   final art = activeArtifact ?? _lastArtifact;
                   final v = _artifactCtrl.value.clamp(0.0, 1.0);
-                  if (art == null || (v <= 0.001 && activeArtifact == null)) {
+                  if ((!showBrowser && art == null) ||
+                      (v <= 0.001 && !anyOpen)) {
                     return const SizedBox.shrink();
                   }
-                  final panelW =
-                      max(320.0, screenWidth * (ctrl.artifactWidthPct / 100.0));
+                  final panelW = max(
+                    320.0,
+                    screenWidth * (ctrl.artifactWidthPct / 100.0),
+                  );
                   return ClipRect(
                     child: Align(
                       alignment: Alignment.centerLeft,
@@ -1584,12 +1988,115 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           opacity: v,
                           child: SizedBox(
                             width: panelW,
-                            child: ArtifactViewerPanel(
-                              artifact: art,
-                              artifacts: ctrl.artifacts,
-                              onSelectArtifact: ctrl.openArtifact,
-                              onRefresh: ctrl.refreshArtifact,
-                              onClose: ctrl.closeArtifact,
+                            child: Stack(
+                              children: [
+                                if (showBrowser &&
+                                    ctrl.activeConversationId.isNotEmpty)
+                                  BrowserViewerPanel(
+                                    conversationId: ctrl.activeConversationId,
+                                    state: ctrl.browserState ??
+                                        BrowserSessionState.stopped(
+                                          ctrl.activeConversationId,
+                                        ),
+                                    apiClient: ctrl.apiClient,
+                                    onStart: ctrl.startBrowserSession,
+                                    onStop: ctrl.stopBrowserSession,
+                                    onClose: ctrl.closeBrowserPanel,
+                                  )
+                                else if (art != null)
+                                  ArtifactViewerPanel(
+                                    artifact: art,
+                                    artifacts: ctrl.artifacts,
+                                    onSelectArtifact: ctrl.openArtifact,
+                                    onRefresh: ctrl.refreshArtifact,
+                                    onClose: ctrl.closeArtifact,
+                                    conversationId: ctrl.activeConversationId,
+                                    resolveDownloadUrl: (cid, p) =>
+                                        ctrl.workspaceDownloadUrl(
+                                          cid,
+                                          p,
+                                          inline: true,
+                                        ),
+                                    fetchBytes: ctrl.downloadAuthenticatedBytes,
+                                    onOpenWorkspaceFile: _openWorkspaceFile,
+                                  ),
+                                Positioned(
+                                  top: 0,
+                                  bottom: 0,
+                                  left: 0,
+                                  width: 8,
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.resizeColumn,
+                                    onEnter: (_) => setState(
+                                      () => _hoveringArtifactResize = true,
+                                    ),
+                                    onExit: (_) => setState(
+                                      () => _hoveringArtifactResize = false,
+                                    ),
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.translucent,
+                                      onHorizontalDragStart: (d) {
+                                        _artifactDragStartX =
+                                            d.globalPosition.dx;
+                                        _artifactDragStartPct =
+                                            ctrl.artifactWidthPct;
+                                        setState(
+                                          () => _draggingArtifactResize = true,
+                                        );
+                                      },
+                                      onHorizontalDragUpdate: (d) {
+                                        final deltaPct =
+                                            ((_artifactDragStartX -
+                                                        d.globalPosition.dx) /
+                                                    max(1.0, screenWidth)) *
+                                                100.0;
+                                        ctrl.setArtifactWidthPct(
+                                          _artifactDragStartPct + deltaPct,
+                                        );
+                                      },
+                                      onHorizontalDragEnd: (_) {
+                                        setState(
+                                          () => _draggingArtifactResize = false,
+                                        );
+                                        ctrl.persistArtifactWidthPct();
+                                      },
+                                      onHorizontalDragCancel: () {
+                                        setState(
+                                          () => _draggingArtifactResize = false,
+                                        );
+                                        ctrl.persistArtifactWidthPct();
+                                      },
+                                      onDoubleTap: () {
+                                        ctrl.setArtifactWidthPct(
+                                          48.0,
+                                          persist: true,
+                                        );
+                                      },
+                                      child: Center(
+                                        child: AnimatedContainer(
+                                          duration: const Duration(
+                                            milliseconds: 140,
+                                          ),
+                                          width: _draggingArtifactResize ? 3 : 2,
+                                          height:
+                                              _draggingArtifactResize ? 56 : 36,
+                                          decoration: BoxDecoration(
+                                            color: _draggingArtifactResize
+                                                ? t.text
+                                                : _hoveringArtifactResize
+                                                    ? t.textMuted.withValues(
+                                                        alpha: 0.6,
+                                                      )
+                                                    : Colors.transparent,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -1610,11 +2117,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               ctrl.sidebarWidthNotifier,
               ctrl.conversationsListenable,
               ctrl.artifactsListenable,
+              ctrl.browserListenable,
             ]),
             builder: (context, _) {
               final drawerW =
                   min(max(ctrl.sidebarWidth, 280.0), screenWidth * 0.84);
               final activeArtifact = ctrl.activeArtifact;
+              final browserOpen =
+                  ctrl.browserPanelOpen && ctrl.activeConversationId.isNotEmpty;
               return Stack(
                 children: [
                   // Anywhere horizontal swipe opens sidebar cleanly
@@ -1623,6 +2133,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     onHorizontalDragUpdate: (details) {
                       if (_sidebarOpen ||
                           activeArtifact != null ||
+                          browserOpen ||
                           _workspaceOpen) {
                         return;
                       }
@@ -1634,6 +2145,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     onHorizontalDragEnd: (details) {
                       if (_sidebarOpen ||
                           activeArtifact != null ||
+                          browserOpen ||
                           _workspaceOpen) {
                         return;
                       }
@@ -1733,6 +2245,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                     conversationId: ctrl.activeConversationId,
                                     apiClient: ctrl.apiClient,
                                     requestedFile: _workspaceFileRequest,
+                                    maxUploadSizeMb:
+                                        ctrl.authStatus?.maxUploadSizeMb,
+                                    onShowToast: ctrl.showToast,
                                     onClose: () => _setWorkspaceOpen(false),
                                     onArtifactPresented: (art) {
                                       ctrl.openArtifact(art);
@@ -1753,22 +2268,50 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     animation: _artifactCtrl,
                     builder: (_, _) {
                       final art = activeArtifact ?? _lastArtifact;
+                      final showBrowser = browserOpen ||
+                          (activeArtifact == null && _lastRightPanelWasBrowser);
+                      final anyOpen = activeArtifact != null || browserOpen;
                       final v = _artifactCtrl.value;
-                      if (art == null ||
-                          (v <= 0.001 && activeArtifact == null)) {
+                      if ((!showBrowser && art == null) ||
+                          (v <= 0.001 && !anyOpen)) {
                         return const SizedBox.shrink();
                       }
                       return Positioned.fill(
                         child: IgnorePointer(
-                          ignoring: activeArtifact == null,
+                          ignoring: !anyOpen,
                           child: Transform.translate(
                             offset: Offset(screenWidth * (1.0 - v), 0),
-                            child: ArtifactViewerPanel(
-                              artifact: art,
-                              artifacts: ctrl.artifacts,
-                              onSelectArtifact: ctrl.openArtifact,
-                              onRefresh: ctrl.refreshArtifact,
-                              onClose: ctrl.closeArtifact,
+                            child: SafeArea(
+                              child: (showBrowser &&
+                                      ctrl.activeConversationId.isNotEmpty)
+                                  ? BrowserViewerPanel(
+                                      conversationId: ctrl.activeConversationId,
+                                      state: ctrl.browserState ??
+                                          BrowserSessionState.stopped(
+                                            ctrl.activeConversationId,
+                                          ),
+                                      apiClient: ctrl.apiClient,
+                                      onStart: ctrl.startBrowserSession,
+                                      onStop: ctrl.stopBrowserSession,
+                                      onClose: ctrl.closeBrowserPanel,
+                                    )
+                                  : ArtifactViewerPanel(
+                                      artifact: art!,
+                                      artifacts: ctrl.artifacts,
+                                      onSelectArtifact: ctrl.openArtifact,
+                                      onRefresh: ctrl.refreshArtifact,
+                                      onClose: ctrl.closeArtifact,
+                                      conversationId: ctrl.activeConversationId,
+                                      resolveDownloadUrl: (cid, p) =>
+                                          ctrl.workspaceDownloadUrl(
+                                            cid,
+                                            p,
+                                            inline: true,
+                                          ),
+                                      fetchBytes:
+                                          ctrl.downloadAuthenticatedBytes,
+                                      onOpenWorkspaceFile: _openWorkspaceFile,
+                                    ),
                             ),
                           ),
                         ),
@@ -2014,4 +2557,142 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
   @override
   bool shouldRelayout(covariant _ChatBodyLayoutDelegate oldDelegate) =>
       oldDelegate.dockProgress != dockProgress;
+}
+
+class _HeaderIconButton extends StatelessWidget {
+  const _HeaderIconButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    this.active = false,
+    this.color,
+    this.badgeCount,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+  final bool active;
+  final Color? color;
+  final int? badgeCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final fg = color ?? (active ? t.text : t.textSecondary);
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        mouseCursor: SystemMouseCursors.click,
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(10),
+        hoverColor: t.surface.withValues(alpha: 0.9),
+        child: Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: active ? t.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Icon(icon, size: 17.5, color: fg),
+              if (badgeCount != null && badgeCount! > 0)
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: Container(
+                    constraints: const BoxConstraints(minWidth: 15, minHeight: 15),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    decoration: BoxDecoration(
+                      color: t.text,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Center(
+                      child: Text(
+                        '$badgeCount',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          height: 1.1,
+                          fontWeight: FontWeight.w600,
+                          color: t.bg,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeaderChipButton extends StatelessWidget {
+  const _HeaderChipButton({
+    required this.tooltip,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.active = false,
+    this.dotColor,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+  final bool active;
+  final Color? dotColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final fg = active ? t.text : t.textSecondary;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        mouseCursor: SystemMouseCursors.click,
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(10),
+        hoverColor: t.surface.withValues(alpha: 0.9),
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: active ? t.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15.5, color: fg),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: fg,
+                ),
+              ),
+              if (dotColor != null) ...[
+                const SizedBox(width: 6),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -38,7 +38,7 @@ class ModelPickerTrigger extends StatelessWidget {
   ThinkingLevel? get _effectiveThinking {
     final s = _selected;
     if (s == null) return null;
-    final levels = s.thinkingLevels ?? const <ThinkingLevel>[];
+    final levels = sortThinkingLevels(s.thinkingLevels ?? const <ThinkingLevel>[]);
     if (levels.isEmpty) return null;
     if (thinkingLevel != null && levels.contains(thinkingLevel)) {
       return thinkingLevel;
@@ -226,7 +226,7 @@ class ModelPickerTrigger extends StatelessWidget {
   }
 }
 
-class _DesktopModelPickerPopover extends StatelessWidget {
+class _DesktopModelPickerPopover extends StatefulWidget {
   const _DesktopModelPickerPopover({
     required this.models,
     required this.selectedModelId,
@@ -246,13 +246,23 @@ class _DesktopModelPickerPopover extends StatelessWidget {
   final VoidCallback? onManageVisibility;
 
   @override
+  State<_DesktopModelPickerPopover> createState() =>
+      _DesktopModelPickerPopoverState();
+}
+
+class _DesktopModelPickerPopoverState extends State<_DesktopModelPickerPopover> {
+  bool _searching = false;
+
+  @override
   Widget build(BuildContext context) {
     final t = context.tokens;
-    final groups = groupModelsByProvider(models);
-    final isSplit = splitByProvider && groups.length > 1;
+    final groups = groupModelsByProvider(widget.models);
+    final isSplit = widget.splitByProvider && groups.length > 1 && !_searching;
     final width = isSplit ? 500.0 : 320.0;
 
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: EnsembleSprings.appleEase,
       width: width,
       constraints: BoxConstraints(
         maxWidth: MediaQuery.sizeOf(context).width - 24,
@@ -272,14 +282,17 @@ class _DesktopModelPickerPopover extends StatelessWidget {
       ),
       clipBehavior: Clip.antiAlias,
       child: _ModelPickerBody(
-        models: models,
-        selectedModelId: selectedModelId,
-        thinkingLevel: thinkingLevel,
-        splitByProvider: splitByProvider,
+        models: widget.models,
+        selectedModelId: widget.selectedModelId,
+        thinkingLevel: widget.thinkingLevel,
+        splitByProvider: widget.splitByProvider,
         isMobile: false,
-        onSelectModel: onSelectModel,
-        onSelectThinkingLevel: onSelectThinkingLevel,
-        onManageVisibility: onManageVisibility,
+        onSelectModel: widget.onSelectModel,
+        onSelectThinkingLevel: widget.onSelectThinkingLevel,
+        onManageVisibility: widget.onManageVisibility,
+        onSearchActiveChanged: (active) {
+          if (_searching != active) setState(() => _searching = active);
+        },
       ),
     );
   }
@@ -396,6 +409,7 @@ class _ModelPickerBody extends StatefulWidget {
     required this.onSelectModel,
     required this.onSelectThinkingLevel,
     this.onManageVisibility,
+    this.onSearchActiveChanged,
   });
 
   final List<UserModelOption> models;
@@ -406,6 +420,7 @@ class _ModelPickerBody extends StatefulWidget {
   final ValueChanged<UserModelOption> onSelectModel;
   final ValueChanged<ThinkingLevel> onSelectThinkingLevel;
   final VoidCallback? onManageVisibility;
+  final ValueChanged<bool>? onSearchActiveChanged;
 
   @override
   State<_ModelPickerBody> createState() => _ModelPickerBodyState();
@@ -413,10 +428,12 @@ class _ModelPickerBody extends StatefulWidget {
 
 class _ModelPickerBodyState extends State<_ModelPickerBody> {
   final _searchCtrl = TextEditingController();
+  final Map<String, GlobalKey> _pillKeys = {};
   late String _selectedId;
   late ThinkingLevel? _thinking;
   late String _activeGroupKey;
   int _slideDir = 1;
+  bool _wasSearching = false;
 
   @override
   void initState() {
@@ -435,6 +452,26 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
             groups.firstOrNull?.key ??
             '')
         : (groups.firstOrNull?.key ?? '');
+    if (widget.isMobile && _activeGroupKey.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = _pillKeys[_activeGroupKey]?.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(
+            ctx,
+            alignment: 0.45,
+            duration: Duration.zero,
+          );
+        }
+      });
+    }
+  }
+
+  void _notifySearch() {
+    final active = _searchCtrl.text.trim().isNotEmpty;
+    if (active != _wasSearching) {
+      _wasSearching = active;
+      widget.onSearchActiveChanged?.call(active);
+    }
   }
 
   @override
@@ -456,9 +493,11 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
     final filtered = q.isEmpty
         ? const <UserModelOption>[]
         : widget.models.where((m) {
+            final groupLabel = resolveModelProviderGroup(m).label.toLowerCase();
             return m.displayName.toLowerCase().contains(q) ||
                 (m.description?.toLowerCase().contains(q) ?? false) ||
-                (m.providerGroup?.toLowerCase().contains(q) ?? false);
+                (m.providerGroup?.toLowerCase().contains(q) ?? false) ||
+                groupLabel.contains(q);
           }).toList();
 
     return Column(
@@ -472,7 +511,10 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
             ),
             child: TextField(
               controller: _searchCtrl,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) {
+                _notifySearch();
+                setState(() {});
+              },
               style: TextStyle(fontSize: 13, color: t.text),
               decoration: InputDecoration(
                 isDense: true,
@@ -484,6 +526,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                         icon: Icon(LucideIcons.x, size: 13, color: t.textMuted),
                         onPressed: () {
                           _searchCtrl.clear();
+                          _notifySearch();
                           setState(() {});
                         },
                       )
@@ -570,7 +613,8 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                                   ),
                                 )
                               else
-                                for (final m in filtered) _buildModelRow(m),
+                                for (final m in filtered)
+                                  _buildModelRow(m, showProviderBadge: true),
                             ],
                           ),
                         )
@@ -589,7 +633,24 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                                 shrinkWrap: true,
                                 padding: const EdgeInsets.all(6),
                                 children: [
-                                  for (final m in widget.models) _buildModelRow(m),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    child: Text(
+                                      'Models (${widget.models.length})',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: t.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                  for (final m in widget.models)
+                                    _buildModelRow(
+                                      m,
+                                      showProviderBadge: groups.length > 1,
+                                    ),
                                 ],
                               ),
                             ),
@@ -598,7 +659,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
         ),
         if (widget.onManageVisibility != null)
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
               color: t.bg.withValues(alpha: 0.4),
               border: Border(top: BorderSide(color: t.border)),
@@ -606,15 +667,38 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton.icon(
-                  onPressed: () {
+                InkWell(
+                  mouseCursor: SystemMouseCursors.click,
+                  onTap: () {
                     Navigator.of(context).pop();
                     widget.onManageVisibility!();
                   },
-                  icon: Icon(LucideIcons.eye, size: 13, color: t.textSecondary),
-                  label: Text(
-                    'Hide Models',
-                    style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                  borderRadius: BorderRadius.circular(8),
+                  hoverColor: t.surfaceHover.withValues(alpha: 0.8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          LucideIcons.eye,
+                          size: 12.5,
+                          color: t.textSecondary,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Hide Models',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -754,7 +838,12 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                       builder: (ctx) {
                         final g = groups[i];
                         final active = g.key == activeGroup.key;
+                        final containsSelected =
+                            g.models.any((m) => m.id == _selectedId);
+                        final pillKey =
+                            _pillKeys.putIfAbsent(g.key, GlobalKey.new);
                         return SpringTapScale(
+                          key: pillKey,
                           onTap: () => selectGroup(g),
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 180),
@@ -786,6 +875,17 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                                     color: active ? t.bg : t.textSecondary,
                                   ),
                                 ),
+                                if (containsSelected && !active) ...[
+                                  const SizedBox(width: 5),
+                                  Container(
+                                    width: 5,
+                                    height: 5,
+                                    decoration: BoxDecoration(
+                                      color: EnsembleTokens.mint,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(width: 5),
                                 Text(
                                   '${g.models.length}',
@@ -883,6 +983,18 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                               ),
                             ),
                           ),
+                          if (g.key != activeGroup.key &&
+                              g.models.any((m) => m.id == _selectedId)) ...[
+                            Container(
+                              width: 6,
+                              height: 6,
+                              margin: const EdgeInsets.only(right: 6),
+                              decoration: const BoxDecoration(
+                                color: EnsembleTokens.mint,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                          ],
                           Text(
                             '${g.models.length}',
                             style: TextStyle(
@@ -906,10 +1018,18 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
     );
   }
 
-  Widget _buildModelRow(UserModelOption model) {
+  Widget _buildModelRow(
+    UserModelOption model, {
+    bool showProviderBadge = false,
+  }) {
     final t = context.tokens;
     final active = model.id == _selectedId;
-    final levels = model.thinkingLevels ?? const <ThinkingLevel>[];
+    final levels = sortThinkingLevels(
+      model.thinkingLevels ?? const <ThinkingLevel>[],
+    );
+    final groupLabel =
+        showProviderBadge ? resolveModelProviderGroup(model).label : null;
+    final isAdminOnly = model.accessScope == 'admin_only';
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 180),
@@ -947,14 +1067,66 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          model.displayName,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                            color: t.text,
-                          ),
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                model.displayName,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: t.text,
+                                ),
+                              ),
+                            ),
+                            if (groupLabel != null) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: t.surface,
+                                  borderRadius: BorderRadius.circular(5),
+                                  border: Border.all(color: t.border),
+                                ),
+                                child: Text(
+                                  groupLabel,
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: t.textMuted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (isAdminOnly) ...[
+                              const SizedBox(width: 5),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0x1AF59E0B),
+                                  borderRadius: BorderRadius.circular(5),
+                                  border: Border.all(
+                                    color: const Color(0x4DF59E0B),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Admin',
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFFF59E0B),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                         if (model.description?.isNotEmpty == true)
                           Text(

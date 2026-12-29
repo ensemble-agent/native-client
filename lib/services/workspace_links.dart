@@ -98,6 +98,8 @@ String? _clean(String raw) {
   if (path == '/workspace' || path == '/workspace/') return '';
   if (path.startsWith('/workspace/')) {
     path = path.substring('/workspace/'.length);
+  } else if (path.startsWith('/')) {
+    return null;
   }
   final parts =
       path.split('/').where((p) => p.isNotEmpty && p != '.').toList();

@@ -148,6 +148,7 @@ class AppController extends ChangeNotifier {
   final SignalNotifier _conversationsNotifier = SignalNotifier();
   final SignalNotifier _messagesNotifier = SignalNotifier();
   final SignalNotifier _artifactsNotifier = SignalNotifier();
+  final SignalNotifier _browserNotifier = SignalNotifier();
   final SignalNotifier _runtimeNotifier = SignalNotifier();
   final SignalNotifier _composerNotifier = SignalNotifier();
 
@@ -184,6 +185,7 @@ class AppController extends ChangeNotifier {
   Listenable get conversationsListenable => _conversationsNotifier;
   Listenable get messagesListenable => _messagesNotifier;
   Listenable get artifactsListenable => _artifactsNotifier;
+  Listenable get browserListenable => _browserNotifier;
   Listenable get runtimeListenable => _runtimeNotifier;
   Listenable get composerListenable => _composerNotifier;
 
@@ -204,6 +206,8 @@ class AppController extends ChangeNotifier {
   bool _lastIsStreaming = false;
   List<ArtifactItem> _artifacts = [];
   String? _activeArtifactId;
+  BrowserSessionState? _browserState;
+  bool _browserPanelOpen = false;
   SessionRuntimeState? _runtimeState;
   ContainerProgress? _containerProgress;
   ConversationContextUsage? _contextUsage;
@@ -634,6 +638,60 @@ class AppController extends ChangeNotifier {
   ContainerProgress? get containerProgress => _containerProgress;
   ConversationContextUsage? get contextUsage => _contextUsage;
   List<QueuedPromptItem> get queuedPrompts => _queuedPrompts;
+  Set<String> get runningConversationIds => {
+        if (isStreaming && _activeConversationId.isNotEmpty)
+          _activeConversationId,
+      };
+
+  void cancelQueuedPrompt(String queueId) {
+    if (_disposed || _activeConversationId.isEmpty) return;
+    _sendWs({
+      'type': 'cancel_queued_prompt',
+      'conversationId': _activeConversationId,
+      'queueId': queueId,
+    });
+  }
+
+  void runQueuedPrompt(String queueId, {String deliveryMode = 'steer'}) {
+    if (_disposed || _activeConversationId.isEmpty) return;
+    _sendWs({
+      'type': 'run_queued_prompt',
+      'conversationId': _activeConversationId,
+      'queueId': queueId,
+      'deliveryMode': deliveryMode,
+    });
+  }
+
+  String? get defaultModelId {
+    final user = _user;
+    if (user == null) return null;
+    return _storage.getDefaultModelId(user.id);
+  }
+
+  Future<void> setDefaultModelId(String? modelId) async {
+    final user = _user;
+    if (_disposed || user == null) return;
+    final clean = modelId?.trim();
+    await _storage.setDefaultModelId(
+      user.id,
+      (clean == null || clean.isEmpty) ? null : clean,
+    );
+    if (_disposed) return;
+    _notifyIfAlive(_runtimeNotifier);
+    _notifyIfAlive(_conversationsNotifier);
+  }
+
+  void discardNewChatDraft() {
+    if (_disposed) return;
+    _newChatDraft = '';
+    if (_activeConversationId.isEmpty) {
+      _composerInput = '';
+      _composerTextRevision++;
+      _notifyIfAlive(_composerNotifier);
+    }
+    _persistDraftsNow();
+    _notifyIfAlive(_conversationsNotifier);
+  }
 
   String get selectedModelId => _selectedModelId;
   ThinkingLevel? get thinkingLevel => _thinkingLevel;
@@ -1156,7 +1214,11 @@ class AppController extends ChangeNotifier {
     _customMcpEnabled = mcpRes.customMcpEnabled;
     await _storage.cacheModels(_models);
 
-    if (_selectedModelId.isEmpty ||
+    final deviceDefaultId = _storage.getDefaultModelId(user.id);
+    if (deviceDefaultId != null &&
+        _models.any((m) => m.id == deviceDefaultId)) {
+      _selectedModelId = deviceDefaultId;
+    } else if (_selectedModelId.isEmpty ||
         !_models.any((m) => m.id == _selectedModelId)) {
       _selectedModelId = _models.isNotEmpty ? _models.first.id : '';
       if (_selectedModelId.isNotEmpty) {
@@ -1732,7 +1794,8 @@ class AppController extends ChangeNotifier {
   void setComposerInput(String text, {bool external = false}) {
     _composerInput = text;
     final user = _user;
-    if (user != null) {
+    final draftsEnabled = _authStatus?.draftsEnabled ?? true;
+    if (user != null && draftsEnabled) {
       if (_activeConversationId.isNotEmpty) {
         if (text.trim().isEmpty) {
           _draftsByConversation.remove(_activeConversationId);
@@ -2072,12 +2135,21 @@ class AppController extends ChangeNotifier {
       _initialLoadCompleted = true;
       _artifacts = [];
       _activeArtifactId = null;
+      _browserState = null;
+      _browserPanelOpen = false;
       _runtimeState = null;
       _containerProgress = null;
       _queuedPrompts = [];
       _pendingAttachments = [];
       _referencedChatIds = const [];
       _draftMcpServerIds = null;
+      final user = _user;
+      final deviceDefaultId =
+          user != null ? _storage.getDefaultModelId(user.id) : null;
+      if (deviceDefaultId != null &&
+          _models.any((m) => m.id == deviceDefaultId)) {
+        _selectedModelId = deviceDefaultId;
+      }
       final model = selectedModel;
       _confirmedPermissionPolicy = null;
       _permissionPolicy = _resolveInitialPermissionPolicy(model);
@@ -2091,6 +2163,7 @@ class AppController extends ChangeNotifier {
       _notifyIfAlive(_conversationsNotifier);
       _notifyMessagesChanged();
       _notifyIfAlive(_artifactsNotifier);
+      _notifyIfAlive(_browserNotifier);
       _notifyIfAlive(_runtimeNotifier);
       _notifyIfAlive(_composerNotifier);
     } finally {
@@ -2109,6 +2182,8 @@ class AppController extends ChangeNotifier {
     _activeConversationId = convId;
     _confirmedPermissionPolicy = activeConversation?.permissionPolicy;
     _activeArtifactId = null;
+    _browserState = null;
+    _browserPanelOpen = false;
     _pendingAttachments = [];
     _newMessageIds.clear();
     _initialLoadCompleted = false;
@@ -2120,7 +2195,11 @@ class AppController extends ChangeNotifier {
     }
     _notifyIfAlive(_conversationsNotifier);
     _notifyIfAlive(_artifactsNotifier);
+    _notifyIfAlive(_browserNotifier);
     _notifyIfAlive(_composerNotifier);
+    if (_authStatus?.browserEnabled ?? true) {
+      unawaited(_refreshBrowserState(convId));
+    }
 
     _subscribedConversationIds.add(convId);
     _ws.send({'type': 'subscribe', 'conversationId': convId});
@@ -2160,6 +2239,7 @@ class AppController extends ChangeNotifier {
       _notifyIfAlive(_conversationsNotifier);
       _notifyMessagesChanged();
       _notifyIfAlive(_artifactsNotifier);
+      _notifyIfAlive(_browserNotifier);
       _notifyIfAlive(_runtimeNotifier);
     } catch (e) {
       AppLogger.instance.warn(
@@ -2186,6 +2266,11 @@ class AppController extends ChangeNotifier {
     String? mimeType,
     String? filePath,
   }) async {
+    final maxMb = _authStatus?.maxUploadSizeMb ?? 0;
+    if (maxMb > 0 && bytes.length > maxMb * 1024 * 1024) {
+      showToast('$name exceeds the $maxMb MB upload limit');
+      return;
+    }
     final resolvedMime =
         (mimeType != null && mimeType.isNotEmpty) ? mimeType : detectMimeType(name);
     final localId =
@@ -2599,6 +2684,9 @@ class AppController extends ChangeNotifier {
     await _api.deleteConversation(convId);
     if (_disposed) return;
     _clearUserStopped(convId);
+    if (_draftsByConversation.remove(convId) != null) {
+      _persistDraftsNow();
+    }
     _conversations = _conversations.where((c) => c.id != convId).toList();
     if (_activeConversationId == convId) {
       if (_conversations.isNotEmpty) {
@@ -2767,9 +2855,85 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool get browserEnabledByAdmin => _authStatus?.browserEnabled ?? true;
+  BrowserSessionState? get browserState => _browserState;
+  bool get browserPanelOpen => _browserPanelOpen;
+
+  Future<void> _refreshBrowserState(String convId) async {
+    try {
+      final res = await _api.fetchBrowserState(convId);
+      if (_disposed || _activeConversationId != convId) return;
+      _browserState = res.state;
+      if (!res.enabled) _browserPanelOpen = false;
+      _notifyIfAlive(_browserNotifier);
+    } catch (_) {
+      if (_disposed || _activeConversationId != convId) return;
+      _browserState = null;
+      _notifyIfAlive(_browserNotifier);
+    }
+  }
+
+  void openBrowserPanel() {
+    if (_activeConversationId.isEmpty || !browserEnabledByAdmin) return;
+    _activeArtifactId = null;
+    _browserPanelOpen = true;
+    _browserState ??= BrowserSessionState.stopped(_activeConversationId);
+    _artifactsNotifier.notify();
+    _browserNotifier.notify();
+    unawaited(_refreshBrowserState(_activeConversationId));
+  }
+
+  void closeBrowserPanel() {
+    if (!_browserPanelOpen) return;
+    _browserPanelOpen = false;
+    _browserNotifier.notify();
+  }
+
+  void toggleBrowserPanel() {
+    if (_browserPanelOpen) {
+      closeBrowserPanel();
+    } else {
+      openBrowserPanel();
+    }
+  }
+
+  Future<void> startBrowserSession() async {
+    final convId = _activeConversationId;
+    if (_disposed || convId.isEmpty || !browserEnabledByAdmin) return;
+    try {
+      final st = await _api.startBrowserSession(convId);
+      if (_disposed || _activeConversationId != convId) return;
+      _browserState = st;
+      _browserNotifier.notify();
+    } catch (e) {
+      if (!_disposed) {
+        showToast('Failed to start browser: $e');
+      }
+    }
+  }
+
+  Future<void> stopBrowserSession() async {
+    final convId = _activeConversationId;
+    if (_disposed || convId.isEmpty) return;
+    try {
+      final st = await _api.stopBrowserSession(convId);
+      if (_disposed || _activeConversationId != convId) return;
+      _browserState = st;
+      _browserNotifier.notify();
+    } catch (e) {
+      if (!_disposed) {
+        showToast('Failed to stop browser: $e');
+      }
+    }
+  }
+
   void openArtifact(ArtifactItem artifact) {
     _upsertArtifact(artifact);
     _activeArtifactId = artifact.id;
+    if (_browserPanelOpen) {
+      _browserPanelOpen = false;
+      _browserNotifier.notify();
+    }
     _artifactsNotifier.notify();
   }
 
@@ -2786,8 +2950,12 @@ class AppController extends ChangeNotifier {
     _artifactsNotifier.notify();
   }
 
-  String workspaceDownloadUrl(String conversationId, String path) =>
-      _api.workspaceDownloadUrl(conversationId, path);
+  String workspaceDownloadUrl(
+    String conversationId,
+    String path, {
+    bool inline = false,
+  }) =>
+      _api.workspaceDownloadUrl(conversationId, path, inline: inline);
 
   Future<Uint8List> downloadAuthenticatedBytes(String url) =>
       _api.downloadAuthenticatedBytes(url);
@@ -3253,8 +3421,26 @@ class AppController extends ChangeNotifier {
         }
         if (msg['focus'] == true) {
           _activeArtifactId = art.id;
+          if (_browserPanelOpen) {
+            _browserPanelOpen = false;
+            _browserNotifier.notify();
+          }
         }
         _artifactsNotifier.notify();
+        return;
+
+      case 'browser_state':
+        if (msg['conversationId']?.toString() != _activeConversationId) return;
+        final rawSt = msg['state'];
+        if (rawSt is Map<String, dynamic>) {
+          _browserState = BrowserSessionState.fromJson(rawSt);
+          if (msg['openHint'] == true && browserEnabledByAdmin) {
+            _activeArtifactId = null;
+            _browserPanelOpen = true;
+            _artifactsNotifier.notify();
+          }
+          _browserNotifier.notify();
+        }
         return;
 
       case 'turn_delta':
@@ -3573,6 +3759,7 @@ class AppController extends ChangeNotifier {
     _conversationsNotifier.dispose();
     _messagesNotifier.dispose();
     _artifactsNotifier.dispose();
+    _browserNotifier.dispose();
     _runtimeNotifier.dispose();
     _composerNotifier.dispose();
     darkModeNotifier.dispose();
