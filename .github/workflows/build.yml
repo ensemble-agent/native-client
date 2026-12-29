@@ -56,6 +56,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.4'
           cache: true
       - name: Set up Flutter (arm64)
         if: matrix.arch == 'arm64'
@@ -66,6 +67,24 @@ jobs:
           "$HOME/flutter/bin/flutter" precache --linux
       - run: flutter pub get
       - run: flutter build linux --release
+      - name: Apply patched high-refresh libflutter_linux_gtk.so (x86_64)
+        if: matrix.arch == 'x86_64'
+        env:
+          HIGHREFRESH_TAG: '3.50.4-pr196776'
+          HIGHREFRESH_SHA256: 'd6610a1cc24f9f8b197cd493cf4d2b8256c77e81475b037238494ea9352f2081'
+        run: |
+          set -euo pipefail
+          flutter --version | grep -q 'Flutter 3.50.4'
+          BUNDLE_DIR=$(find build/linux -type d -name bundle | head -n 1)
+          TARGET="${BUNDLE_DIR}/lib/libflutter_linux_gtk.so"
+          TMP_SO="$(mktemp)"
+          trap 'rm -f "$TMP_SO"' EXIT
+          curl -fsSL -L -o "$TMP_SO" \
+            "https://github.com/ensemble-agent/flutter-linux-highrefresh/releases/download/${HIGHREFRESH_TAG}/libflutter_linux_gtk.so"
+          echo "${HIGHREFRESH_SHA256}  ${TMP_SO}" | sha256sum -c -
+          install -m 0755 "$TMP_SO" "$TARGET"
+          LD_LIBRARY_PATH="${BUNDLE_DIR}/lib" ldd "${BUNDLE_DIR}/ensemble_client" | grep -q 'libflutter_linux_gtk.so'
+          echo "Installed patched libflutter_linux_gtk.so (${HIGHREFRESH_TAG}) into ${TARGET}"
       - name: Package Linux tar.gz & AppImage
         run: |
           mkdir -p dist
