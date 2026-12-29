@@ -16,6 +16,9 @@
 
 ![Ensemble Native desktop client](screenshots/desktop.png)
 
+> [!NOTE]
+> Rolling and cutting-edge changes are always added to the [web workspace](https://github.com/ensemble-agent/ensemble) first and brought to the native client afterward. If you want the latest features as soon as they land, you may occasionally need to use the browser version.
+
 ## What you get
 
 - **100% native Flutter** — no Electron or WebView; crisp Impeller/Skia rendering with spring animations on Linux, macOS, Windows and Android.
