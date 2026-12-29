@@ -334,6 +334,7 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
                       showSelectedIcon: false,
                       style: ButtonStyle(
                         visualDensity: VisualDensity.compact,
+                        mouseCursor: WidgetStateMouseCursor.clickable,
                         textStyle: WidgetStateProperty.all(
                           const TextStyle(fontSize: 11),
                         ),

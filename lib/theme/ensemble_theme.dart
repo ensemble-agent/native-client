@@ -264,6 +264,12 @@ ThemeData _createEnsembleTheme({required bool dark}) {
     elevatedButtonTheme: const ElevatedButtonThemeData(
       style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
     ),
+    filledButtonTheme: const FilledButtonThemeData(
+      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    ),
+    segmentedButtonTheme: const SegmentedButtonThemeData(
+      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    ),
     scrollbarTheme: ScrollbarThemeData(
       thickness: const WidgetStatePropertyAll<double>(6.0),
       radius: const Radius.circular(999),
