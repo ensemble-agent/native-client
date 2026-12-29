@@ -129,15 +129,6 @@ class _AuthViewState extends State<AuthView> {
                           color: t.textMuted,
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Many agents. One workspace.',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w500,
-                          color: t.textSecondary,
-                        ),
-                      ),
                       const SizedBox(height: 6),
                       Text(
                         _isRegister ? 'Create your account' : 'Welcome back',
@@ -165,6 +156,7 @@ class _AuthViewState extends State<AuthView> {
                         controller: _serverCtrl,
                         hint: 'https://ensemble.example.com',
                         keyboardType: TextInputType.url,
+                        onSubmitted: (_) => _submit(),
                       ),
                       const SizedBox(height: 14),
                       if (_isRegister) ...[
@@ -172,6 +164,7 @@ class _AuthViewState extends State<AuthView> {
                           label: 'Username',
                           controller: _usernameCtrl,
                           hint: 'alex',
+                          onSubmitted: (_) => _submit(),
                         ),
                         const SizedBox(height: 14),
                         _LabeledInput(
@@ -179,12 +172,14 @@ class _AuthViewState extends State<AuthView> {
                           controller: _emailCtrl,
                           hint: 'alex@example.com',
                           keyboardType: TextInputType.emailAddress,
+                          onSubmitted: (_) => _submit(),
                         ),
                       ] else
                         _LabeledInput(
                           label: 'Email or Username',
                           controller: _identifierCtrl,
                           hint: 'alex@example.com',
+                          onSubmitted: (_) => _submit(),
                         ),
                       const SizedBox(height: 14),
                       _LabeledInput(
@@ -297,7 +292,7 @@ class _AuthViewState extends State<AuthView> {
                           const SizedBox(width: 6),
                           Flexible(
                             child: Text(
-                              'Isolated per-chat containers & strict data separation',
+                              'Per-chat sandboxing & strict data separation',
                               style: TextStyle(
                                 fontSize: 11,
                                 color: t.textMuted,
@@ -305,14 +300,6 @@ class _AuthViewState extends State<AuthView> {
                             ),
                           ),
                         ],
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        'Inspired by T3 Code & LibreChat',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: t.textMuted,
-                        ),
                       ),
                     ],
                   ),

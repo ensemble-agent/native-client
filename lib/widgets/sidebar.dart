@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/ensemble_types.dart';
 import '../theme/ensemble_theme.dart';
@@ -65,6 +66,8 @@ class EnsembleSidebar extends StatefulWidget {
     required this.onLogout,
     required this.onClose,
     this.searchOpenNonce = 0,
+    this.runningConversationIds = const {},
+    this.onDiscardNewChatDraft,
   });
 
   final UserPublic user;
@@ -91,6 +94,8 @@ class EnsembleSidebar extends StatefulWidget {
   final VoidCallback onLogout;
   final VoidCallback onClose;
   final int searchOpenNonce;
+  final Set<String> runningConversationIds;
+  final VoidCallback? onDiscardNewChatDraft;
 
   @override
   State<EnsembleSidebar> createState() => _EnsembleSidebarState();
@@ -103,8 +108,19 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
   final _listScrollCtrl = SmoothScrollController();
   bool _accountMenuOpen = false;
   bool _draggingWidth = false;
+  bool _hoveringResize = false;
   double _dragStartGlobalX = 0.0;
   double _dragStartWidth = 0.0;
+
+  void _focusAndSelectSearch() {
+    _searchFocusNode.requestFocus();
+    if (_searchCtrl.text.isNotEmpty) {
+      _searchCtrl.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _searchCtrl.text.length,
+      );
+    }
+  }
 
   @override
   void initState() {
@@ -112,7 +128,7 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
     if (widget.searchOpenNonce > 0) {
       _searchOpen = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _searchFocusNode.requestFocus();
+        if (mounted) _focusAndSelectSearch();
       });
     }
   }
@@ -126,7 +142,7 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
         setState(() => _searchOpen = true);
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _searchFocusNode.requestFocus();
+        if (mounted) _focusAndSelectSearch();
       });
     }
   }
@@ -383,38 +399,64 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                   visible: _searchOpen,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                    child: TextField(
-                      controller: _searchCtrl,
-                      focusNode: _searchFocusNode,
-                      autofocus: true,
-                      onChanged: (_) => setState(() {}),
-                      style: TextStyle(fontSize: 13.5, color: t.text),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: 'Search chats...',
-                        hintStyle: TextStyle(color: t.textMuted),
-                        prefixIcon: Icon(
-                          LucideIcons.search,
-                          size: 14,
-                          color: t.textMuted,
-                        ),
-                        filled: true,
-                        fillColor: t.bg,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 9,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide(color: t.border),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide(color: t.border),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide(color: t.textMuted),
+                    child: Focus(
+                      onKeyEvent: (_, event) {
+                        if (event is KeyDownEvent &&
+                            event.logicalKey == LogicalKeyboardKey.escape) {
+                          _searchCtrl.clear();
+                          setState(() => _searchOpen = false);
+                          _searchFocusNode.unfocus();
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: TextField(
+                        controller: _searchCtrl,
+                        focusNode: _searchFocusNode,
+                        autofocus: true,
+                        onChanged: (_) => setState(() {}),
+                        style: TextStyle(fontSize: 13.5, color: t.text),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: 'Search chats...',
+                          hintStyle: TextStyle(color: t.textMuted),
+                          prefixIcon: Icon(
+                            LucideIcons.search,
+                            size: 14,
+                            color: t.textMuted,
+                          ),
+                          suffixIcon: q.isNotEmpty
+                              ? IconButton(
+                                  tooltip: 'Clear search',
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() {});
+                                  },
+                                  icon: Icon(
+                                    LucideIcons.x,
+                                    size: 13,
+                                    color: t.textMuted,
+                                  ),
+                                )
+                              : null,
+                          filled: true,
+                          fillColor: t.bg,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 9,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: t.border),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: t.border),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: t.textMuted),
+                          ),
                         ),
                       ),
                     ),
@@ -438,13 +480,16 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                               widget.onNewChat();
                               if (widget.isMobileDrawer) widget.onClose();
                             },
+                            onDiscard: widget.onDiscardNewChatDraft,
                           );
                         case _SidebarEmptyItem():
                           return Padding(
                             padding: const EdgeInsets.symmetric(vertical: 32),
                             child: Center(
                               child: Text(
-                                'No chats yet',
+                                q.isNotEmpty
+                                    ? 'No matching chats'
+                                    : 'No chats yet',
                                 style: TextStyle(fontSize: 12, color: t.textMuted),
                               ),
                             ),
@@ -468,6 +513,9 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                               conv: conv,
                               iconKey: modelIcons[conv.modelEntryId] ??
                                   ModelIconKey.ensemble,
+                              isRunning: conv.isRunning ||
+                                  widget.runningConversationIds
+                                      .contains(conv.id),
                               isActive: conv.id == widget.activeConversationId,
                               isMobile: widget.isMobileDrawer,
                               draftText:
@@ -552,7 +600,13 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
 
                 // Account Popover Menu
                 if (_accountMenuOpen)
-                  SpringEntrance(
+                  TapRegion(
+                    onTapOutside: (_) {
+                      if (_accountMenuOpen) {
+                        setState(() => _accountMenuOpen = false);
+                      }
+                    },
+                    child: SpringEntrance(
                     offsetY: 8,
                     initialScale: 0.97,
                     duration: const Duration(milliseconds: 200),
@@ -653,6 +707,7 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                     ),
                   ),
                 ),
+                  ),
               ),
 
                 // Bottom Account Button
@@ -709,7 +764,9 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                                   ),
                                 ),
                                 Text(
-                                  widget.user.role,
+                                  widget.user.role.isEmpty
+                                      ? 'User'
+                                      : '${widget.user.role[0].toUpperCase()}${widget.user.role.substring(1)}',
                                   style: TextStyle(
                                     fontSize: 11,
                                     color: t.textMuted,
@@ -744,6 +801,8 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                 width: 7,
                 child: MouseRegion(
                   cursor: SystemMouseCursors.resizeColumn,
+                  onEnter: (_) => setState(() => _hoveringResize = true),
+                  onExit: (_) => setState(() => _hoveringResize = false),
                   child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
                     onHorizontalDragStart: (d) {
@@ -775,7 +834,9 @@ class _EnsembleSidebarState extends State<EnsembleSidebar> {
                         decoration: BoxDecoration(
                           color: _draggingWidth
                               ? t.text
-                              : Colors.transparent,
+                              : _hoveringResize
+                                  ? t.textMuted.withValues(alpha: 0.6)
+                                  : Colors.transparent,
                           borderRadius: BorderRadius.circular(999),
                         ),
                       ),
@@ -799,11 +860,13 @@ class _NewChatDraftRow extends StatelessWidget {
     required this.snippet,
     required this.isActive,
     required this.onTap,
+    this.onDiscard,
   });
 
   final String snippet;
   final bool isActive;
   final VoidCallback onTap;
+  final VoidCallback? onDiscard;
 
   @override
   Widget build(BuildContext context) {
@@ -860,6 +923,23 @@ class _NewChatDraftRow extends StatelessWidget {
                   ],
                 ),
               ),
+              if (onDiscard != null)
+                Tooltip(
+                  message: 'Discard draft',
+                  child: InkWell(
+                    mouseCursor: SystemMouseCursors.click,
+                    onTap: onDiscard,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        LucideIcons.x,
+                        size: 13.5,
+                        color: t.textMuted,
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -874,6 +954,7 @@ class _ConversationRow extends StatefulWidget {
     super.key,
     required this.conv,
     required this.iconKey,
+    this.isRunning = false,
     required this.isActive,
     required this.isMobile,
     required this.draftText,
@@ -885,6 +966,7 @@ class _ConversationRow extends StatefulWidget {
 
   final Conversation conv;
   final ModelIconKey iconKey;
+  final bool isRunning;
   final bool isActive;
   final bool isMobile;
   final String draftText;
@@ -899,16 +981,13 @@ class _ConversationRow extends StatefulWidget {
 
 class _ConversationRowState extends State<_ConversationRow> {
   bool _hovered = false;
+  bool _trashHovered = false;
 
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
     final hasDraft = widget.draftText.trim().isNotEmpty;
-    final showActions = widget.isMobile ||
-        widget.isActive ||
-        _hovered ||
-        widget.conv.pinned ||
-        (widget.conv.shareToken?.isNotEmpty ?? false);
+    final showActions = widget.isMobile || widget.isActive || _hovered;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -960,7 +1039,27 @@ class _ConversationRowState extends State<_ConversationRow> {
                                   ),
                                 ),
                               ),
-                              if (widget.conv.isRunning)
+                              if (hasDraft)
+                                Container(
+                                  margin: const EdgeInsets.only(left: 5),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x1AF59E0B),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: const Text(
+                                    'Draft',
+                                    style: TextStyle(
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFFF59E0B),
+                                    ),
+                                  ),
+                                ),
+                              if (widget.isRunning)
                                 Padding(
                                   padding: const EdgeInsets.only(left: 6),
                                   child: SizedBox(
@@ -989,79 +1088,115 @@ class _ConversationRowState extends State<_ConversationRow> {
                         ],
                       ),
                     ),
-                    if (showActions) ...[
-                      const SizedBox(width: 2),
-                      InkWell(
-                        mouseCursor: SystemMouseCursors.click,
-                        onTap: widget.onTogglePin,
-                        borderRadius: BorderRadius.circular(8),
-                        child: SizedBox(
-                          width: 30,
-                          height: 30,
-                          child: Center(
-                            child: Container(
-                              width: 24,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                color: widget.conv.pinned
-                                    ? t.surfaceHover
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Icon(
-                                LucideIcons.pin,
-                                size: 13.5,
-                                color: widget.conv.pinned
-                                    ? EnsembleTokens.mint
-                                    : t.textMuted.withValues(alpha: 0.78),
-                              ),
-                            ),
+                    if (!showActions &&
+                        (widget.conv.pinned ||
+                            (widget.conv.shareToken?.isNotEmpty ?? false))) ...[
+                      const SizedBox(width: 4),
+                      if (widget.conv.pinned)
+                        const Icon(
+                          LucideIcons.pin,
+                          size: 12,
+                          color: EnsembleTokens.mint,
+                        ),
+                      if (widget.conv.shareToken?.isNotEmpty ?? false)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 4),
+                          child: Icon(
+                            LucideIcons.share2,
+                            size: 11.5,
+                            color: EnsembleTokens.cyan,
                           ),
                         ),
-                      ),
-                      if (widget.onShare != null)
-                        InkWell(
+                    ],
+                    if (showActions) ...[
+                      const SizedBox(width: 2),
+                      Tooltip(
+                        message: widget.conv.pinned ? 'Unpin chat' : 'Pin chat',
+                        child: InkWell(
                           mouseCursor: SystemMouseCursors.click,
-                          onTap: widget.onShare,
+                          onTap: widget.onTogglePin,
                           borderRadius: BorderRadius.circular(8),
                           child: SizedBox(
-                            width: 28,
+                            width: 30,
                             height: 30,
                             child: Center(
                               child: Container(
                                 width: 24,
                                 height: 24,
                                 decoration: BoxDecoration(
-                                  color: (widget.conv.shareToken?.isNotEmpty ??
-                                          false)
+                                  color: widget.conv.pinned
                                       ? t.surfaceHover
                                       : Colors.transparent,
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Icon(
-                                  LucideIcons.share2,
-                                  size: 13,
-                                  color: (widget.conv.shareToken?.isNotEmpty ??
-                                          false)
-                                      ? EnsembleTokens.cyan
+                                  LucideIcons.pin,
+                                  size: 13.5,
+                                  color: widget.conv.pinned
+                                      ? EnsembleTokens.mint
                                       : t.textMuted.withValues(alpha: 0.78),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      InkWell(
-                        mouseCursor: SystemMouseCursors.click,
-                        onTap: widget.onDelete,
-                        borderRadius: BorderRadius.circular(8),
-                        child: SizedBox(
-                          width: 30,
-                          height: 30,
-                          child: Center(
-                            child: Icon(
-                              LucideIcons.trash2,
-                              size: 13.5,
-                              color: t.textMuted.withValues(alpha: 0.78),
+                      ),
+                      if (widget.onShare != null)
+                        Tooltip(
+                          message: 'Share chat',
+                          child: InkWell(
+                            mouseCursor: SystemMouseCursors.click,
+                            onTap: widget.onShare,
+                            borderRadius: BorderRadius.circular(8),
+                            child: SizedBox(
+                              width: 28,
+                              height: 30,
+                              child: Center(
+                                child: Container(
+                                  width: 24,
+                                  height: 24,
+                                  decoration: BoxDecoration(
+                                    color: (widget.conv.shareToken?.isNotEmpty ??
+                                            false)
+                                        ? t.surfaceHover
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Icon(
+                                    LucideIcons.share2,
+                                    size: 13,
+                                    color: (widget.conv.shareToken?.isNotEmpty ??
+                                            false)
+                                        ? EnsembleTokens.cyan
+                                        : t.textMuted.withValues(alpha: 0.78),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      Tooltip(
+                        message: 'Delete chat',
+                        child: MouseRegion(
+                          onEnter: (_) => setState(() => _trashHovered = true),
+                          onExit: (_) => setState(() => _trashHovered = false),
+                          child: InkWell(
+                            mouseCursor: SystemMouseCursors.click,
+                            hoverColor: const Color(0x1AF43F5E),
+                            onTap: widget.onDelete,
+                            borderRadius: BorderRadius.circular(8),
+                            child: SizedBox(
+                              width: 30,
+                              height: 30,
+                              child: Center(
+                                child: Icon(
+                                  LucideIcons.trash2,
+                                  size: 13.5,
+                                  color: _trashHovered
+                                      ? const Color(0xFFFB7185)
+                                      : t.textMuted.withValues(alpha: 0.78),
+                                ),
+                              ),
                             ),
                           ),
                         ),

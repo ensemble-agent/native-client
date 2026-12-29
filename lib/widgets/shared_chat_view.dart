@@ -141,8 +141,8 @@ class _SharedChatViewState extends State<SharedChatView> {
                     const SizedBox(width: 4),
                     Text(
                       payload.mode == ChatShareMode.public
-                          ? 'Public'
-                          : 'Registered',
+                          ? 'Anyone with link'
+                          : 'Registered users',
                       style: TextStyle(fontSize: 11, color: t.textSecondary),
                     ),
                   ],

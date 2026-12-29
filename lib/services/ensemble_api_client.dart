@@ -824,8 +824,13 @@ class EnsembleApiClient {
     return ArtifactItem.fromJson(data['artifact'] as Map<String, dynamic>);
   }
 
-  String workspaceDownloadUrl(String conversationId, String path) {
-    return '$_baseUrl/api/conversations/${Uri.encodeComponent(conversationId)}/files/download?path=${Uri.encodeQueryComponent(path)}&inline=1';
+  String workspaceDownloadUrl(
+    String conversationId,
+    String path, {
+    bool inline = false,
+  }) {
+    final suffix = inline ? '&inline=1' : '';
+    return '$_baseUrl/api/conversations/${Uri.encodeComponent(conversationId)}/files/download?path=${Uri.encodeQueryComponent(path)}$suffix';
   }
 
   Future<Uint8List> downloadAuthenticatedBytes(String fullOrRelativeUrl) =>
@@ -875,6 +880,53 @@ class EnsembleApiClient {
 
   Future<Uint8List> _downloadBytes(String fullOrRelativeUrl) async =>
       _readResponseBytes(await _openDownload(fullOrRelativeUrl));
+
+  Future<({bool enabled, BrowserSessionState state})> fetchBrowserState(
+    String conversationId,
+  ) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/conversations/${Uri.encodeComponent(conversationId)}/browser',
+    );
+    final raw = data['state'];
+    return (
+      enabled: data['enabled'] as bool? ?? true,
+      state: raw is Map<String, dynamic>
+          ? BrowserSessionState.fromJson(raw)
+          : BrowserSessionState.stopped(conversationId),
+    );
+  }
+
+  Future<BrowserSessionState> startBrowserSession(
+    String conversationId,
+  ) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/conversations/${Uri.encodeComponent(conversationId)}/browser/start',
+      body: const {},
+    );
+    final raw = data['state'];
+    return raw is Map<String, dynamic>
+        ? BrowserSessionState.fromJson(raw)
+        : BrowserSessionState(
+            conversationId: conversationId,
+            status: 'starting',
+          );
+  }
+
+  Future<BrowserSessionState> stopBrowserSession(
+    String conversationId,
+  ) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/conversations/${Uri.encodeComponent(conversationId)}/browser/stop',
+      body: const {},
+    );
+    final raw = data['state'];
+    return raw is Map<String, dynamic>
+        ? BrowserSessionState.fromJson(raw)
+        : BrowserSessionState.stopped(conversationId);
+  }
 
   void close() {
     _http.close(force: true);

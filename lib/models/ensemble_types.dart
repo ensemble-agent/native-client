@@ -69,6 +69,31 @@ enum ThinkingLevel {
   }
 }
 
+/// Canonical lowest-to-highest reasoning effort order matching the web client.
+const List<ThinkingLevel> thinkingLevelOrder = [
+  ThinkingLevel.off,
+  ThinkingLevel.minimal,
+  ThinkingLevel.low,
+  ThinkingLevel.medium,
+  ThinkingLevel.high,
+  ThinkingLevel.xhigh,
+  ThinkingLevel.max,
+];
+
+final Map<ThinkingLevel, int> _thinkingLevelRank = {
+  for (var i = 0; i < thinkingLevelOrder.length; i++) thinkingLevelOrder[i]: i,
+};
+
+/// Deduplicates and sorts thinking levels into canonical effort order.
+List<ThinkingLevel> sortThinkingLevels(Iterable<ThinkingLevel> levels) {
+  final unique = levels.toSet().toList();
+  unique.sort(
+    (a, b) =>
+        (_thinkingLevelRank[a] ?? 999).compareTo(_thinkingLevelRank[b] ?? 999),
+  );
+  return unique;
+}
+
 enum ModelIconKey {
   gemini('gemini'),
   claude('claude'),
@@ -157,6 +182,7 @@ class AuthStatusResponse {
     this.chatCollaborationEnabled = true,
     this.customMcpEnabled = true,
     this.notificationsEnabled = true,
+    this.browserEnabled = true,
   });
 
   final UserPublic? user;
@@ -181,6 +207,7 @@ class AuthStatusResponse {
   final bool chatCollaborationEnabled;
   final bool customMcpEnabled;
   final bool notificationsEnabled;
+  final bool browserEnabled;
 
   factory AuthStatusResponse.fromJson(Map<String, dynamic> json) {
     final userJson = json['user'];
@@ -207,6 +234,57 @@ class AuthStatusResponse {
       chatCollaborationEnabled: json['chatCollaborationEnabled'] as bool? ?? true,
       customMcpEnabled: json['customMcpEnabled'] as bool? ?? true,
       notificationsEnabled: json['notificationsEnabled'] as bool? ?? true,
+      browserEnabled: json['browserEnabled'] as bool? ?? true,
+    );
+  }
+}
+
+class BrowserSessionState {
+  const BrowserSessionState({
+    required this.conversationId,
+    required this.status,
+    this.containerName,
+    this.url = 'about:blank',
+    this.title = '',
+    this.agentActive = false,
+    this.currentTool,
+    this.startedAt,
+    this.lastActiveAt,
+    this.idleTimeoutMinutes = 15,
+    this.error,
+  });
+
+  final String conversationId;
+  final String status; // 'stopped' | 'starting' | 'running' | 'error'
+  final String? containerName;
+  final String url;
+  final String title;
+  final bool agentActive;
+  final String? currentTool;
+  final int? startedAt;
+  final int? lastActiveAt;
+  final int idleTimeoutMinutes;
+  final String? error;
+
+  bool get isRunning => status == 'running';
+  bool get isStarting => status == 'starting';
+
+  factory BrowserSessionState.stopped(String conversationId) =>
+      BrowserSessionState(conversationId: conversationId, status: 'stopped');
+
+  factory BrowserSessionState.fromJson(Map<String, dynamic> json) {
+    return BrowserSessionState(
+      conversationId: json['conversationId']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'stopped',
+      containerName: json['containerName']?.toString(),
+      url: json['url']?.toString() ?? 'about:blank',
+      title: json['title']?.toString() ?? '',
+      agentActive: json['agentActive'] as bool? ?? false,
+      currentTool: json['currentTool']?.toString(),
+      startedAt: (json['startedAt'] as num?)?.toInt(),
+      lastActiveAt: (json['lastActiveAt'] as num?)?.toInt(),
+      idleTimeoutMinutes: (json['idleTimeoutMinutes'] as num?)?.toInt() ?? 15,
+      error: json['error']?.toString(),
     );
   }
 }
@@ -472,10 +550,9 @@ class UserModelOption {
   factory UserModelOption.fromJson(Map<String, dynamic> json) {
     final rawLevels = json['thinkingLevels'];
     final levels = rawLevels is List
-        ? rawLevels
-            .map(ThinkingLevel.parse)
-            .whereType<ThinkingLevel>()
-            .toList()
+        ? sortThinkingLevels(
+            rawLevels.map(ThinkingLevel.parse).whereType<ThinkingLevel>(),
+          )
         : null;
     return UserModelOption(
       id: json['id']?.toString() ?? '',
@@ -539,7 +616,7 @@ const Map<ModelIconKey, ProviderGroupMeta> _iconToGroup = {
   ModelIconKey.codex: ProviderGroupMeta('codex', 'Codex', ModelIconKey.codex, 60),
   ModelIconKey.grok: ProviderGroupMeta('grok', 'Grok', ModelIconKey.grok, 65),
   ModelIconKey.kimi: ProviderGroupMeta('kimi', 'Kimi', ModelIconKey.kimi, 68),
-  ModelIconKey.hunyuan: ProviderGroupMeta('hunyuan', 'Hunyuan', ModelIconKey.hunyuan, 69),
+  ModelIconKey.hunyuan: ProviderGroupMeta('hunyuan', 'HY', ModelIconKey.hunyuan, 69),
   ModelIconKey.llama: ProviderGroupMeta('llama', 'Llama', ModelIconKey.llama, 70),
   ModelIconKey.muse: ProviderGroupMeta('muse', 'Muse', ModelIconKey.muse, 71),
   ModelIconKey.mimo: ProviderGroupMeta('mimo', 'MiMo', ModelIconKey.mimo, 72),
@@ -555,22 +632,130 @@ const Map<ModelIconKey, ProviderGroupMeta> _iconToGroup = {
   ModelIconKey.sandbox: ProviderGroupMeta('ensemble', 'Ensemble', ModelIconKey.ensemble, 100),
 };
 
+final RegExp _hyVersionRe = RegExp(r'(?:^|[\s/_:-])hy[-_\s]?\d');
+final RegExp _openaiOSeriesRe = RegExp(r'\bo[134]\b');
+final RegExp _glmWordRe = RegExp(r'\b(glm|chatglm|zhipu|zai)\b');
+final RegExp _grokWordRe = RegExp(r'\b(grok|xai)\b');
+final RegExp _kimiWordRe = RegExp(r'\b(kimi|moonshot)\b');
+final RegExp _tencentWordRe = RegExp(r'\b(tencent|yuanbao)\b');
+final RegExp _metaWordRe = RegExp(r'\bmeta\b');
+final RegExp _cohereWordRe = RegExp(r'\b(command|cohere)\b');
+final RegExp _perplexityWordRe = RegExp(r'\b(sonar|perplexity)\b');
+final RegExp _phiRe = RegExp(r'\bphi[-\s]?\d');
+final RegExp _novaRe = RegExp(r'\bnova[-\s]|\bamazon\.nova\b');
+
+/// Infers a [ModelIconKey] from a model ID, display name, or provider hint.
+ModelIconKey? inferModelIconKey(String text) {
+  final s = text.toLowerCase();
+  if (s.contains('gemini') ||
+      s.contains('gemma') ||
+      s.contains('antigravity') ||
+      s.contains('agy') ||
+      s.contains('hydrogen')) {
+    return ModelIconKey.gemini;
+  }
+  if (s.contains('claude') ||
+      s.contains('anthropic') ||
+      s.contains('sonnet') ||
+      s.contains('opus') ||
+      s.contains('haiku')) {
+    return ModelIconKey.claude;
+  }
+  if (s.contains('codex')) return ModelIconKey.codex;
+  if (s.contains('gpt') ||
+      s.contains('chatgpt') ||
+      s.contains('openai') ||
+      _openaiOSeriesRe.hasMatch(s)) {
+    return ModelIconKey.openai;
+  }
+  if (s.contains('deepseek')) return ModelIconKey.deepseek;
+  if (s.contains('qwen') || s.contains('qwq')) return ModelIconKey.qwen;
+  if (_glmWordRe.hasMatch(s) || s.contains('glm-')) return ModelIconKey.glm;
+  if (_grokWordRe.hasMatch(s) || s.contains('grok-')) return ModelIconKey.grok;
+  if (_kimiWordRe.hasMatch(s) || s.contains('kimi-')) return ModelIconKey.kimi;
+  if (s.contains('minimax') || s.contains('abab')) return ModelIconKey.minimax;
+  if (s.contains('hunyuan') ||
+      _tencentWordRe.hasMatch(s) ||
+      _hyVersionRe.hasMatch(s)) {
+    return ModelIconKey.hunyuan;
+  }
+  if (s.contains('mimo') || s.contains('xiaomi')) return ModelIconKey.mimo;
+  if (s.contains('muse')) return ModelIconKey.muse;
+  if (s.contains('llama') || _metaWordRe.hasMatch(s)) return ModelIconKey.llama;
+  if (s.contains('mistral') ||
+      s.contains('mixtral') ||
+      s.contains('codestral') ||
+      s.contains('pixtral')) {
+    return ModelIconKey.mistral;
+  }
+  if (_cohereWordRe.hasMatch(s)) return ModelIconKey.cohere;
+  if (_perplexityWordRe.hasMatch(s)) return ModelIconKey.perplexity;
+  if (s.contains('nemotron') || s.contains('nvidia')) return ModelIconKey.nvidia;
+  if (_phiRe.hasMatch(s)) return ModelIconKey.phi;
+  if (_novaRe.hasMatch(s)) return ModelIconKey.nova;
+  if (s.contains('opencode')) return ModelIconKey.opencode;
+  if (s.contains('ensemble') || s.contains('sandbox')) {
+    return ModelIconKey.ensemble;
+  }
+  return null;
+}
+
 ProviderGroupMeta resolveModelProviderGroup(UserModelOption model) {
   final customGroup = model.providerGroup?.trim();
   if (customGroup != null && customGroup.isNotEmpty) {
+    final slug = customGroup
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    final effectiveSlug = slug.isEmpty ? 'custom' : slug;
+    if (effectiveSlug == 'opencode' || effectiveSlug == 'opencode-go') {
+      // OpenCode Go gateways proxy models from many labs; unwrap detected lab
+      // icons so models like DeepSeek, MiMo, or HY group under their own lab.
+      final effectiveIcon =
+          model.iconKey != ModelIconKey.spark &&
+                  model.iconKey != ModelIconKey.opencode
+              ? model.iconKey
+              : (inferModelIconKey('${model.id} ${model.displayName}') ??
+                  model.iconKey);
+      if (effectiveIcon != ModelIconKey.spark &&
+          effectiveIcon != ModelIconKey.opencode &&
+          effectiveIcon != ModelIconKey.agent &&
+          effectiveIcon != ModelIconKey.ensemble &&
+          effectiveIcon != ModelIconKey.sandbox) {
+        return _iconToGroup[effectiveIcon]!;
+      }
+      return _iconToGroup[ModelIconKey.opencode]!;
+    }
+    final matchedIcon =
+        effectiveSlug == 'your-agents' || effectiveSlug == 'shared-agents'
+            ? ModelIconKey.agent
+            : (inferModelIconKey(customGroup) ?? model.iconKey);
+    final order = effectiveSlug == 'your-agents'
+        ? 5
+        : effectiveSlug == 'shared-agents'
+            ? 7
+            : effectiveSlug == 'opencode-zen'
+                ? 88
+                : 500;
     return ProviderGroupMeta(
-      'custom:${customGroup.toLowerCase()}',
+      'custom:$effectiveSlug',
       customGroup,
-      model.iconKey,
-      50,
+      matchedIcon,
+      order,
     );
   }
   if (model.kind == 'agent') {
     return _iconToGroup[ModelIconKey.agent]!;
   }
-  final meta = _iconToGroup[model.iconKey];
-  if (meta != null) return meta;
-  return const ProviderGroupMeta('other', 'Other', ModelIconKey.spark, 110);
+  if (model.iconKey != ModelIconKey.spark) {
+    final meta = _iconToGroup[model.iconKey];
+    if (meta != null) return meta;
+  }
+  final inferred = inferModelIconKey('${model.id} ${model.displayName}');
+  if (inferred != null && inferred != ModelIconKey.spark) {
+    return _iconToGroup[inferred]!;
+  }
+  return const ProviderGroupMeta('other', 'Other', ModelIconKey.spark, 999);
 }
 
 List<ModelProviderGroup> groupModelsByProvider(List<UserModelOption> models) {
@@ -2094,6 +2279,12 @@ String detectMimeType(String filename) {
       return 'image/gif';
     case 'svg':
       return 'image/svg+xml';
+    case 'ico':
+      return 'image/x-icon';
+    case 'avif':
+      return 'image/avif';
+    case 'bmp':
+      return 'image/bmp';
     case 'mp4':
       return 'video/mp4';
     case 'webm':
