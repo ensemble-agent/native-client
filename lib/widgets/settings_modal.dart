@@ -1030,7 +1030,7 @@ class _SettingsModalState extends State<SettingsModal>
                 icon: LucideIcons.bell,
                 title: 'Notifications',
                 subtitle: 'Alerts for inactive chats while running.',
-                trailing: Switch(
+                trailing: _EnsembleSwitch(
                   key: const ValueKey('notifications-switch'),
                   value: ctrl.notificationsEnabled,
                   onChanged: (next) async {
@@ -1064,7 +1064,7 @@ class _SettingsModalState extends State<SettingsModal>
                   icon: icon,
                   title: title,
                   subtitle: subtitle,
-                  trailing: Switch(
+                  trailing: _EnsembleSwitch(
                     key: ValueKey('notify-${kind.name}-switch'),
                     value: ctrl.isNotificationKindEnabled(kind),
                     onChanged: ctrl.notificationsEnabled
@@ -1081,7 +1081,7 @@ class _SettingsModalState extends State<SettingsModal>
                 icon: LucideIcons.volume2,
                 title: 'Notification sound',
                 subtitle: 'Play a sound with each notification',
-                trailing: Switch(
+                trailing: _EnsembleSwitch(
                   value: ctrl.notificationSoundEnabled,
                   onChanged: ctrl.notificationsEnabled
                       ? (next) async {
@@ -1104,7 +1104,7 @@ class _SettingsModalState extends State<SettingsModal>
               title: 'Markdown auto-formatting',
               subtitle:
                   'Auto-close code blocks and continue lists/quotes on Enter.',
-              trailing: Switch(
+              trailing: _EnsembleSwitch(
                 value: ctrl.markdownAutoFormatEnabled,
                 onChanged: (next) async {
                   await ctrl.setMarkdownAutoFormatEnabled(next);
@@ -2594,7 +2594,7 @@ class _UpdatesCard extends StatelessWidget {
               title: 'Automatic updates',
               subtitle:
                   'Automatically check and download updates from GitHub Releases.',
-              trailing: Switch(
+              trailing: _EnsembleSwitch(
                 key: const ValueKey('auto-updates-switch'),
                 value: s.autoUpdatesEnabled,
                 onChanged: (next) =>

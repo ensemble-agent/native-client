@@ -182,6 +182,24 @@ void main() {
             .first,
       );
       expect(coloredBox.color, expectedBg);
+
+      // Must wrap text in Material with no fallback yellow underline decoration.
+      expect(
+        find.descendant(
+          of: find.byType(StartupAnimation),
+          matching: find.byType(Material),
+        ),
+        findsOneWidget,
+      );
+      final letter = tester.widget<Text>(
+        find
+            .descendant(
+              of: find.byType(StartupAnimation),
+              matching: find.text('E'),
+            )
+            .first,
+      );
+      expect(letter.style?.decoration, TextDecoration.none);
     }
   });
 }

@@ -402,31 +402,25 @@ class _ShareDialogState extends State<ShareDialog> {
                                 ),
                               ),
                               const SizedBox(width: 10),
-                              Opacity(
-                                opacity: (_saving || !allowPublic) ? 0.45 : 1.0,
-                                child: SpringSwitch(
-                                  value: _oneTime,
-                                  width: 40,
-                                  height: 22,
-                                  thumbSize: 16,
-                                  activeTrackColor: EnsembleTokens.mint,
-                                  inactiveTrackColor: t.surfaceHover,
-                                  activeThumbColor: Colors.white,
-                                  inactiveThumbColor: t.textSecondary,
-                                  borderColor: t.border,
-                                  activeBorderColor: EnsembleTokens.mint,
-                                  onChanged: (_saving || !allowPublic)
-                                      ? null
-                                      : (_) {
-                                          setState(() {
-                                            _oneTime = !_oneTime;
-                                            if (_oneTime) {
-                                              _selectedMode =
-                                                  ChatShareMode.public;
-                                            }
-                                          });
-                                        },
-                                ),
+                              SpringSwitch(
+                                value: _oneTime,
+                                activeTrackColor: EnsembleTokens.mint,
+                                inactiveTrackColor: t.surfaceHover,
+                                activeThumbColor: Colors.white,
+                                inactiveThumbColor: t.textSecondary,
+                                borderColor: t.border,
+                                activeBorderColor: EnsembleTokens.mint,
+                                onChanged: (_saving || !allowPublic)
+                                    ? null
+                                    : (_) {
+                                        setState(() {
+                                          _oneTime = !_oneTime;
+                                          if (_oneTime) {
+                                            _selectedMode =
+                                                ChatShareMode.public;
+                                          }
+                                        });
+                                      },
                               ),
                           ],
                           ),

@@ -182,9 +182,9 @@ class SpringSwitch extends StatefulWidget {
     super.key,
     required this.value,
     required this.onChanged,
-    this.width = 42,
-    this.height = 24,
-    this.thumbSize = 19,
+    this.width = defaultWidth,
+    this.height = defaultHeight,
+    this.thumbSize = defaultThumbSize,
     this.activeTrackColor,
     this.inactiveTrackColor,
     this.activeThumbColor,
@@ -193,6 +193,10 @@ class SpringSwitch extends StatefulWidget {
     this.activeBorderColor,
     this.spring = EnsembleSprings.pill,
   });
+
+  static const double defaultWidth = 42;
+  static const double defaultHeight = 24;
+  static const double defaultThumbSize = 18;
 
   final bool value;
   final ValueChanged<bool>? onChanged;
@@ -250,51 +254,62 @@ class _SpringSwitchState extends State<SpringSwitch>
     final inactiveThumb = widget.inactiveThumbColor ?? t.popover;
     final enabled = widget.onChanged != null;
 
-    return MouseRegion(
-      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      child: GestureDetector(
-        onTap: enabled ? () => widget.onChanged!(!widget.value) : null,
-        child: AnimatedBuilder(
-          animation: _ctrl,
-          builder: (_, _) {
-            final v = _ctrl.value;
-            final clamped = v.clamp(0.0, 1.0);
-            final borderCol = widget.borderColor != null
-                ? Color.lerp(
-                    widget.borderColor!,
-                    widget.activeBorderColor ?? activeTrack,
-                    clamped,
-                  )
-                : null;
-            return Container(
-              width: widget.width,
-              height: widget.height,
-              padding: const EdgeInsets.all(2.5),
-              decoration: BoxDecoration(
-                color: Color.lerp(inactiveTrack, activeTrack, clamped),
-                borderRadius: BorderRadius.circular(999),
-                border: borderCol != null ? Border.all(color: borderCol) : null,
-              ),
-              child: Align(
-                alignment: Alignment(-1.0 + 2.0 * v, 0.0),
-                child: Container(
-                  width: widget.thumbSize,
-                  height: widget.thumbSize,
+    return Semantics(
+      toggled: widget.value,
+      enabled: enabled,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.45,
+        child: MouseRegion(
+          cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          child: GestureDetector(
+            onTap: enabled ? () => widget.onChanged!(!widget.value) : null,
+            child: AnimatedBuilder(
+              animation: _ctrl,
+              builder: (_, _) {
+                final v = _ctrl.value;
+                final clamped = v.clamp(0.0, 1.0);
+                final borderCol = widget.borderColor != null
+                    ? Color.lerp(
+                        widget.borderColor!,
+                        widget.activeBorderColor ?? activeTrack,
+                        clamped,
+                      )
+                    : null;
+                final pad = ((widget.height - widget.thumbSize) / 2.0 -
+                        (borderCol != null ? 1.0 : 0.0))
+                    .clamp(0.0, double.infinity);
+                return Container(
+                  width: widget.width,
+                  height: widget.height,
+                  padding: EdgeInsets.all(pad),
                   decoration: BoxDecoration(
-                    color: Color.lerp(inactiveThumb, activeThumb, clamped),
-                    shape: BoxShape.circle,
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x26000000),
-                        blurRadius: 3,
-                        offset: Offset(0, 1),
-                      ),
-                    ],
+                    color: Color.lerp(inactiveTrack, activeTrack, clamped),
+                    borderRadius: BorderRadius.circular(999),
+                    border:
+                        borderCol != null ? Border.all(color: borderCol) : null,
                   ),
-                ),
-              ),
-            );
-          },
+                  child: Align(
+                    alignment: Alignment(-1.0 + 2.0 * v, 0.0),
+                    child: Container(
+                      width: widget.thumbSize,
+                      height: widget.thumbSize,
+                      decoration: BoxDecoration(
+                        color: Color.lerp(inactiveThumb, activeThumb, clamped),
+                        shape: BoxShape.circle,
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x26000000),
+                            blurRadius: 3,
+                            offset: Offset(0, 1),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
         ),
       ),
     );

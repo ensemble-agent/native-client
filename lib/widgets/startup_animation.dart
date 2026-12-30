@@ -256,6 +256,7 @@ class _StartupAnimationState extends State<StartupAnimation>
       height: 1.0,
       letterSpacing: -0.044 * fontSize,
       color: t.text,
+      decoration: TextDecoration.none,
     );
 
     final wordBoxWidth = _measureWordmarkBoxWidth(
@@ -326,155 +327,63 @@ class _StartupAnimationState extends State<StartupAnimation>
               final lineScaleX = _easeMain.transform(lineP);
               final lineOpacity = 0.52 * lineScaleX;
 
-              return ColoredBox(
-                color: t.bg,
-                child: Opacity(
-                  opacity: overlayOpacity,
-                  child: Transform.scale(
-                    scale: overlayScale,
-                    child: Center(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 24.0),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            // Emblem with shockwave ring
-                            Transform(
-                              alignment: Alignment.center,
-                              transform: Matrix4.identity()
-                                ..translateByDouble(emblemX, 0.0, 0.0, 1.0)
-                                ..scaleByDouble(
-                                  emblemScale,
-                                  emblemScale,
-                                  1.0,
-                                  1.0,
-                                )
-                                ..multiply(Matrix4.skewX(emblemSkewRad)),
-                              child: SizedBox(
-                                width: iconSize,
-                                height: iconSize,
-                                child: Stack(
-                                  clipBehavior: Clip.none,
-                                  children: [
-                                    if (ringOpacity > 0.001)
-                                      Positioned.fill(
-                                        child: Transform.scale(
-                                          scale: ringScale,
-                                          child: DecoratedBox(
-                                            decoration: BoxDecoration(
-                                              shape: BoxShape.circle,
-                                              border: Border.all(
-                                                color: t.text.withValues(
-                                                  alpha: ringOpacity,
-                                                ),
-                                                width: 1.0,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    Positioned.fill(
-                                      child: CustomPaint(
-                                        painter: _EnsembleMarkPainter(
-                                          elapsedSec: sec,
-                                          chevrons: _chevrons,
-                                          xSpring: _chevronXSpring,
-                                          ease: _easeMain,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            SizedBox(width: gap),
-                            // Wordmark "Ensemble" + hairline underline
-                            ClipRect(
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  wordPadLeft,
-                                  8.0,
-                                  wordPadRight,
-                                  8.0,
-                                ),
-                                child: IntrinsicWidth(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
+              return Material(
+                type: MaterialType.transparency,
+                child: ColoredBox(
+                  color: t.bg,
+                  child: Opacity(
+                    opacity: overlayOpacity,
+                    child: Transform.scale(
+                      scale: overlayScale,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24.0),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              // Emblem with shockwave ring
+                              Transform(
+                                alignment: Alignment.center,
+                                transform: Matrix4.identity()
+                                  ..translateByDouble(emblemX, 0.0, 0.0, 1.0)
+                                  ..scaleByDouble(
+                                    emblemScale,
+                                    emblemScale,
+                                    1.0,
+                                    1.0,
+                                  )
+                                  ..multiply(Matrix4.skewX(emblemSkewRad)),
+                                child: SizedBox(
+                                  width: iconSize,
+                                  height: iconSize,
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
                                     children: [
-                                      Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.baseline,
-                                        textBaseline: TextBaseline.alphabetic,
-                                        children: List.generate(
-                                          _word.length,
-                                          (i) {
-                                            final delay = 0.72 + i * 0.026;
-                                            final sp = _springValue(
-                                              _letterSpring,
-                                              sec - delay,
-                                            );
-                                            final ty = (1.0 - sp) * 28.0;
-                                            final tx =
-                                                (1.0 - sp) * (16.0 + i * 2.5);
-                                            final startSkewDeg =
-                                                i.isEven ? -12.0 : -8.0;
-                                            final skewRad = (1.0 - sp) *
-                                                startSkewDeg *
-                                                (math.pi / 180.0);
-                                            final op = sp.clamp(0.0, 1.0);
-
-                                            return Opacity(
-                                              opacity: op,
-                                              child: Transform(
-                                                alignment:
-                                                    Alignment.bottomCenter,
-                                                transform: Matrix4.identity()
-                                                  ..translateByDouble(
-                                                    tx,
-                                                    ty,
-                                                    0.0,
-                                                    1.0,
-                                                  )
-                                                  ..multiply(
-                                                    Matrix4.skewX(skewRad),
+                                      if (ringOpacity > 0.001)
+                                        Positioned.fill(
+                                          child: Transform.scale(
+                                            scale: ringScale,
+                                            child: DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                shape: BoxShape.circle,
+                                                border: Border.all(
+                                                  color: t.text.withValues(
+                                                    alpha: ringOpacity,
                                                   ),
-                                                child: Text(
-                                                  _word[i],
-                                                  style: wordStyle,
+                                                  width: 1.0,
                                                 ),
                                               ),
-                                            );
-                                          },
-                                        ),
-                                      ),
-                                      const SizedBox(height: 8.0),
-                                      Opacity(
-                                        opacity: lineOpacity,
-                                        child: Transform(
-                                          alignment: Alignment.centerLeft,
-                                          transform: Matrix4.diagonal3Values(
-                                            lineScaleX,
-                                            1.0,
-                                            1.0,
-                                          ),
-                                          child: Container(
-                                            height: 1.5,
-                                            decoration: BoxDecoration(
-                                              gradient: LinearGradient(
-                                                begin: Alignment.centerLeft,
-                                                end: Alignment.centerRight,
-                                                colors: [
-                                                  t.text,
-                                                  t.textMuted,
-                                                  Colors.transparent,
-                                                ],
-                                                stops: const [0.0, 0.65, 1.0],
-                                              ),
                                             ),
+                                          ),
+                                        ),
+                                      Positioned.fill(
+                                        child: CustomPaint(
+                                          painter: _EnsembleMarkPainter(
+                                            elapsedSec: sec,
+                                            chevrons: _chevrons,
+                                            xSpring: _chevronXSpring,
+                                            ease: _easeMain,
                                           ),
                                         ),
                                       ),
@@ -482,8 +391,103 @@ class _StartupAnimationState extends State<StartupAnimation>
                                   ),
                                 ),
                               ),
-                            ),
-                          ],
+                              SizedBox(width: gap),
+                              // Wordmark "Ensemble" + hairline underline
+                              ClipRect(
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    wordPadLeft,
+                                    8.0,
+                                    wordPadRight,
+                                    8.0,
+                                  ),
+                                  child: IntrinsicWidth(
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.baseline,
+                                          textBaseline: TextBaseline.alphabetic,
+                                          children: List.generate(
+                                            _word.length,
+                                            (i) {
+                                              final delay = 0.72 + i * 0.026;
+                                              final sp = _springValue(
+                                                _letterSpring,
+                                                sec - delay,
+                                              );
+                                              final ty = (1.0 - sp) * 28.0;
+                                              final tx =
+                                                  (1.0 - sp) * (16.0 + i * 2.5);
+                                              final startSkewDeg =
+                                                  i.isEven ? -12.0 : -8.0;
+                                              final skewRad = (1.0 - sp) *
+                                                  startSkewDeg *
+                                                  (math.pi / 180.0);
+                                              final op = sp.clamp(0.0, 1.0);
+
+                                              return Opacity(
+                                                opacity: op,
+                                                child: Transform(
+                                                  alignment:
+                                                      Alignment.bottomCenter,
+                                                  transform: Matrix4.identity()
+                                                    ..translateByDouble(
+                                                      tx,
+                                                      ty,
+                                                      0.0,
+                                                      1.0,
+                                                    )
+                                                    ..multiply(
+                                                      Matrix4.skewX(skewRad),
+                                                    ),
+                                                  child: Text(
+                                                    _word[i],
+                                                    style: wordStyle,
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8.0),
+                                        Opacity(
+                                          opacity: lineOpacity,
+                                          child: Transform(
+                                            alignment: Alignment.centerLeft,
+                                            transform: Matrix4.diagonal3Values(
+                                              lineScaleX,
+                                              1.0,
+                                              1.0,
+                                            ),
+                                            child: Container(
+                                              height: 1.5,
+                                              decoration: BoxDecoration(
+                                                gradient: LinearGradient(
+                                                  begin: Alignment.centerLeft,
+                                                  end: Alignment.centerRight,
+                                                  colors: [
+                                                    t.text,
+                                                    t.textMuted,
+                                                    Colors.transparent,
+                                                  ],
+                                                  stops: const [0.0, 0.65, 1.0],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
