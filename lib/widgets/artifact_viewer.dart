@@ -11,6 +11,7 @@ import '../theme/ensemble_theme.dart';
 import 'download_actions.dart';
 import 'markdown_renderer.dart';
 import 'smooth_scroll.dart';
+import 'spring_animations.dart';
 
 class ArtifactViewerPanel extends StatefulWidget {
   const ArtifactViewerPanel({
@@ -201,117 +202,130 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
     final t = context.tokens;
     final art = widget.artifact;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final topInset = MediaQuery.paddingOf(context).top;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final canOpenWorkspace = widget.onOpenWorkspaceFile != null &&
+        art.filePath.trim().isNotEmpty;
 
     return Container(
       decoration: BoxDecoration(
         color: t.bg,
         border: Border(left: BorderSide(color: t.border)),
       ),
-      child: SafeArea(
-        child: Column(
-          children: [
-            Container(
-              height: 56,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Column(
+        children: [
+          Material(
+            color: t.sidebar,
+            child: Container(
+              padding: EdgeInsets.fromLTRB(12, topInset + 10, 12, 10),
               decoration: BoxDecoration(
                 border: Border(bottom: BorderSide(color: t.border)),
               ),
-              child: Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
-                    _artifactIconForType(art.type),
-                    size: 17,
-                    color: t.textSecondary,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: widget.artifacts.length > 1
-                        ? PopupMenuButton<ArtifactItem>(
-                            tooltip: 'Switch artifact',
-                            color: t.popover,
-                            onSelected: widget.onSelectArtifact,
-                            itemBuilder: (_) => [
-                              for (final item in widget.artifacts)
-                                PopupMenuItem<ArtifactItem>(
-                                  value: item,
+                  Row(
+                    children: [
+                      Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          color: t.surface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: t.border),
+                        ),
+                        child: Center(
+                          child: Icon(
+                            _artifactIconForType(art.type),
+                            size: 16,
+                            color: t.text,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    art.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: t.text,
+                                      height: 1.2,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: t.surface,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(color: t.border),
+                                  ),
+                                  child: Text(
+                                    'v${art.version}',
+                                    style: TextStyle(
+                                      fontFamily: 'JetBrainsMono',
+                                      fontSize: 10.5,
+                                      color: t.textSecondary,
+                                      height: 1.0,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            if (canOpenWorkspace)
+                              InkWell(
+                                mouseCursor: SystemMouseCursors.click,
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: () =>
+                                    widget.onOpenWorkspaceFile!(art.filePath),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 1,
+                                  ),
                                   child: Row(
+                                    mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      if (item.id == art.id)
-                                        const Icon(
-                                          LucideIcons.check,
-                                          size: 14,
-                                          color: EnsembleTokens.mint,
-                                        )
-                                      else
-                                        const SizedBox(width: 14),
-                                      const SizedBox(width: 8),
+                                      Icon(
+                                        LucideIcons.folderOpen,
+                                        size: 11.5,
+                                        color: t.textMuted,
+                                      ),
+                                      const SizedBox(width: 4),
                                       Flexible(
                                         child: Text(
-                                          item.title,
+                                          art.filePath,
+                                          maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 12.5,
-                                            color: t.text,
+                                            fontFamily: 'JetBrainsMono',
+                                            fontSize: 10.5,
+                                            color: t.textMuted,
                                           ),
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
-                            ],
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        art.title,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: t.text,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Icon(
-                                      LucideIcons.chevronDown,
-                                      size: 14,
-                                      color: t.textMuted,
-                                    ),
-                                  ],
-                                ),
-                                Text(
-                                  '${art.filePath} · v${art.version}',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontFamily: 'JetBrainsMono',
-                                    fontSize: 10.5,
-                                    color: t.textMuted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          )
-                        : Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
+                              )
+                            else
                               Text(
-                                art.title,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: t.text,
-                                ),
-                              ),
-                              Text(
-                                '${art.filePath} · v${art.version}',
+                                art.filePath,
+                                maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontFamily: 'JetBrainsMono',
@@ -319,111 +333,235 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
                                   color: t.textMuted,
                                 ),
                               ),
-                            ],
-                          ),
-                  ),
-                  if (_canPreview)
-                    SegmentedButton<bool>(
-                      segments: const [
-                        ButtonSegment(value: true, label: Text('Preview')),
-                        ButtonSegment(value: false, label: Text('Code')),
-                      ],
-                      selected: {_previewMode},
-                      onSelectionChanged: (s) =>
-                          setState(() => _previewMode = s.first),
-                      showSelectedIcon: false,
-                      style: ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                        mouseCursor: WidgetStateMouseCursor.clickable,
-                        textStyle: WidgetStateProperty.all(
-                          const TextStyle(fontSize: 11),
+                          ],
                         ),
                       ),
-                    ),
-                  if (widget.onOpenWorkspaceFile != null &&
-                      art.filePath.trim().isNotEmpty)
-                    IconButton(
-                      tooltip: 'Open in Workspace',
-                      onPressed: () =>
-                          widget.onOpenWorkspaceFile!(art.filePath),
-                      icon: Icon(
-                        LucideIcons.folderOpen,
-                        size: 16,
-                        color: t.textSecondary,
+                      const SizedBox(width: 8),
+                      _ArtifactToolbarIconButton(
+                        tooltip: 'Refresh',
+                        onTap: _refreshing
+                            ? null
+                            : () async {
+                                setState(() {
+                                  _refreshing = true;
+                                  _error = null;
+                                });
+                                try {
+                                  await widget.onRefresh(art.id);
+                                } catch (e) {
+                                  if (mounted) {
+                                    setState(
+                                      () => _error = 'Refresh failed: $e',
+                                    );
+                                  }
+                                } finally {
+                                  if (mounted) {
+                                    setState(() => _refreshing = false);
+                                  }
+                                }
+                              },
+                        child: _refreshing
+                            ? SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.8,
+                                  color: t.textSecondary,
+                                ),
+                              )
+                            : Icon(
+                                LucideIcons.refreshCw,
+                                size: 15,
+                                color: t.textSecondary,
+                              ),
                       ),
-                    ),
-                  IconButton(
-                    tooltip: _copied ? 'Copied' : 'Copy source',
-                    onPressed: _copy,
-                    icon: Icon(
-                      _copied ? LucideIcons.check : LucideIcons.copy,
-                      size: 16,
-                      color: _copied ? EnsembleTokens.mint : t.textSecondary,
-                    ),
+                      const SizedBox(width: 6),
+                      _ArtifactToolbarIconButton(
+                        tooltip: _copied ? 'Copied' : 'Copy source',
+                        onTap: _copy,
+                        child: Icon(
+                          _copied ? LucideIcons.check : LucideIcons.copy,
+                          size: 15,
+                          color: _copied
+                              ? EnsembleTokens.mint
+                              : t.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      _ArtifactToolbarIconButton(
+                        tooltip: 'Save file',
+                        onTap: _download,
+                        child: Icon(
+                          LucideIcons.download,
+                          size: 15,
+                          color: t.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      _ArtifactToolbarIconButton(
+                        tooltip: 'Close artifact',
+                        onTap: widget.onClose,
+                        child: Icon(
+                          LucideIcons.x,
+                          size: 16,
+                          color: t.textSecondary,
+                        ),
+                      ),
+                    ],
                   ),
-                  IconButton(
-                    tooltip: 'Save file',
-                    onPressed: _download,
-                    icon: Icon(
-                      LucideIcons.download,
-                      size: 16,
-                      color: t.textSecondary,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Refresh',
-                    onPressed: _refreshing
-                        ? null
-                        : () async {
-                            setState(() {
-                              _refreshing = true;
-                              _error = null;
-                            });
-                            try {
-                              await widget.onRefresh(art.id);
-                            } catch (e) {
-                              if (mounted) {
-                                setState(() => _error = 'Refresh failed: $e');
-                              }
-                            } finally {
-                              if (mounted) setState(() => _refreshing = false);
-                            }
-                          },
-                    icon: Icon(
-                      LucideIcons.refreshCw,
-                      size: 16,
-                      color: t.textSecondary,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Close artifact',
-                    onPressed: widget.onClose,
-                    icon: Icon(LucideIcons.x, size: 17, color: t.textSecondary),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      if (_canPreview)
+                        _ArtifactViewModeSwitch(
+                          previewMode: _previewMode,
+                          onChanged: (next) =>
+                              setState(() => _previewMode = next),
+                        )
+                      else
+                        Container(
+                          height: 32,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: t.bg,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: t.border),
+                          ),
+                          child: Text(
+                            (art.language?.trim().isNotEmpty == true
+                                    ? art.language!.trim()
+                                    : art.type)
+                                .toLowerCase(),
+                            style: TextStyle(
+                              fontFamily: 'JetBrainsMono',
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: t.textSecondary,
+                              height: 1.0,
+                            ),
+                          ),
+                        ),
+                      const Spacer(),
+                      if (widget.artifacts.length > 1) ...[
+                        PopupMenuButton<ArtifactItem>(
+                          tooltip: 'Switch artifact',
+                          color: t.popover,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: BorderSide(color: t.border),
+                          ),
+                          onSelected: widget.onSelectArtifact,
+                          itemBuilder: (_) => [
+                            for (final item in widget.artifacts)
+                              PopupMenuItem<ArtifactItem>(
+                                value: item,
+                                child: Row(
+                                  children: [
+                                    if (item.id == art.id)
+                                      const Icon(
+                                        LucideIcons.check,
+                                        size: 14,
+                                        color: EnsembleTokens.mint,
+                                      )
+                                    else
+                                      const SizedBox(width: 14),
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        '${item.title} (v${item.version})',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          color: t.text,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                          child: Container(
+                            height: 32,
+                            constraints: const BoxConstraints(maxWidth: 190),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            decoration: BoxDecoration(
+                              color: t.bg,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: t.border),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    '${art.title} (v${art.version})',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: t.textSecondary,
+                                      height: 1.0,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(
+                                  LucideIcons.chevronDown,
+                                  size: 13.5,
+                                  color: t.textMuted,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (canOpenWorkspace) const SizedBox(width: 6),
+                      ],
+                      if (canOpenWorkspace)
+                        _ArtifactToolbarIconButton(
+                          tooltip: 'Open in Workspace',
+                          onTap: () =>
+                              widget.onOpenWorkspaceFile!(art.filePath),
+                          child: Icon(
+                            LucideIcons.folderOpen,
+                            size: 15,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                    ],
                   ),
                 ],
               ),
             ),
-            if (_error != null)
-              Container(
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                color: const Color(0x22EF4444),
-                child: Text(
-                  _error!,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFFFB7185),
-                  ),
+          ),
+          if (_error != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: const BoxDecoration(
+                color: Color(0x1AF43F5E),
+                border: Border(
+                  bottom: BorderSide(color: Color(0x4DF43F5E)),
                 ),
               ),
-            Expanded(
+              child: Text(
+                _error!,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFFFB7185),
+                ),
+              ),
+            ),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: bottomInset),
               child: _previewMode && _canPreview
                   ? _buildNativePreview(context, art, isDark)
                   : _buildCodeView(context, art, isDark),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -493,7 +631,7 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: t.border),
             ),
             child: Builder(
@@ -538,34 +676,41 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
         child: SmoothScrollBuilder(
           builder: (_, scrollCtrl) => SingleChildScrollView(
             controller: scrollCtrl,
-            child: DataTable(
-              headingRowColor: WidgetStateProperty.all(t.surface),
-              columns: [
-                for (final h in rows.first)
-                  DataColumn(
-                    label: Text(
-                      h,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        color: t.text,
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.border),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: DataTable(
+                headingRowColor: WidgetStateProperty.all(t.surface),
+                columns: [
+                  for (final h in rows.first)
+                    DataColumn(
+                      label: Text(
+                        h,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: t.text,
+                        ),
                       ),
                     ),
-                  ),
-              ],
-              rows: [
-                for (final r in rows.skip(1))
-                  DataRow(
-                    cells: [
-                      for (var i = 0; i < colCount; i++)
-                        DataCell(
-                          Text(
-                            i < r.length ? r[i] : '',
-                            style: TextStyle(color: t.textSecondary),
+                ],
+                rows: [
+                  for (final r in rows.skip(1))
+                    DataRow(
+                      cells: [
+                        for (var i = 0; i < colCount; i++)
+                          DataCell(
+                            Text(
+                              i < r.length ? r[i] : '',
+                              style: TextStyle(color: t.textSecondary),
+                            ),
                           ),
-                        ),
-                    ],
-                  ),
-              ],
+                      ],
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -607,7 +752,7 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: t.surface,
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(color: t.border),
           ),
           child: Row(
@@ -625,6 +770,178 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
         ),
         Expanded(child: _buildCodeView(context, art, isDark)),
       ],
+    );
+  }
+}
+
+class _ArtifactViewModeSwitch extends StatelessWidget {
+  const _ArtifactViewModeSwitch({
+    required this.previewMode,
+    required this.onChanged,
+  });
+
+  final bool previewMode;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final idx = previewMode ? 0 : 1;
+
+    return Container(
+      width: 216,
+      height: 32,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: t.bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: t.border),
+      ),
+      child: LayoutBuilder(
+        builder: (_, constraints) {
+          final slotW = constraints.maxWidth / 2;
+          return Stack(
+            children: [
+              SpringSegmentedIndicator(
+                activeIndex: idx,
+                slotWidth: slotW,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: t.popover,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: t.border),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x18000000),
+                        blurRadius: 4,
+                        offset: Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SizedBox.expand(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _segment(
+                      t: t,
+                      active: idx == 0,
+                      icon: LucideIcons.eye,
+                      label: 'Preview',
+                      onTap: () => onChanged(true),
+                    ),
+                    _segment(
+                      t: t,
+                      active: idx == 1,
+                      icon: LucideIcons.code2,
+                      label: 'Code',
+                      onTap: () => onChanged(false),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _segment({
+    required EnsembleTokens t,
+    required bool active,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    final color = active ? t.text : t.textSecondary;
+    return Expanded(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(icon, size: 13, color: color),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: color,
+                      height: 1.0,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ArtifactToolbarIconButton extends StatefulWidget {
+  const _ArtifactToolbarIconButton({
+    required this.tooltip,
+    required this.onTap,
+    required this.child,
+  });
+
+  final String tooltip;
+  final VoidCallback? onTap;
+  final Widget child;
+
+  @override
+  State<_ArtifactToolbarIconButton> createState() =>
+      _ArtifactToolbarIconButtonState();
+}
+
+class _ArtifactToolbarIconButtonState
+    extends State<_ArtifactToolbarIconButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final enabled = widget.onTap != null;
+    return Tooltip(
+      message: widget.tooltip,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.4,
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: InkWell(
+            mouseCursor:
+                enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+            onTap: widget.onTap,
+            borderRadius: BorderRadius.circular(8),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: _hovered && enabled ? t.surfaceHover : t.bg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.border),
+              ),
+              child: Center(child: widget.child),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
