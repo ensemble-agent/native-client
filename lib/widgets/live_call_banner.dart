@@ -122,15 +122,13 @@ class LiveCallBanner extends StatelessWidget {
                     InkWell(
                       mouseCursor: SystemMouseCursors.click,
                       onTap: onInterrupt,
-                      borderRadius: BorderRadius.circular(999),
+                      borderRadius: BorderRadius.circular(8),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
+                        width: 34,
+                        height: 34,
                         decoration: BoxDecoration(
                           color: t.surface,
-                          borderRadius: BorderRadius.circular(999),
+                          borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: t.border),
                         ),
                         child: Icon(
@@ -155,7 +153,7 @@ class LiveCallBanner extends StatelessWidget {
                   InkWell(
                     mouseCursor: SystemMouseCursors.click,
                     onTap: onToggleMute,
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(8),
                     child: Container(
                       width: 34,
                       height: 34,
@@ -163,7 +161,7 @@ class LiveCallBanner extends StatelessWidget {
                         color: state.muted
                             ? const Color(0x26F59E0B)
                             : t.surface,
-                        shape: BoxShape.circle,
+                        borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: t.border),
                       ),
                       child: Icon(
@@ -177,13 +175,13 @@ class LiveCallBanner extends StatelessWidget {
                   InkWell(
                     mouseCursor: SystemMouseCursors.click,
                     onTap: onEndCall,
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(8),
                     child: Container(
                       width: 34,
                       height: 34,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFE11D48),
-                        shape: BoxShape.circle,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE11D48),
+                        borderRadius: BorderRadius.circular(8),
                       ),
                       child: const Icon(
                         LucideIcons.phoneOff,
@@ -264,7 +262,7 @@ class _AudioRouteButton extends StatelessWidget {
       height: 34,
       decoration: BoxDecoration(
         color: bgColor,
-        shape: BoxShape.circle,
+        borderRadius: BorderRadius.circular(8),
         border: Border.all(color: borderColor),
       ),
       child: Icon(
@@ -351,7 +349,7 @@ class _AudioRouteButton extends StatelessWidget {
                       onSelectAudioRoute!(next);
                     }
                   : null),
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: BorderRadius.circular(8),
           child: buttonVisual,
         ),
       ),

@@ -221,7 +221,7 @@ class _AuthViewState extends State<AuthView> {
                           height: 44,
                           decoration: BoxDecoration(
                             color: t.text.withValues(alpha: _submitting ? 0.5 : 1),
-                            borderRadius: BorderRadius.circular(999),
+                            borderRadius: BorderRadius.circular(8),
                           ),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,

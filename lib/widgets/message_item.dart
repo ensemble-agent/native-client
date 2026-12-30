@@ -641,7 +641,7 @@ class _MessageItemViewState extends State<MessageItemView> {
                                   key: const ValueKey('message-edit-attach'),
                                   mouseCursor: SystemMouseCursors.click,
                                   onTap: _editSubmitting ? null : toggle,
-                                  borderRadius: BorderRadius.circular(999),
+                                  borderRadius: BorderRadius.circular(8),
                                   child: Container(
                                     width: 32,
                                     height: 32,
@@ -649,7 +649,7 @@ class _MessageItemViewState extends State<MessageItemView> {
                                       color: isOpen
                                           ? t.surfaceHover
                                           : Colors.transparent,
-                                      shape: BoxShape.circle,
+                                      borderRadius: BorderRadius.circular(8),
                                     ),
                                     child: Icon(
                                       LucideIcons.paperclip,
@@ -668,7 +668,9 @@ class _MessageItemViewState extends State<MessageItemView> {
                                 : () => _cancelEditing(msg),
                             style: OutlinedButton.styleFrom(
                               side: BorderSide(color: t.border),
-                              shape: const StadiumBorder(),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
                             ),
                             child: Text(
                               'Cancel',
@@ -683,7 +685,9 @@ class _MessageItemViewState extends State<MessageItemView> {
                             style: FilledButton.styleFrom(
                               backgroundColor: t.text,
                               foregroundColor: t.bg,
-                              shape: const StadiumBorder(),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
                             ),
                             child: _editSubmitting
                                 ? SizedBox(
@@ -2895,7 +2899,9 @@ class _PermissionCard extends StatelessWidget {
                                 onResolve(perm.requestId, optionId: opt.optionId),
                             style: OutlinedButton.styleFrom(
                               side: BorderSide(color: t.border),
-                              shape: const StadiumBorder(),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
                             ),
                             child: Text(
                               opt.name,
@@ -2909,7 +2915,9 @@ class _PermissionCard extends StatelessWidget {
                             style: FilledButton.styleFrom(
                               backgroundColor: t.text,
                               foregroundColor: t.bg,
-                              shape: const StadiumBorder(),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
                             ),
                             child: Text(
                               opt.name,

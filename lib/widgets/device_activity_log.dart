@@ -195,7 +195,7 @@ class _DeviceActivityLogDialogState extends State<DeviceActivityLogDialog> {
                       InkWell(
                         mouseCursor: SystemMouseCursors.click,
                         onTap: () => Navigator.of(context).pop(),
-                        borderRadius: BorderRadius.circular(999),
+                        borderRadius: BorderRadius.circular(8),
                         child: SizedBox(
                           width: 34,
                           height: 34,

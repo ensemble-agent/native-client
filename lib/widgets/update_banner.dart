@@ -266,7 +266,7 @@ class _BannerActionButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
         decoration: BoxDecoration(
           color: primary ? accent : t.surfaceHover,
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: BorderRadius.circular(8),
         ),
         child: Text(
           label,

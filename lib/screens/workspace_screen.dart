@@ -1746,7 +1746,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                               offsetY: 6,
                                               child: Material(
                                                 color: t.popover,
-                                                shape: CircleBorder(
+                                                shape: RoundedRectangleBorder(
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
                                                   side: BorderSide(
                                                       color: t.border),
                                                 ),
@@ -1755,8 +1757,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                                   mouseCursor:
                                                       SystemMouseCursors.click,
                                                   onTap: _scrollToBottom,
-                                                  customBorder:
-                                                      const CircleBorder(),
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
                                                   child: SizedBox(
                                                     width: 36,
                                                     height: 36,
@@ -2523,7 +2525,7 @@ class _StarterChipButton extends StatelessWidget {
           vertical: compact ? 6.5 : 8,
         ),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: BorderRadius.circular(8),
           border: Border.all(color: t.border),
         ),
         child: Row(

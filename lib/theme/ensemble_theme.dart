@@ -256,19 +256,42 @@ ThemeData _createEnsembleTheme({required bool dark}) {
       style: ButtonStyle(
         mouseCursor: WidgetStateMouseCursor.clickable,
         overlayColor: _EnsembleIconOverlayColor(t),
+        shape: WidgetStatePropertyAll<OutlinedBorder>(
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
       ),
     ),
-    textButtonTheme: const TextButtonThemeData(
-      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    textButtonTheme: TextButtonThemeData(
+      style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
+        shape: WidgetStatePropertyAll<OutlinedBorder>(
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+      ),
     ),
-    elevatedButtonTheme: const ElevatedButtonThemeData(
-      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
+        shape: WidgetStatePropertyAll<OutlinedBorder>(
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+      ),
     ),
-    filledButtonTheme: const FilledButtonThemeData(
-      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    filledButtonTheme: FilledButtonThemeData(
+      style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
+        shape: WidgetStatePropertyAll<OutlinedBorder>(
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+      ),
     ),
-    segmentedButtonTheme: const SegmentedButtonThemeData(
-      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    segmentedButtonTheme: SegmentedButtonThemeData(
+      style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
+        shape: WidgetStatePropertyAll<OutlinedBorder>(
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+      ),
     ),
     scrollbarTheme: ScrollbarThemeData(
       thickness: const WidgetStatePropertyAll<double>(6.0),
@@ -281,8 +304,13 @@ ThemeData _createEnsembleTheme({required bool dark}) {
       trackColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
       trackBorderColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
     ),
-    outlinedButtonTheme: const OutlinedButtonThemeData(
-      style: ButtonStyle(mouseCursor: WidgetStateMouseCursor.clickable),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: ButtonStyle(
+        mouseCursor: WidgetStateMouseCursor.clickable,
+        shape: WidgetStatePropertyAll<OutlinedBorder>(
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+      ),
     ),
     extensions: [t],
   );
