@@ -807,7 +807,7 @@ class _ArtifactViewModeSwitch extends StatelessWidget {
                 slotWidth: slotW,
                 child: Container(
                   decoration: BoxDecoration(
-                    color: t.popover,
+                    color: t.surface,
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(color: t.border),
                     boxShadow: const [

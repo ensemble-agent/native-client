@@ -8,8 +8,8 @@ Every view, panel, viewer, modal, menu, banner, and overlay in Ensemble Native C
 - Always use `context.tokens` (`EnsembleTokens`) instead of hardcoded colors for chrome, surfaces, borders, and text:
   - `t.bg` — primary content background
   - `t.sidebar` — panel/drawer/header chrome background
-  - `t.surface` / `t.surfaceHover` — secondary controls, badges, subtle fills, hover states
-  - `t.popover` — elevated menus, popovers, active soft segmented pills
+  - `t.surface` / `t.surfaceHover` — secondary controls, badges, subtle fills, active soft segmented pills, hover states
+  - `t.popover` — elevated menus and popovers
   - `t.border` — 1px hairline dividers and control borders
   - `t.text` / `t.textSecondary` / `t.textMuted` — typography hierarchy
   - `t.codeBg` / `t.codeHeader` — code and media canvas backgrounds
@@ -25,9 +25,9 @@ Every view, panel, viewer, modal, menu, banner, and overlay in Ensemble Native C
 - Do not modify the icons inside buttons when adjusting button container shape.
 
 ### 3. Uniform Heights, Alignment & Toolbar Controls
-- Keep sibling controls in the same header or toolbar at the **same height** (`28px` for dense browser toolbars, `32px` for standard panel headers/artifact/lightbox/modal toolbars).
+- Keep sibling controls in the same header or toolbar at the **same height** (`32px` / `32×32` for standard panel headers and toolbars including Browser, Artifacts, Image Viewer, and modals).
 - Action button groups in viewers and toolbars should use consistent presentation — do **not** alternate icon-only buttons and icon+text buttons randomly in the same control cluster. Prefer uniform icon-only square buttons (e.g., `32×32`) with clear tooltips and accessible labels.
-- Segmented switchers (such as Artifacts Preview/Code) must use a rounded-square outer track (`BorderRadius.circular(8)`, `height: 32`, `padding: 2`, `t.bg` with `t.border`) and a soft theme-native sliding inner indicator (`BorderRadius.circular(6)`, `t.popover` with `t.border` — avoid harsh inverted fills unless explicitly matched to web) with icons and labels dead-center vertically and horizontally (`height: 1.0` on label text styles).
+- Segmented switchers (such as Artifacts Preview/Code) must use a rounded-square outer track (`BorderRadius.circular(8)`, `height: 32`, `padding: 2`, `t.bg` with `t.border`) and a soft theme-native sliding inner indicator (`BorderRadius.circular(6)`, `t.surface` with `t.border` and subtle shadow — avoiding harsh inverted fills and matching web's `--cgpt-surface` in both light and dark themes) with icons and labels dead-center vertically and horizontally (`height: 1.0` on label text styles).
 - Panel headers on mobile must respect top safe-area insets by extending the `t.sidebar` background cleanly behind the status bar/notch.
 
 ### 4. Shared Behavior with Web

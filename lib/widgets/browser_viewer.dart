@@ -410,16 +410,27 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                         Expanded(
                           child: Row(
                             children: [
-                              Icon(
-                                LucideIcons.globe,
-                                size: 15,
-                                color: t.textSecondary,
+                              Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  color: t.surface,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: t.border),
+                                ),
+                                child: Center(
+                                  child: Icon(
+                                    LucideIcons.globe,
+                                    size: 16,
+                                    color: t.text,
+                                  ),
+                                ),
                               ),
-                              const SizedBox(width: 7),
+                              const SizedBox(width: 8),
                               Text(
                                 'Browser',
                                 style: TextStyle(
-                                  fontSize: 13,
+                                  fontSize: 13.5,
                                   fontWeight: FontWeight.w600,
                                   color: t.text,
                                   height: 1.0,
@@ -594,7 +605,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: SizedBox(
-                              height: 28,
+                              height: 32,
                               child: TextField(
                                 controller: _urlCtrl,
                                 focusNode: _urlFocus,
@@ -1183,8 +1194,8 @@ class _BrowserHeaderIconBtnState extends State<_BrowserHeaderIconBtn> {
             borderRadius: BorderRadius.circular(8),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 120),
-              width: 28,
-              height: 28,
+              width: 32,
+              height: 32,
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: BorderRadius.circular(8),
