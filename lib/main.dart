@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'screens/workspace_screen.dart';
 import 'services/app_logger.dart';
@@ -19,6 +21,7 @@ Future<void> main() async {
   final controller = AppController(storage: storage);
   // Start bootstrap immediately; UI paints first frame with zero blocking delay.
   controller.init();
+  unawaited(controller.updater.start());
   runApp(EnsembleApp(controller: controller));
 }
 

@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import '../models/ensemble_types.dart';
 import '../services/app_logger.dart';
+import '../services/app_updater.dart';
 import '../services/audio_route_service.dart';
 import '../services/client_log_reporter.dart';
 import '../services/device/android_device_host.dart';
@@ -33,6 +34,7 @@ class AppController extends ChangeNotifier {
     DeviceControlController? deviceControl,
     AndroidDeviceHost? androidDeviceHost,
     NotificationService? notifications,
+    AppUpdater? updater,
   })  : _storage = storage,
         _notifications = notifications ?? LocalNotificationService(),
         _streamBatcher = streamBatcher ?? StreamingUpdateBatcher(),
@@ -42,6 +44,7 @@ class AppController extends ChangeNotifier {
               baseUrl: storage.getServerUrl() ?? '',
               onCookieChanged: storage.setSessionCookie,
             ) {
+    _updater = updater ?? AppUpdater(storage: _storage);
     _ws = EnsembleWsClient(
       onMessage: _handleWsMessage,
       onConnected: _handleWsConnected,
@@ -137,7 +140,10 @@ class AppController extends ChangeNotifier {
   final StorageService _storage;
   final EnsembleApiClient _api;
   final StreamingUpdateBatcher _streamBatcher;
+  late final AppUpdater _updater;
   late final EnsembleWsClient _ws;
+
+  AppUpdater get updater => _updater;
   late final ClientLogReporter _logReporter;
   final NotificationService _notifications;
   AudioRecorder? _dictationRecorder;
@@ -3735,6 +3741,7 @@ class AppController extends ChangeNotifier {
     _toastTimer?.cancel();
     _syncTimer?.cancel();
     _draftSaveTimer?.cancel();
+    _updater.dispose();
     _deviceControl.removeListener(_syncAndroidForegroundLifecycle);
     _androidDeviceHost.unbindController();
     if (_androidForegroundRunning) {

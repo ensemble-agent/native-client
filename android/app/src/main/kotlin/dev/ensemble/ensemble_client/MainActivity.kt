@@ -9,6 +9,7 @@ import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -22,6 +23,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import dev.ensemble.ensemble_client.device.AppManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -154,6 +156,57 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getDisplayInfo" -> result.success(buildDisplayInfoMap())
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "canInstallPackages" -> {
+                        val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            packageManager.canRequestPackageInstalls()
+                        } else {
+                            true
+                        }
+                        result.success(allowed)
+                    }
+
+                    "openInstallPermissionSettings" -> {
+                        result.success(openUnknownSourcesSettings())
+                    }
+
+                    "installApk" -> {
+                        val apkPath = call.argument<String>("path")?.trim() ?: ""
+                        if (apkPath.isEmpty()) {
+                            result.error("INVALID_ARGS", "Missing APK path.", null)
+                            return@setMethodCallHandler
+                        }
+                        val replied = AtomicBoolean(false)
+                        val mainHandler = Handler(Looper.getMainLooper())
+                        AppManager.install(
+                            appContext = applicationContext,
+                            activityProvider = { this },
+                            requestId = "ota_update_${SystemClock.elapsedRealtime()}",
+                            apkPath = apkPath,
+                            timeoutMs = 120_000,
+                        ) { installResult ->
+                            mainHandler.post {
+                                if (!replied.compareAndSet(false, true)) return@post
+                                installResult.fold(
+                                    onSuccess = { result.success(true) },
+                                    onFailure = { err ->
+                                        result.error(
+                                            "INSTALL_FAILED",
+                                            err.message ?: "Failed to install update APK.",
+                                            null,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }
@@ -580,9 +633,29 @@ class MainActivity : FlutterActivity() {
         return false
     }
 
+    private fun openUnknownSourcesSettings(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            )
+            startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
     companion object {
         const val AUDIO_CHANNEL = "dev.ensemble.ensemble_client/audio"
         const val WINDOW_CHANNEL = "dev.ensemble.ensemble_client/window"
+        const val UPDATER_CHANNEL = "dev.ensemble.ensemble_client/updater"
         const val REQUEST_ROLE_ASSISTANT = 9104
         const val EXTRA_FROM_ASSISTANT = "ensemble.from_assistant"
         const val EXTRA_REQUEST_ID = "ensemble.request_id"

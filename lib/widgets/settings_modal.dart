@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/device_protocol.dart';
 import '../models/ensemble_types.dart';
 import '../services/app_logger.dart';
+import '../services/app_updater.dart';
 import '../services/device/device_executor.dart';
 import '../services/notification_service.dart';
 import '../state/app_controller.dart';
@@ -1141,6 +1142,10 @@ class _SettingsModalState extends State<SettingsModal>
             ),
           ],
         ),
+        const SizedBox(height: 18),
+        _SettingsSectionLabel(label: 'UPDATES'),
+        const SizedBox(height: 8),
+        _UpdatesCard(updater: ctrl.updater),
         const SizedBox(height: 18),
         _SettingsSectionLabel(label: 'DIAGNOSTICS'),
         const SizedBox(height: 8),
@@ -2530,6 +2535,173 @@ const List<_ShortcutInfo> _kKeyboardShortcuts = [
     ['Esc'],
   ),
 ];
+
+class _UpdatesCard extends StatelessWidget {
+  const _UpdatesCard({required this.updater});
+  final AppUpdater updater;
+
+  String _formatLastChecked(DateTime? dt) {
+    if (dt == null) return 'Never checked';
+    final diff = DateTime.now().difference(dt);
+    if (diff.inMinutes < 1) return 'Checked just now';
+    if (diff.inHours < 1) return 'Checked ${diff.inMinutes}m ago';
+    if (diff.inDays < 1) return 'Checked ${diff.inHours}h ago';
+    return 'Checked ${diff.inDays}d ago';
+  }
+
+  String _statusText(AppUpdateState s) {
+    final ver = s.currentVersion.isNotEmpty ? 'v${s.currentVersion}' : 'Current';
+    final checked = _formatLastChecked(s.lastCheckedAt);
+    final relTag = s.release?.tagName;
+    return switch (s.stage) {
+      UpdateStage.checking => '$ver · Checking GitHub Releases…',
+      UpdateStage.upToDate => '$ver · Up to date · $checked',
+      UpdateStage.available => '$ver · Update $relTag available',
+      UpdateStage.downloading => s.totalBytes > 0
+          ? 'Downloading $relTag… ${(s.progress * 100).round()}%'
+          : 'Downloading $relTag…',
+      UpdateStage.verifying => 'Verifying $relTag checksum…',
+      UpdateStage.readyToInstall => '$relTag verified and ready to install',
+      UpdateStage.needsPermission =>
+        'Allow "Install unknown apps" to install $relTag',
+      UpdateStage.installing => 'Installing $relTag…',
+      UpdateStage.error => s.errorMessage ?? 'Update check failed',
+      UpdateStage.idle => '$ver · $checked',
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return ListenableBuilder(
+      listenable: updater,
+      builder: (_, _) {
+        final s = updater.state;
+        final isBusy = s.stage == UpdateStage.checking ||
+            s.stage == UpdateStage.downloading ||
+            s.stage == UpdateStage.verifying ||
+            s.stage == UpdateStage.installing;
+        final release = s.release;
+        final isReady = s.stage == UpdateStage.readyToInstall;
+        final needsPerm = s.stage == UpdateStage.needsPermission;
+        final hasAvailableAsset =
+            s.stage == UpdateStage.available && s.asset != null;
+
+        return _SettingsCard(
+          children: [
+            _ResponsiveSettingsRow(
+              icon: LucideIcons.circleArrowUp,
+              title: 'Automatic updates',
+              subtitle:
+                  'Automatically check and download updates from GitHub Releases.',
+              trailing: Switch(
+                key: const ValueKey('auto-updates-switch'),
+                value: s.autoUpdatesEnabled,
+                onChanged: (next) =>
+                    unawaited(updater.setAutoUpdatesEnabled(next)),
+              ),
+            ),
+            Divider(height: 18, color: t.border),
+            Text(
+              _statusText(s),
+              style: TextStyle(
+                fontSize: 12,
+                color: s.stage == UpdateStage.error
+                    ? const Color(0xFFFB7185)
+                    : isReady
+                        ? EnsembleTokens.mint
+                        : needsPerm
+                            ? const Color(0xFFF59E0B)
+                            : t.textSecondary,
+              ),
+            ),
+            if (s.stage == UpdateStage.downloading ||
+                s.stage == UpdateStage.verifying ||
+                s.stage == UpdateStage.installing) ...[
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  minHeight: 3,
+                  value: s.stage == UpdateStage.downloading && s.totalBytes > 0
+                      ? s.progress
+                      : null,
+                  backgroundColor: t.surfaceHover,
+                  valueColor:
+                      const AlwaysStoppedAnimation<Color>(EnsembleTokens.cyan),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: isBusy
+                      ? null
+                      : () => unawaited(updater.checkForUpdates(manual: true)),
+                  child: Text(
+                    s.stage == UpdateStage.checking ? 'Checking…' : 'Check now',
+                    style: TextStyle(color: t.text),
+                  ),
+                ),
+                if (isReady)
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: EnsembleTokens.mint,
+                      foregroundColor: EnsembleTokens.ink,
+                    ),
+                    onPressed: () =>
+                        unawaited(updater.installDownloadedUpdate()),
+                    child: const Text('Install & Restart'),
+                  )
+                else if (needsPerm) ...[
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFF59E0B),
+                      foregroundColor: EnsembleTokens.ink,
+                    ),
+                    onPressed: () =>
+                        unawaited(updater.openInstallPermissionSettings()),
+                    child: const Text('Allow installs'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () =>
+                        unawaited(updater.installDownloadedUpdate()),
+                    child: Text('Retry install', style: TextStyle(color: t.text)),
+                  ),
+                ] else if (hasAvailableAsset)
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: EnsembleTokens.cyan,
+                      foregroundColor: EnsembleTokens.ink,
+                    ),
+                    onPressed: () => unawaited(
+                      updater.downloadUpdate(autoInstallAfter: true),
+                    ),
+                    child: const Text('Download & Install'),
+                  ),
+                if (release != null)
+                  OutlinedButton(
+                    onPressed: () {
+                      final uri = Uri.tryParse(release.htmlUrl);
+                      if (uri != null) {
+                        unawaited(
+                          launchUrl(uri, mode: LaunchMode.externalApplication),
+                        );
+                      }
+                    },
+                    child: Text('Release notes', style: TextStyle(color: t.text)),
+                  ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
 
 class _DiagnosticsCard extends StatelessWidget {
   const _DiagnosticsCard();

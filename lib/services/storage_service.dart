@@ -239,6 +239,30 @@ class StorageService {
   Future<void> setMarkdownAutoFormatEnabled(bool enabled) =>
       _prefs.setBool('ensemble.markdownAutoFormatEnabled', enabled);
 
+  bool getAutoUpdatesEnabled() =>
+      _prefs.getBool('ensemble.autoUpdatesEnabled') ?? true;
+
+  Future<void> setAutoUpdatesEnabled(bool enabled) =>
+      _prefs.setBool('ensemble.autoUpdatesEnabled', enabled);
+
+  int? getLastUpdateCheckMs() => _prefs.getInt('ensemble.lastUpdateCheckMs');
+
+  Future<void> setLastUpdateCheckMs(int epochMs) =>
+      _prefs.setInt('ensemble.lastUpdateCheckMs', epochMs);
+
+  String? getSkippedUpdateVersion() {
+    final val = _prefs.getString('ensemble.skippedUpdateVersion');
+    return (val != null && val.isNotEmpty) ? val : null;
+  }
+
+  Future<void> setSkippedUpdateVersion(String? version) async {
+    if (version == null || version.trim().isEmpty) {
+      await _prefs.remove('ensemble.skippedUpdateVersion');
+    } else {
+      await _prefs.setString('ensemble.skippedUpdateVersion', version.trim());
+    }
+  }
+
   String? getDeviceId() {
     final val = _prefs.getString(_keyDeviceId);
     return (val != null && val.isNotEmpty) ? val : null;
