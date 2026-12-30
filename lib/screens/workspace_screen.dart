@@ -24,6 +24,7 @@ import '../widgets/share_dialog.dart';
 import '../widgets/sidebar.dart';
 import '../widgets/smooth_scroll.dart';
 import '../widgets/spring_animations.dart';
+import '../widgets/update_banner.dart';
 import '../widgets/workspace_panel.dart';
 
 class WorkspaceScreen extends StatefulWidget {
@@ -878,6 +879,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              ListenableBuilder(
+                listenable: ctrl.updater,
+                builder: (_, _) => UpdateBanner(
+                  state: ctrl.updater.state,
+                  onDownload: () => unawaited(ctrl.updater.downloadUpdate()),
+                  onInstall: () =>
+                      unawaited(ctrl.updater.installDownloadedUpdate()),
+                  onOpenPermissionSettings: () => unawaited(
+                    ctrl.updater.openInstallPermissionSettings(),
+                  ),
+                  onDismiss: ctrl.updater.dismissBanner,
+                ),
+              ),
               ListenableBuilder(
                 listenable: Listenable.merge([
                   ctrl.deviceControl,
