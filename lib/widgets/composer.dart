@@ -2602,20 +2602,25 @@ class _ChatMcpButton extends StatelessWidget {
                     itemBuilder: (_, idx) {
                       final srv = servers[idx];
                       final enabled = localSet.contains(srv.id);
-                      return SwitchListTile(
+                      void toggleServer() {
+                        setSheetState(() {
+                          localCustom = true;
+                          if (localSet.contains(srv.id)) {
+                            localSet.remove(srv.id);
+                          } else {
+                            localSet.add(srv.id);
+                          }
+                        });
+                        onToggle(srv.id);
+                      }
+
+                      return ListTile(
                         dense: true,
-                        value: enabled,
-                        onChanged: (_) {
-                          setSheetState(() {
-                            localCustom = true;
-                            if (localSet.contains(srv.id)) {
-                              localSet.remove(srv.id);
-                            } else {
-                              localSet.add(srv.id);
-                            }
-                          });
-                          onToggle(srv.id);
-                        },
+                        onTap: toggleServer,
+                        trailing: SpringSwitch(
+                          value: enabled,
+                          onChanged: (_) => toggleServer(),
+                        ),
                         title: Text(
                           srv.name,
                           style: TextStyle(
