@@ -617,8 +617,8 @@ const Map<ModelIconKey, ProviderGroupMeta> _iconToGroup = {
   ModelIconKey.grok: ProviderGroupMeta('grok', 'Grok', ModelIconKey.grok, 65),
   ModelIconKey.kimi: ProviderGroupMeta('kimi', 'Kimi', ModelIconKey.kimi, 68),
   ModelIconKey.hunyuan: ProviderGroupMeta('hunyuan', 'HY', ModelIconKey.hunyuan, 69),
-  ModelIconKey.llama: ProviderGroupMeta('llama', 'Llama', ModelIconKey.llama, 70),
-  ModelIconKey.muse: ProviderGroupMeta('muse', 'Muse', ModelIconKey.muse, 71),
+  ModelIconKey.llama: ProviderGroupMeta('meta', 'Meta', ModelIconKey.llama, 70),
+  ModelIconKey.muse: ProviderGroupMeta('meta', 'Meta', ModelIconKey.llama, 70),
   ModelIconKey.mimo: ProviderGroupMeta('mimo', 'MiMo', ModelIconKey.mimo, 72),
   ModelIconKey.mistral: ProviderGroupMeta('mistral', 'Mistral', ModelIconKey.mistral, 80),
   ModelIconKey.opencode: ProviderGroupMeta('opencode', 'OpenCode', ModelIconKey.opencode, 90),
@@ -726,6 +726,11 @@ ProviderGroupMeta resolveModelProviderGroup(UserModelOption model) {
       }
       return _iconToGroup[ModelIconKey.opencode]!;
     }
+    if (effectiveSlug == 'meta' ||
+        effectiveSlug == 'llama' ||
+        effectiveSlug == 'muse') {
+      return _iconToGroup[ModelIconKey.llama]!;
+    }
     final matchedIcon =
         effectiveSlug == 'your-agents' || effectiveSlug == 'shared-agents'
             ? ModelIconKey.agent
@@ -747,11 +752,23 @@ ProviderGroupMeta resolveModelProviderGroup(UserModelOption model) {
   if (model.kind == 'agent') {
     return _iconToGroup[ModelIconKey.agent]!;
   }
+  final inferred = inferModelIconKey('${model.id} ${model.displayName}');
+  // Generic gateway/fallback icons should not hide a recognized lab.
+  if (inferred != null &&
+      inferred != ModelIconKey.spark &&
+      inferred != ModelIconKey.opencode &&
+      inferred != ModelIconKey.sandbox &&
+      inferred != ModelIconKey.ensemble &&
+      (model.iconKey == ModelIconKey.spark ||
+          model.iconKey == ModelIconKey.opencode ||
+          model.iconKey == ModelIconKey.sandbox ||
+          model.iconKey == ModelIconKey.ensemble)) {
+    return _iconToGroup[inferred]!;
+  }
   if (model.iconKey != ModelIconKey.spark) {
     final meta = _iconToGroup[model.iconKey];
     if (meta != null) return meta;
   }
-  final inferred = inferModelIconKey('${model.id} ${model.displayName}');
   if (inferred != null && inferred != ModelIconKey.spark) {
     return _iconToGroup[inferred]!;
   }

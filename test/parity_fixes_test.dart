@@ -69,6 +69,48 @@ void main() {
     expect(resolveModelProviderGroup(customGroupModel).order, 500);
   });
 
+  test('Llama and Muse models collapse into a single Meta group', () {
+    const models = [
+      UserModelOption(
+        id: 'meta-llama/llama-4-maverick',
+        displayName: 'Llama 4 Maverick',
+        iconKey: ModelIconKey.llama,
+      ),
+      UserModelOption(
+        id: 'meta/muse-1',
+        displayName: 'Muse 1',
+        iconKey: ModelIconKey.muse,
+      ),
+      UserModelOption(
+        id: 'opencode-go/muse-spark',
+        displayName: 'Muse Spark',
+        iconKey: ModelIconKey.muse,
+        providerGroup: 'OpenCode Go',
+      ),
+      UserModelOption(
+        id: 'custom/llama-3.3',
+        displayName: 'Llama 3.3',
+        iconKey: ModelIconKey.spark,
+        providerGroup: 'Meta',
+      ),
+      UserModelOption(
+        id: 'custom/muse-mini',
+        displayName: 'Muse Mini',
+        iconKey: ModelIconKey.spark,
+        providerGroup: 'Muse',
+      ),
+    ];
+
+    final groups = groupModelsByProvider(models);
+    expect(groups, hasLength(1));
+    final meta = groups.single;
+    expect(meta.key, 'meta');
+    expect(meta.label, 'Meta');
+    expect(meta.iconKey, ModelIconKey.llama);
+    expect(meta.order, 70);
+    expect(meta.models, hasLength(5));
+  });
+
   test('detectMimeType recognizes ico, avif, and bmp images', () {
     expect(detectMimeType('favicon.ico'), 'image/x-icon');
     expect(detectMimeType('photo.avif'), 'image/avif');
