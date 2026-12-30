@@ -85,33 +85,16 @@ class ModelPickerTriggerState extends State<ModelPickerTrigger> {
           offsetY: -14.0,
         ),
         pageBuilder: (ctx, _, _) {
-          return Stack(
-            children: [
-              Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTap: () => Navigator.of(ctx).maybePop(),
-                ),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                top: topOffset,
-                child: Material(
-                  color: Colors.transparent,
-                  child: _MobileModelPickerSheet(
-                    topOffset: topOffset,
-                    models: widget.models,
-                    selectedModelId: widget.selectedModelId,
-                    thinkingLevel: widget.thinkingLevel,
-                    splitByProvider: widget.splitByProvider,
-                    onSelectModel: widget.onSelectModel,
-                    onSelectThinkingLevel: widget.onSelectThinkingLevel,
-                    onManageVisibility: widget.onManageVisibility,
-                  ),
-                ),
-              ),
-            ],
+          return _MobileModelPickerOverlay(
+            topOffset: topOffset,
+            models: widget.models,
+            selectedModelId: widget.selectedModelId,
+            thinkingLevel: widget.thinkingLevel,
+            splitByProvider: widget.splitByProvider,
+            onSelectModel: widget.onSelectModel,
+            onSelectThinkingLevel: widget.onSelectThinkingLevel,
+            onManageVisibility: widget.onManageVisibility,
+            onDismiss: () => Navigator.of(ctx).maybePop(),
           );
         },
       ).whenComplete(() {
@@ -210,7 +193,7 @@ class ModelPickerTriggerState extends State<ModelPickerTrigger> {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: t.surface,
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: t.border),
                   ),
                   child: Row(
@@ -312,8 +295,84 @@ class _DesktopModelPickerPopoverState extends State<_DesktopModelPickerPopover> 
   }
 }
 
+class _MobileModelPickerOverlay extends StatefulWidget {
+  const _MobileModelPickerOverlay({
+    required this.topOffset,
+    required this.models,
+    required this.selectedModelId,
+    required this.thinkingLevel,
+    required this.splitByProvider,
+    required this.onSelectModel,
+    required this.onSelectThinkingLevel,
+    required this.onDismiss,
+    this.onManageVisibility,
+  });
+
+  final double topOffset;
+  final List<UserModelOption> models;
+  final String selectedModelId;
+  final ThinkingLevel? thinkingLevel;
+  final bool splitByProvider;
+  final ValueChanged<UserModelOption> onSelectModel;
+  final ValueChanged<ThinkingLevel> onSelectThinkingLevel;
+  final VoidCallback onDismiss;
+  final VoidCallback? onManageVisibility;
+
+  @override
+  State<_MobileModelPickerOverlay> createState() =>
+      _MobileModelPickerOverlayState();
+}
+
+class _MobileModelPickerOverlayState extends State<_MobileModelPickerOverlay> {
+  final GlobalKey<SwipeDismissSheetState> _sheetKey =
+      GlobalKey<SwipeDismissSheetState>();
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            key: const ValueKey('mobile-model-picker-backdrop'),
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onDismiss,
+            onVerticalDragStart: (_) =>
+                _sheetKey.currentState?.startExternalDrag(),
+            onVerticalDragUpdate: (details) => _sheetKey.currentState
+                ?.updateExternalDrag(details.delta.dy, upwardOnly: true),
+            onVerticalDragEnd: (details) => _sheetKey.currentState
+                ?.endExternalDrag(details.velocity.pixelsPerSecond.dy),
+            onVerticalDragCancel: () =>
+                _sheetKey.currentState?.cancelExternalDrag(),
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: widget.topOffset,
+          child: Material(
+            color: Colors.transparent,
+            child: _MobileModelPickerSheet(
+              sheetKey: _sheetKey,
+              topOffset: widget.topOffset,
+              models: widget.models,
+              selectedModelId: widget.selectedModelId,
+              thinkingLevel: widget.thinkingLevel,
+              splitByProvider: widget.splitByProvider,
+              onSelectModel: widget.onSelectModel,
+              onSelectThinkingLevel: widget.onSelectThinkingLevel,
+              onManageVisibility: widget.onManageVisibility,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _MobileModelPickerSheet extends StatelessWidget {
   const _MobileModelPickerSheet({
+    this.sheetKey,
     required this.topOffset,
     required this.models,
     required this.selectedModelId,
@@ -324,6 +383,7 @@ class _MobileModelPickerSheet extends StatelessWidget {
     this.onManageVisibility,
   });
 
+  final GlobalKey<SwipeDismissSheetState>? sheetKey;
   final double topOffset;
   final List<UserModelOption> models;
   final String selectedModelId;
@@ -343,6 +403,7 @@ class _MobileModelPickerSheet extends StatelessWidget {
         (screenH - topOffset - viewInsetsBottom - 16.0).clamp(200.0, screenH);
 
     return SwipeDismissSheet(
+      key: sheetKey,
       allowSwipeDown: true,
       allowSwipeUp: true,
       dismissThreshold: 80.0,
@@ -866,7 +927,7 @@ class _ModelPickerBodyState extends State<_ModelPickerBody> {
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             decoration: BoxDecoration(
                               color: active ? t.text : t.bg.withValues(alpha: 0.6),
-                              borderRadius: BorderRadius.circular(999),
+                              borderRadius: BorderRadius.circular(8),
                               border: active ? null : Border.all(color: t.border),
                             ),
                             child: Row(
