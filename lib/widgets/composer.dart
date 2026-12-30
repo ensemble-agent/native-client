@@ -12,6 +12,7 @@ import '../models/ensemble_types.dart';
 import '../services/clipboard_attachment_service.dart';
 import '../theme/ensemble_theme.dart';
 import 'image_lightbox.dart';
+import 'live_markdown_prompt.dart';
 import 'markdown_prompt_formatter.dart';
 import 'spring_animations.dart';
 import 'themed_select.dart';
@@ -588,20 +589,24 @@ class _ComposerBoxState extends State<ComposerBox> {
                   setState(() => _ctrlHeld = held);
                 }
               },
-              child: TextField(
+              child: LiveMarkdownPrompt(
                 controller: _textCtrl,
                 focusNode: _focusNode,
-                minLines: 1,
-                maxLines: 6,
-                textInputAction: Platform.isAndroid
-                    ? TextInputAction.newline
-                    : TextInputAction.send,
-                inputFormatters: [
-                  MarkdownPromptFormatter(
-                    enabled: widget.markdownAutoFormatEnabled,
-                  ),
-                ],
+                markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
+                placeholder: widget.isStreaming
+                    ? 'Steer active response (Enter) · Hold Ctrl to queue'
+                    : widget.isRecordingVoice
+                        ? 'Recording voice...'
+                        : 'Ask anything',
+                hintColor: widget.isRecordingVoice
+                    ? const Color(0xFFF43F5E)
+                    : t.textMuted,
                 onChanged: widget.onInputChanged,
+                onSubmit: () {
+                  if (computeCanSend(_textCtrl.text)) {
+                    _submitText(_textCtrl.text, deliveryMode: 'steer');
+                  }
+                },
                 contentInsertionConfiguration:
                     Platform.isAndroid && widget.fileUploadsEnabled
                         ? ContentInsertionConfiguration(
@@ -637,29 +642,6 @@ class _ComposerBoxState extends State<ComposerBox> {
                             },
                           )
                         : null,
-                style: TextStyle(
-                  fontSize: 15.5,
-                  height: 1.5,
-                  color: t.text,
-                ),
-                decoration: InputDecoration(
-                  hintText: widget.isStreaming
-                      ? 'Steer active response (Enter) · Hold Ctrl to queue'
-                      : widget.isRecordingVoice
-                          ? 'Recording voice...'
-                          : 'Ask anything',
-                  hintStyle: TextStyle(
-                    color: widget.isRecordingVoice
-                        ? const Color(0xFFF43F5E)
-                        : t.textMuted,
-                  ),
-                  border: InputBorder.none,
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 8,
-                  ),
-                ),
               ),
             ),
           ),
