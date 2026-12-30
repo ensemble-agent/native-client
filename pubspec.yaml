@@ -1,7 +1,7 @@
 name: ensemble_client
 description: "Native Flutter client for Ensemble on desktop and Android. Inspired by T3 Code and LibreChat."
 publish_to: 'none'
-version: 1.3.17+24
+version: 1.3.18+25
 
 environment:
   sdk: ^3.14.3

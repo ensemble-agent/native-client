@@ -7,7 +7,7 @@ import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 import 'swipe_dismiss_sheet.dart';
 
-class ModelPickerTrigger extends StatelessWidget {
+class ModelPickerTrigger extends StatefulWidget {
   const ModelPickerTrigger({
     super.key,
     required this.models,
@@ -27,21 +27,29 @@ class ModelPickerTrigger extends StatelessWidget {
   final ValueChanged<ThinkingLevel> onSelectThinkingLevel;
   final VoidCallback? onManageVisibility;
 
+  @override
+  State<ModelPickerTrigger> createState() => ModelPickerTriggerState();
+}
+
+class ModelPickerTriggerState extends State<ModelPickerTrigger> {
+  bool _isOpen = false;
+
   UserModelOption? get _selected {
-    if (models.isEmpty) return null;
-    for (final m in models) {
-      if (m.id == selectedModelId) return m;
+    if (widget.models.isEmpty) return null;
+    for (final m in widget.models) {
+      if (m.id == widget.selectedModelId) return m;
     }
-    return models.first;
+    return widget.models.first;
   }
 
   ThinkingLevel? get _effectiveThinking {
     final s = _selected;
     if (s == null) return null;
-    final levels = sortThinkingLevels(s.thinkingLevels ?? const <ThinkingLevel>[]);
+    final levels =
+        sortThinkingLevels(s.thinkingLevels ?? const <ThinkingLevel>[]);
     if (levels.isEmpty) return null;
-    if (thinkingLevel != null && levels.contains(thinkingLevel)) {
-      return thinkingLevel;
+    if (widget.thinkingLevel != null && levels.contains(widget.thinkingLevel)) {
+      return widget.thinkingLevel;
     }
     if (s.defaultThinkingLevel != null &&
         levels.contains(s.defaultThinkingLevel)) {
@@ -50,7 +58,9 @@ class ModelPickerTrigger extends StatelessWidget {
     return levels.first;
   }
 
-  void _openPicker(BuildContext context) {
+  void openPicker() {
+    if (!mounted || _isOpen) return;
+    _isOpen = true;
     final media = MediaQuery.of(context);
     final width = media.size.width;
     final box = context.findRenderObject() as RenderBox?;
@@ -91,20 +101,22 @@ class ModelPickerTrigger extends StatelessWidget {
                   color: Colors.transparent,
                   child: _MobileModelPickerSheet(
                     topOffset: topOffset,
-                    models: models,
-                    selectedModelId: selectedModelId,
-                    thinkingLevel: thinkingLevel,
-                    splitByProvider: splitByProvider,
-                    onSelectModel: onSelectModel,
-                    onSelectThinkingLevel: onSelectThinkingLevel,
-                    onManageVisibility: onManageVisibility,
+                    models: widget.models,
+                    selectedModelId: widget.selectedModelId,
+                    thinkingLevel: widget.thinkingLevel,
+                    splitByProvider: widget.splitByProvider,
+                    onSelectModel: widget.onSelectModel,
+                    onSelectThinkingLevel: widget.onSelectThinkingLevel,
+                    onManageVisibility: widget.onManageVisibility,
                   ),
                 ),
               ),
             ],
           );
         },
-      );
+      ).whenComplete(() {
+        _isOpen = false;
+      });
       return;
     }
 
@@ -134,20 +146,22 @@ class ModelPickerTrigger extends StatelessWidget {
               child: Material(
                 color: Colors.transparent,
                 child: _DesktopModelPickerPopover(
-                  models: models,
-                  selectedModelId: selectedModelId,
-                  thinkingLevel: thinkingLevel,
-                  splitByProvider: splitByProvider,
-                  onSelectModel: onSelectModel,
-                  onSelectThinkingLevel: onSelectThinkingLevel,
-                  onManageVisibility: onManageVisibility,
+                  models: widget.models,
+                  selectedModelId: widget.selectedModelId,
+                  thinkingLevel: widget.thinkingLevel,
+                  splitByProvider: widget.splitByProvider,
+                  onSelectModel: widget.onSelectModel,
+                  onSelectThinkingLevel: widget.onSelectThinkingLevel,
+                  onManageVisibility: widget.onManageVisibility,
                 ),
               ),
             ),
           ],
         );
       },
-    );
+    ).whenComplete(() {
+      _isOpen = false;
+    });
   }
 
   @override
@@ -161,7 +175,7 @@ class ModelPickerTrigger extends StatelessWidget {
     return InkWell(
       mouseCursor: SystemMouseCursors.click,
       hoverColor: t.surfaceHover.withValues(alpha: 0.7),
-      onTap: () => _openPicker(context),
+      onTap: openPicker,
       borderRadius: BorderRadius.circular(12),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),

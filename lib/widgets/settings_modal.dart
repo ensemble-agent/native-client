@@ -956,15 +956,24 @@ class _SettingsModalState extends State<SettingsModal>
                 followerAnchor: Alignment.topRight,
                 offset: const Offset(0, 6),
                 options: [
-                  const ThemedSelectOption<String>(
+                  ThemedSelectOption<String>(
                     value: '',
                     label: 'Use last selected',
-                  ),
-                  for (final m in ctrl.models)
-                    ThemedSelectOption<String>(
-                      value: m.id,
-                      label: m.displayName,
+                    leading: Icon(
+                      LucideIcons.sparkles,
+                      size: 14,
+                      color: t.textMuted,
                     ),
+                  ),
+                  for (final group in groupModelsByProvider(ctrl.models))
+                    for (final m in group.models)
+                      ThemedSelectOption<String>(
+                        value: m.id,
+                        label: m.displayName,
+                        leading: ModelIcon(iconKey: m.iconKey, size: 16),
+                        groupLabel: group.label,
+                        groupLeading: ModelIcon(iconKey: group.iconKey, size: 12),
+                      ),
                 ],
                 onSelected: (picked) async {
                   await ctrl.setDefaultModelId(picked.isEmpty ? null : picked);
@@ -972,14 +981,18 @@ class _SettingsModalState extends State<SettingsModal>
                 },
                 triggerBuilder: (_, toggle, _) {
                   final defId = ctrl.defaultModelId;
-                  final defLabel = (defId == null || defId.isEmpty)
-                      ? 'Use last selected'
-                      : (ctrl.models
-                              .where((m) => m.id == defId)
-                              .firstOrNull
-                              ?.displayName ??
-                          'Use last selected');
-                  return _buildSelectTrigger(t, defLabel, toggle);
+                  final defModel = (defId == null || defId.isEmpty)
+                      ? null
+                      : ctrl.models.where((m) => m.id == defId).firstOrNull;
+                  final defLabel = defModel?.displayName ?? 'Use last selected';
+                  return _buildSelectTrigger(
+                    t,
+                    defLabel,
+                    toggle,
+                    leading: defModel != null
+                        ? ModelIcon(iconKey: defModel.iconKey, size: 15)
+                        : null,
+                  );
                 },
               ),
             ),
@@ -1428,8 +1441,9 @@ class _SettingsModalState extends State<SettingsModal>
   Widget _buildSelectTrigger(
     EnsembleTokens t,
     String label,
-    VoidCallback onTap,
-  ) {
+    VoidCallback onTap, {
+    Widget? leading,
+  }) {
     return InkWell(
       mouseCursor: SystemMouseCursors.click,
       onTap: onTap,
@@ -1444,6 +1458,10 @@ class _SettingsModalState extends State<SettingsModal>
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (leading != null) ...[
+              leading,
+              const SizedBox(width: 7),
+            ],
             Flexible(
               child: Text(
                 label,

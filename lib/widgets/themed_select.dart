@@ -12,6 +12,9 @@ class ThemedSelectOption<T> {
     this.description,
     this.icon,
     this.iconColor,
+    this.leading,
+    this.groupLabel,
+    this.groupLeading,
   });
 
   final T value;
@@ -19,6 +22,9 @@ class ThemedSelectOption<T> {
   final String? description;
   final IconData? icon;
   final Color? iconColor;
+  final Widget? leading;
+  final String? groupLabel;
+  final Widget? groupLeading;
 }
 
 /// Anchored popover widget that stays glued to its trigger via [CompositedTransformTarget]
@@ -294,17 +300,16 @@ class EnsembleThemedDropdown<T> extends StatelessWidget {
               controller: scrollCtrl,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final opt in options)
-                    _ThemedSelectRow<T>(
-                      option: opt,
-                      selected: selectedValue != null && opt.value == selectedValue,
-                      onTap: () {
-                        close();
-                        onSelected(opt.value);
-                      },
-                    ),
-                ],
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _buildGroupedSelectRows<T>(
+                  context: ctx,
+                  options: options,
+                  selectedValue: selectedValue,
+                  onTap: (val) {
+                    close();
+                    onSelected(val);
+                  },
+                ),
               ),
             ),
           ),
@@ -398,15 +403,13 @@ Future<T?> showEnsembleAnchoredMenu<T>({
                     controller: scrollCtrl,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final opt in options)
-                          _ThemedSelectRow<T>(
-                            option: opt,
-                            selected: selectedValue != null &&
-                                opt.value == selectedValue,
-                            onTap: () => Navigator.of(dialogCtx).pop(opt.value),
-                          ),
-                      ],
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: _buildGroupedSelectRows<T>(
+                        context: dialogCtx,
+                        options: options,
+                        selectedValue: selectedValue,
+                        onTap: (val) => Navigator.of(dialogCtx).pop(val),
+                      ),
                     ),
                   ),
                 ),
@@ -417,6 +420,68 @@ Future<T?> showEnsembleAnchoredMenu<T>({
       );
     },
   );
+}
+
+List<Widget> _buildGroupedSelectRows<T>({
+  required BuildContext context,
+  required List<ThemedSelectOption<T>> options,
+  required T? selectedValue,
+  required ValueChanged<T> onTap,
+}) {
+  final t = context.tokens;
+  final children = <Widget>[];
+  String? lastGroup;
+  for (var i = 0; i < options.length; i++) {
+    final opt = options[i];
+    final group = opt.groupLabel;
+    if (group != null && group.isNotEmpty && group != lastGroup) {
+      if (i > 0) {
+        children.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+            child: Divider(height: 1, color: t.border),
+          ),
+        );
+      }
+      children.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+          child: Row(
+            children: [
+              if (opt.groupLeading != null) ...[
+                opt.groupLeading!,
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: Text(
+                  group.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.5,
+                    color: t.textMuted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      lastGroup = group;
+    } else if (group == null || group.isEmpty) {
+      lastGroup = null;
+    }
+    children.add(
+      _ThemedSelectRow<T>(
+        option: opt,
+        selected: selectedValue != null && opt.value == selectedValue,
+        onTap: () => onTap(opt.value),
+      ),
+    );
+  }
+  return children;
 }
 
 class _ThemedSelectRow<T> extends StatelessWidget {
@@ -448,7 +513,14 @@ class _ThemedSelectRow<T> extends StatelessWidget {
           ),
           child: Row(
             children: [
-              if (option.icon != null) ...[
+              if (option.leading != null) ...[
+                SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: Center(child: option.leading!),
+                ),
+                const SizedBox(width: 9),
+              ] else if (option.icon != null) ...[
                 Container(
                   width: 28,
                   height: 28,

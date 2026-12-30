@@ -44,6 +44,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _shouldAutoScroll = true;
   final SmoothScrollController _scrollCtrl = SmoothScrollController();
   final FocusNode _composerFocusNode = FocusNode();
+  final GlobalKey<ModelPickerTriggerState> _modelPickerKey =
+      GlobalKey<ModelPickerTriggerState>();
+  double _newChatPullDy = 0.0;
+  bool _newChatPullTriggered = false;
   int _sidebarSearchNonce = 0;
   String? _pendingEditMessageId;
   int _editRequestNonce = 0;
@@ -1281,6 +1285,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: ModelPickerTrigger(
+                            key: _modelPickerKey,
                             models: ctrl.models,
                             selectedModelId: ctrl.selectedModelId,
                             thinkingLevel: ctrl.thinkingLevel,
@@ -1553,8 +1558,42 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   final hideDocked =
                       dockedOpacity <= 0.001 && _lastIsEmpty;
 
-                  return CustomMultiChildLayout(
-                    delegate: _ChatBodyLayoutDelegate(dockProgress: v),
+                  return GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onVerticalDragStart: (_) {
+                      _newChatPullDy = 0.0;
+                      _newChatPullTriggered = false;
+                    },
+                    onVerticalDragUpdate: (details) {
+                      if (_newChatPullTriggered) return;
+                      if (ctrl.activeConversationId.isNotEmpty ||
+                          ctrl.messages.isNotEmpty) {
+                        return;
+                      }
+                      final delta = details.primaryDelta ?? 0.0;
+                      if (delta > 0) {
+                        _newChatPullDy += delta;
+                        if (_newChatPullDy >= 64.0) {
+                          _newChatPullTriggered = true;
+                          _modelPickerKey.currentState?.openPicker();
+                        }
+                      } else if (delta < -6.0) {
+                        _newChatPullDy = 0.0;
+                      }
+                    },
+                    onVerticalDragEnd: (details) {
+                      if (!_newChatPullTriggered &&
+                          ctrl.activeConversationId.isEmpty &&
+                          ctrl.messages.isEmpty &&
+                          _newChatPullDy >= 24.0 &&
+                          (details.primaryVelocity ?? 0.0) >= 420.0) {
+                        _modelPickerKey.currentState?.openPicker();
+                      }
+                      _newChatPullDy = 0.0;
+                      _newChatPullTriggered = false;
+                    },
+                    child: CustomMultiChildLayout(
+                      delegate: _ChatBodyLayoutDelegate(dockProgress: v),
                     children: [
                       LayoutId(
                         id: _ChatSlot.messages,
@@ -1814,6 +1853,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         child: child!,
                       ),
                     ],
+                    ),
                   );
                 },
                 child: composerArea,
