@@ -8,6 +8,7 @@ import 'theme/ensemble_theme.dart';
 import 'widgets/auth_view.dart';
 import 'widgets/brand_icons.dart';
 import 'widgets/smooth_scroll.dart';
+import 'widgets/startup_animation.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -45,18 +46,38 @@ class EnsembleApp extends StatelessWidget {
   }
 }
 
-class _RootRouter extends StatelessWidget {
+class _RootRouter extends StatefulWidget {
   const _RootRouter({required this.controller});
   final AppController controller;
 
   @override
+  State<_RootRouter> createState() => _RootRouterState();
+}
+
+class _RootRouterState extends State<_RootRouter> {
+  bool _startupIntroResolved = false;
+  bool _showStartupAnimation = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncStartupIntro();
+  }
+
+  void _syncStartupIntro() {
+    if (_startupIntroResolved || !widget.controller.initialized) return;
+    _startupIntroResolved = true;
+    _showStartupAnimation = widget.controller.user == null;
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller.authListenable,
+      listenable: widget.controller.authListenable,
       builder: (context, _) {
         final t = context.tokens;
 
-        if (!controller.initialized) {
+        if (!widget.controller.initialized) {
           return Scaffold(
             backgroundColor: t.bg,
             body: const Center(
@@ -65,11 +86,31 @@ class _RootRouter extends StatelessWidget {
           );
         }
 
-        if (controller.user == null) {
-          return AuthView(controller: controller);
+        if (!_startupIntroResolved) {
+          _startupIntroResolved = true;
+          _showStartupAnimation = widget.controller.user == null;
         }
 
-        return WorkspaceScreen(controller: controller);
+        if (widget.controller.user == null) {
+          if (_showStartupAnimation) {
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                AuthView(controller: widget.controller),
+                StartupAnimation(
+                  onComplete: () {
+                    if (mounted) {
+                      setState(() => _showStartupAnimation = false);
+                    }
+                  },
+                ),
+              ],
+            );
+          }
+          return AuthView(controller: widget.controller);
+        }
+
+        return WorkspaceScreen(controller: widget.controller);
       },
     );
   }
