@@ -683,13 +683,13 @@ class AppController extends ChangeNotifier {
     final user = _user;
     if (_disposed || user == null) return;
     final clean = modelId?.trim();
-    await _storage.setDefaultModelId(
-      user.id,
-      (clean == null || clean.isEmpty) ? null : clean,
-    );
+    final normalized = (clean == null || clean.isEmpty) ? null : clean;
+    await _storage.setDefaultModelId(user.id, normalized);
+    await _storage.setAssistantDefaultModelId(normalized);
     if (_disposed) return;
     _notifyIfAlive(_runtimeNotifier);
     _notifyIfAlive(_conversationsNotifier);
+    await _syncAssistantStateToNative();
   }
 
   void discardNewChatDraft() {
@@ -950,7 +950,16 @@ class AppController extends ChangeNotifier {
         'configured': _user != null && _api.baseUrl.isNotEmpty,
         'serverUrl': _api.baseUrl,
         'selectedModelId': _selectedModelId,
-        'models': _models.map((m) => m.toCompactJson()).toList(),
+        'defaultModelId': defaultModelId ?? '',
+        'models': _models.map((m) {
+          final group = resolveModelProviderGroup(m);
+          return {
+            ...m.toCompactJson(),
+            'groupKey': group.key,
+            'groupLabel': group.label,
+            'groupOrder': group.order,
+          };
+        }).toList(),
         'darkMode': darkMode,
       });
     } catch (e) {
@@ -1226,6 +1235,7 @@ class AppController extends ChangeNotifier {
     await _storage.cacheModels(_models);
 
     final deviceDefaultId = _storage.getDefaultModelId(user.id);
+    await _storage.setAssistantDefaultModelId(deviceDefaultId);
     if (deviceDefaultId != null &&
         _models.any((m) => m.id == deviceDefaultId)) {
       _selectedModelId = deviceDefaultId;
