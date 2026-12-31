@@ -2633,3 +2633,81 @@ List<ChatTimelineSegment> buildChatTimeline(ChatMessage message) {
 
   return segments;
 }
+
+class PortForward {
+  const PortForward({
+    required this.id,
+    required this.userId,
+    required this.conversationId,
+    required this.containerName,
+    required this.containerPort,
+    required this.label,
+    required this.publicAccess,
+    required this.shareToken,
+    required this.status,
+    this.expiresAt,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String userId;
+  final String conversationId;
+  final String containerName;
+  final int containerPort;
+  final String label;
+  final bool publicAccess;
+  final String shareToken;
+  final String status; // 'active' | 'stopped'
+  final int? expiresAt;
+  final int createdAt;
+
+  bool get isActive => status == 'active';
+
+  factory PortForward.fromJson(Map<String, dynamic> json) {
+    return PortForward(
+      id: json['id']?.toString() ?? '',
+      userId: json['userId']?.toString() ?? '',
+      conversationId: json['conversationId']?.toString() ?? '',
+      containerName: json['containerName']?.toString() ?? '',
+      containerPort: (json['containerPort'] as num?)?.toInt() ?? 0,
+      label: json['label']?.toString() ?? '',
+      publicAccess: json['publicAccess'] as bool? ?? false,
+      shareToken: json['shareToken']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'active',
+      expiresAt: (json['expiresAt'] as num?)?.toInt(),
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class DetectedContainerPort {
+  const DetectedContainerPort({
+    required this.port,
+    required this.address,
+    required this.processName,
+    required this.isHttp,
+    this.title,
+    this.loopbackOnly = false,
+    this.forwardId,
+  });
+
+  final int port;
+  final String address;
+  final String processName;
+  final bool isHttp;
+  final String? title;
+  final bool loopbackOnly;
+  final String? forwardId;
+
+  factory DetectedContainerPort.fromJson(Map<String, dynamic> json) {
+    return DetectedContainerPort(
+      port: (json['port'] as num?)?.toInt() ?? 0,
+      address: json['address']?.toString() ?? '',
+      processName: json['processName']?.toString() ?? '',
+      isHttp: json['isHttp'] as bool? ?? false,
+      title: json['title']?.toString(),
+      loopbackOnly: json['loopbackOnly'] as bool? ?? false,
+      forwardId: json['forwardId']?.toString(),
+    );
+  }
+}
