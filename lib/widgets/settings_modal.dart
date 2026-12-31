@@ -17,6 +17,7 @@ import '../state/device_control_controller.dart';
 import '../theme/ensemble_theme.dart';
 import 'brand_icons.dart';
 import 'device_activity_log.dart';
+import 'settings_extensions_tabs.dart';
 import 'share_dialog.dart';
 import 'shared_chat_view.dart';
 import 'smooth_scroll.dart';
@@ -44,7 +45,7 @@ class _SettingsModalState extends State<SettingsModal>
   static const _assistantChannel =
       MethodChannel('dev.ensemble.ensemble_client/assistant');
 
-  int _tab = 0; // 0 = General, 1 = Models, 2 = Shared Links, 3 = Remote Control, 4 = Assistant
+  int _tab = 0; // 0 = General, 1 = Models, 2 = Shared, 3 = Remote Control, 4 = Prompts, 5 = Skills, 6 = MCP, 7 = Assistant
   int _slideDir = 1;
   List<UserModelOption>? _allModels;
   bool _loadingModels = false;
@@ -56,6 +57,9 @@ class _SettingsModalState extends State<SettingsModal>
   final SmoothScrollController _modelsScrollCtrl = SmoothScrollController();
   final SmoothScrollController _sharesScrollCtrl = SmoothScrollController();
   final SmoothScrollController _remoteScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _promptsScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _skillsScrollCtrl = SmoothScrollController();
+  final SmoothScrollController _mcpScrollCtrl = SmoothScrollController();
   final SmoothScrollController _assistantScrollCtrl = SmoothScrollController();
   final GlobalKey _shortcutsSectionKey = GlobalKey();
   final TextEditingController _deviceNameCtrl = TextEditingController();
@@ -72,6 +76,9 @@ class _SettingsModalState extends State<SettingsModal>
     _modelsScrollCtrl.dispose();
     _sharesScrollCtrl.dispose();
     _remoteScrollCtrl.dispose();
+    _promptsScrollCtrl.dispose();
+    _skillsScrollCtrl.dispose();
+    _mcpScrollCtrl.dispose();
     _assistantScrollCtrl.dispose();
     _deviceNameCtrl.dispose();
     _deviceNameFocus.removeListener(_onDeviceNameFocusChange);
@@ -84,7 +91,7 @@ class _SettingsModalState extends State<SettingsModal>
   @override
   void initState() {
     super.initState();
-    _tab = widget.initialTab.clamp(0, 4);
+    _tab = widget.initialTab.clamp(0, 7);
     WidgetsBinding.instance.addObserver(this);
     _deviceNameCtrl.text =
         widget.controller.deviceControl.settings.deviceName;
@@ -216,6 +223,9 @@ class _SettingsModalState extends State<SettingsModal>
       if (widget.controller.chatSharingEnabled)
         (label: 'Shared', icon: LucideIcons.share2),
       (label: 'Remote Control', icon: LucideIcons.monitorSmartphone),
+      (label: 'Prompts', icon: LucideIcons.fileText),
+      (label: 'Skills', icon: LucideIcons.zap),
+      (label: 'MCP', icon: LucideIcons.plug),
       if (Platform.isAndroid) (label: 'Assistant', icon: LucideIcons.sparkles),
     ];
     final clampedTab = _tab.clamp(0, tabs.length - 1);
@@ -478,7 +488,28 @@ class _SettingsModalState extends State<SettingsModal>
                             ? _buildSharesTab(t)
                             : selectedLabel == 'Remote Control'
                                 ? _buildRemoteControlTab(t)
-                                : _buildAssistantTab(t),
+                                : selectedLabel == 'Prompts'
+                                    ? SettingsPromptsTab(
+                                        key: const ValueKey('settings-prompts-host'),
+                                        apiClient: widget.controller.apiClient,
+                                        scrollController: _promptsScrollCtrl,
+                                        onNotify: widget.controller.showToast,
+                                      )
+                                    : selectedLabel == 'Skills'
+                                        ? SettingsSkillsTab(
+                                            key: const ValueKey('settings-skills-host'),
+                                            apiClient: widget.controller.apiClient,
+                                            scrollController: _skillsScrollCtrl,
+                                            onNotify: widget.controller.showToast,
+                                          )
+                                        : selectedLabel == 'MCP'
+                                            ? SettingsMcpTab(
+                                                key: const ValueKey('settings-mcp-host'),
+                                                apiClient: widget.controller.apiClient,
+                                                scrollController: _mcpScrollCtrl,
+                                                onNotify: widget.controller.showToast,
+                                              )
+                                            : _buildAssistantTab(t),
               ),
             ),
           ),
@@ -521,6 +552,9 @@ class _SettingsModalState extends State<SettingsModal>
     if (selectedLabel == 'Models') return _modelsScrollCtrl;
     if (selectedLabel == 'Shared') return _sharesScrollCtrl;
     if (selectedLabel == 'Remote Control') return _remoteScrollCtrl;
+    if (selectedLabel == 'Prompts') return _promptsScrollCtrl;
+    if (selectedLabel == 'Skills') return _skillsScrollCtrl;
+    if (selectedLabel == 'MCP') return _mcpScrollCtrl;
     return _assistantScrollCtrl;
   }
 
@@ -533,6 +567,9 @@ class _SettingsModalState extends State<SettingsModal>
       return _loadingShares ? 'settings-shares-loading' : 'settings-shares';
     }
     if (selectedLabel == 'Remote Control') return 'settings-remote-control';
+    if (selectedLabel == 'Prompts') return 'settings-prompts-host';
+    if (selectedLabel == 'Skills') return 'settings-skills-host';
+    if (selectedLabel == 'MCP') return 'settings-mcp-host';
     return 'settings-assistant';
   }
 

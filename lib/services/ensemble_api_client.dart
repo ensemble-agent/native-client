@@ -1017,6 +1017,276 @@ class EnsembleApiClient {
         : '$path?token=${Uri.encodeQueryComponent(forward.shareToken)}';
   }
 
+  // ---- Custom Prompts (user) ----
+
+  Future<({List<CustomPrompt> prompts, bool customPromptsEnabled})>
+      fetchUserPrompts() async {
+    final data = await _requestJson('GET', '/api/prompts');
+    final raw = data['prompts'];
+    final prompts = raw is List
+        ? raw
+            .whereType<Map<String, dynamic>>()
+            .map(CustomPrompt.fromJson)
+            .toList()
+        : const <CustomPrompt>[];
+    return (
+      prompts: prompts,
+      customPromptsEnabled: data['customPromptsEnabled'] as bool? ?? true,
+    );
+  }
+
+  Future<CustomPrompt> saveUserPrompt({
+    String? id,
+    required String name,
+    String? slug,
+    String? description,
+    required String content,
+    bool enabled = true,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/prompts',
+      body: {
+        if (id != null && id.isNotEmpty) 'id': id,
+        'name': name,
+        if (slug != null && slug.trim().isNotEmpty) 'slug': slug.trim(),
+        'description': description ?? '',
+        'content': content,
+        'enabled': enabled,
+      },
+    );
+    final raw = data['prompt'];
+    if (raw is! Map<String, dynamic>) {
+      throw EnsembleApiException('Invalid prompt response', 500);
+    }
+    return CustomPrompt.fromJson(raw);
+  }
+
+  Future<void> deleteUserPrompt(String id) async {
+    await _requestJson('DELETE', '/api/prompts/${Uri.encodeComponent(id)}');
+  }
+
+  // ---- Skills (user) ----
+
+  Future<({List<CustomSkill> skills, bool customSkillsEnabled})>
+      fetchUserSkills() async {
+    final data = await _requestJson('GET', '/api/skills');
+    final raw = data['skills'];
+    final skills = raw is List
+        ? raw
+            .whereType<Map<String, dynamic>>()
+            .map(CustomSkill.fromJson)
+            .toList()
+        : const <CustomSkill>[];
+    return (
+      skills: skills,
+      customSkillsEnabled: data['customSkillsEnabled'] as bool? ?? true,
+    );
+  }
+
+  Future<CustomSkill> saveUserSkill({
+    String? id,
+    required String name,
+    String? slug,
+    String? description,
+    required String instructions,
+    bool enabled = true,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/skills',
+      body: {
+        if (id != null && id.isNotEmpty) 'id': id,
+        'name': name,
+        if (slug != null && slug.trim().isNotEmpty) 'slug': slug.trim(),
+        'description': description ?? '',
+        'instructions': instructions,
+        'enabled': enabled,
+      },
+    );
+    final raw = data['skill'];
+    if (raw is! Map<String, dynamic>) {
+      throw EnsembleApiException('Invalid skill response', 500);
+    }
+    return CustomSkill.fromJson(raw);
+  }
+
+  Future<List<CustomSkill>> toggleUserSkill(String id, bool enabled) async {
+    final data = await _requestJson(
+      'PUT',
+      '/api/skills/${Uri.encodeComponent(id)}/toggle',
+      body: {'enabled': enabled},
+    );
+    final raw = data['skills'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(CustomSkill.fromJson)
+        .toList();
+  }
+
+  Future<void> deleteUserSkill(String id) async {
+    await _requestJson('DELETE', '/api/skills/${Uri.encodeComponent(id)}');
+  }
+
+  // ---- MCP Servers (user) ----
+
+  static List<UserMcpServerView> _parseMcpServers(Object? raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(UserMcpServerView.fromJson)
+        .toList();
+  }
+
+  static List<McpMarketplaceItem> _parseMcpMarketplace(Object? raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(McpMarketplaceItem.fromJson)
+        .toList();
+  }
+
+  Future<
+      ({
+        List<UserMcpServerView> servers,
+        List<McpMarketplaceItem> marketplace,
+        bool customMcpEnabled,
+        bool mcpMarketplaceEnabled,
+        bool userCustomMcpEnabled,
+      })> fetchUserMcpCatalog() async {
+    final data = await _requestJson('GET', '/api/mcp/servers');
+    return (
+      servers: _parseMcpServers(data['servers']),
+      marketplace: _parseMcpMarketplace(data['marketplace']),
+      customMcpEnabled: data['customMcpEnabled'] as bool? ?? true,
+      mcpMarketplaceEnabled: data['mcpMarketplaceEnabled'] as bool? ?? true,
+      userCustomMcpEnabled: data['userCustomMcpEnabled'] as bool? ?? true,
+    );
+  }
+
+  Future<
+      ({
+        List<UserMcpServerView> servers,
+        List<McpMarketplaceItem> marketplace,
+      })> installMarketplaceMcpServer(String serverId) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/mcp/marketplace/${Uri.encodeComponent(serverId)}/install',
+    );
+    return (
+      servers: _parseMcpServers(data['servers']),
+      marketplace: _parseMcpMarketplace(data['marketplace']),
+    );
+  }
+
+  Future<
+      ({
+        List<UserMcpServerView> servers,
+        List<McpMarketplaceItem> marketplace,
+      })> uninstallMarketplaceMcpServer(String serverId) async {
+    final data = await _requestJson(
+      'DELETE',
+      '/api/mcp/marketplace/${Uri.encodeComponent(serverId)}/install',
+    );
+    return (
+      servers: _parseMcpServers(data['servers']),
+      marketplace: _parseMcpMarketplace(data['marketplace']),
+    );
+  }
+
+  Future<List<UserMcpServerView>> saveUserPersonalMcpServer({
+    String? id,
+    required String name,
+    String? description,
+    required String transport,
+    required String url,
+    String? bearerToken,
+    bool clearSecret = false,
+    bool enabled = true,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/mcp/personal',
+      body: {
+        if (id != null && id.isNotEmpty) 'id': id,
+        'name': name,
+        'description': description ?? '',
+        'transport': transport,
+        'url': url,
+        if (bearerToken != null && bearerToken.trim().isNotEmpty)
+          'bearerToken': bearerToken.trim(),
+        if (clearSecret) 'clearSecret': true,
+        'enabled': enabled,
+      },
+    );
+    return _parseMcpServers(data['servers']);
+  }
+
+  Future<
+      ({
+        bool ok,
+        List<McpToolSummary> tools,
+        String? error,
+        List<UserMcpServerView> servers,
+      })> testUserPersonalMcpServer(String serverId) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/mcp/personal/${Uri.encodeComponent(serverId)}/test',
+    );
+    final rawTools = data['tools'];
+    return (
+      ok: data['ok'] as bool? ?? false,
+      tools: rawTools is List
+          ? rawTools
+              .whereType<Map<String, dynamic>>()
+              .map(McpToolSummary.fromJson)
+              .toList()
+          : const <McpToolSummary>[],
+      error: data['error']?.toString(),
+      servers: _parseMcpServers(data['servers']),
+    );
+  }
+
+  Future<List<UserMcpServerView>> deleteUserPersonalMcpServer(
+    String serverId,
+  ) async {
+    final data = await _requestJson(
+      'DELETE',
+      '/api/mcp/personal/${Uri.encodeComponent(serverId)}',
+    );
+    return _parseMcpServers(data['servers']);
+  }
+
+  Future<List<UserMcpServerView>> toggleUserMcpServer(
+    String serverId,
+    bool enabled,
+  ) async {
+    final data = await _requestJson(
+      'PUT',
+      '/api/mcp/servers/${Uri.encodeComponent(serverId)}/toggle',
+      body: {'enabled': enabled},
+    );
+    return _parseMcpServers(data['servers']);
+  }
+
+  Future<List<UserMcpServerView>> saveUserMcpCredentials(
+    String serverId,
+    Map<String, String> values, {
+    String? accountLabel,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/mcp/servers/${Uri.encodeComponent(serverId)}/credentials',
+      body: {
+        'values': values,
+        if (accountLabel != null && accountLabel.trim().isNotEmpty)
+          'accountLabel': accountLabel.trim(),
+      },
+    );
+    return _parseMcpServers(data['servers']);
+  }
+
   void close() {
     _http.close(force: true);
   }

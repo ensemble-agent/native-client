@@ -289,6 +289,114 @@ class BrowserSessionState {
   }
 }
 
+class McpToolSummary {
+  const McpToolSummary({
+    required this.name,
+    this.description,
+  });
+
+  final String name;
+  final String? description;
+
+  factory McpToolSummary.fromJson(Map<String, dynamic> json) {
+    return McpToolSummary(
+      name: json['name']?.toString() ?? '',
+      description: json['description']?.toString(),
+    );
+  }
+}
+
+class McpCredentialField {
+  const McpCredentialField({
+    required this.key,
+    required this.label,
+    this.target = 'header',
+    this.headerName,
+    this.envName,
+    this.secret = false,
+    this.required = false,
+    this.placeholder,
+  });
+
+  final String key;
+  final String label;
+  final String target;
+  final String? headerName;
+  final String? envName;
+  final bool secret;
+  final bool required;
+  final String? placeholder;
+
+  factory McpCredentialField.fromJson(Map<String, dynamic> json) {
+    return McpCredentialField(
+      key: json['key']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      target: json['target']?.toString() ?? 'header',
+      headerName: json['headerName']?.toString(),
+      envName: json['envName']?.toString(),
+      secret: json['secret'] as bool? ?? false,
+      required: json['required'] as bool? ?? false,
+      placeholder: json['placeholder']?.toString(),
+    );
+  }
+}
+
+class McpMarketplaceItem {
+  const McpMarketplaceItem({
+    required this.id,
+    required this.name,
+    this.description = '',
+    required this.transport,
+    this.authMode = 'none',
+    this.credentialFields = const [],
+    this.tools = const [],
+    this.installed = false,
+    this.accessScope = 'all',
+    this.lastStatus,
+    this.lastError,
+  });
+
+  final String id;
+  final String name;
+  final String description;
+  final String transport;
+  final String authMode;
+  final List<McpCredentialField> credentialFields;
+  final List<McpToolSummary> tools;
+  final bool installed;
+  final String accessScope;
+  final String? lastStatus;
+  final String? lastError;
+
+  factory McpMarketplaceItem.fromJson(Map<String, dynamic> json) {
+    final rawFields = json['credentialFields'];
+    final rawTools = json['tools'];
+    return McpMarketplaceItem(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'MCP Server',
+      description: json['description']?.toString() ?? '',
+      transport: json['transport']?.toString() ?? 'http',
+      authMode: json['authMode']?.toString() ?? 'none',
+      credentialFields: rawFields is List
+          ? rawFields
+              .whereType<Map<String, dynamic>>()
+              .map(McpCredentialField.fromJson)
+              .toList()
+          : const [],
+      tools: rawTools is List
+          ? rawTools
+              .whereType<Map<String, dynamic>>()
+              .map(McpToolSummary.fromJson)
+              .toList()
+          : const [],
+      installed: json['installed'] as bool? ?? false,
+      accessScope: json['accessScope']?.toString() ?? 'all',
+      lastStatus: json['lastStatus']?.toString(),
+      lastError: json['lastError']?.toString(),
+    );
+  }
+}
+
 class UserMcpServerView {
   const UserMcpServerView({
     required this.id,
@@ -298,6 +406,17 @@ class UserMcpServerView {
     this.userDisabled = false,
     this.connected = true,
     this.toolCount = 0,
+    this.ownerUserId,
+    this.isPersonal = false,
+    this.installed = true,
+    this.url,
+    this.authMode = 'none',
+    this.credentialFields = const [],
+    this.defaultEnabled = true,
+    this.userStatus = 'ready_shared',
+    this.accountLabel,
+    this.tools = const [],
+    this.lastError,
   });
 
   final String id;
@@ -307,19 +426,64 @@ class UserMcpServerView {
   final bool userDisabled;
   final bool connected;
   final int toolCount;
+  final String? ownerUserId;
+  final bool isPersonal;
+  final bool installed;
+  final String? url;
+  final String authMode;
+  final List<McpCredentialField> credentialFields;
+  final bool defaultEnabled;
+  final String userStatus;
+  final String? accountLabel;
+  final List<McpToolSummary> tools;
+  final String? lastError;
 
   factory UserMcpServerView.fromJson(Map<String, dynamic> json) {
     final lastTools = json['lastTools'];
+    final rawTools = json['tools'];
+    final parsedTools = rawTools is List
+        ? rawTools
+            .whereType<Map<String, dynamic>>()
+            .map(McpToolSummary.fromJson)
+            .toList()
+        : lastTools is List
+            ? lastTools
+                .whereType<Map<String, dynamic>>()
+                .map(McpToolSummary.fromJson)
+                .toList()
+            : const <McpToolSummary>[];
+    final rawFields = json['credentialFields'];
+    final status = json['userStatus']?.toString();
+    final isConnected = json['connected'] as bool? ??
+        (status != null
+            ? (status == 'connected' || status == 'ready_shared')
+            : (json['requiresAuth'] as bool? ?? false
+                ? (json['isConnected'] as bool? ?? false)
+                : true));
     return UserMcpServerView(
       id: json['id']?.toString() ?? '',
       name: json['name']?.toString() ?? 'MCP Server',
       description: json['description']?.toString() ?? '',
       transport: json['transport']?.toString() ?? 'http',
       userDisabled: json['userDisabled'] as bool? ?? false,
-      connected: json['connected'] as bool? ??
-          (json['requiresAuth'] as bool? ?? false ? (json['isConnected'] as bool? ?? false) : true),
-      toolCount: (json['toolCount'] as num?)?.toInt() ??
-          (lastTools is List ? lastTools.length : 0),
+      connected: isConnected,
+      toolCount: (json['toolCount'] as num?)?.toInt() ?? parsedTools.length,
+      ownerUserId: json['ownerUserId']?.toString(),
+      isPersonal: json['isPersonal'] as bool? ?? false,
+      installed: json['installed'] as bool? ?? true,
+      url: json['url']?.toString(),
+      authMode: json['authMode']?.toString() ?? 'none',
+      credentialFields: rawFields is List
+          ? rawFields
+              .whereType<Map<String, dynamic>>()
+              .map(McpCredentialField.fromJson)
+              .toList()
+          : const [],
+      defaultEnabled: json['defaultEnabled'] as bool? ?? true,
+      userStatus: status ?? (isConnected ? 'ready_shared' : 'needs_setup'),
+      accountLabel: json['accountLabel']?.toString(),
+      tools: parsedTools,
+      lastError: json['lastError']?.toString(),
     );
   }
 }
@@ -2708,6 +2872,99 @@ class DetectedContainerPort {
       title: json['title']?.toString(),
       loopbackOnly: json['loopbackOnly'] as bool? ?? false,
       forwardId: json['forwardId']?.toString(),
+    );
+  }
+}
+
+class CustomPrompt {
+  const CustomPrompt({
+    required this.id,
+    required this.ownerUserId,
+    required this.isGlobal,
+    this.accessScope = 'all',
+    required this.name,
+    this.slug = '',
+    this.description = '',
+    required this.content,
+    this.enabled = true,
+    this.createdAt = 0,
+    this.updatedAt = 0,
+  });
+
+  final String id;
+  final String ownerUserId;
+  final bool isGlobal;
+  final String accessScope;
+  final String name;
+  final String slug;
+  final String description;
+  final String content;
+  final bool enabled;
+  final int createdAt;
+  final int updatedAt;
+
+  factory CustomPrompt.fromJson(Map<String, dynamic> json) {
+    return CustomPrompt(
+      id: json['id']?.toString() ?? '',
+      ownerUserId: json['ownerUserId']?.toString() ?? '',
+      isGlobal: json['isGlobal'] as bool? ?? false,
+      accessScope: json['accessScope']?.toString() ?? 'all',
+      name: json['name']?.toString() ?? '',
+      slug: json['slug']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      content: json['content']?.toString() ?? '',
+      enabled: json['enabled'] as bool? ?? true,
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class CustomSkill {
+  const CustomSkill({
+    required this.id,
+    required this.ownerUserId,
+    required this.isGlobal,
+    this.accessScope = 'all',
+    required this.name,
+    this.slug = '',
+    this.description = '',
+    required this.instructions,
+    this.enabled = true,
+    this.userDisabled = false,
+    this.createdAt = 0,
+    this.updatedAt = 0,
+  });
+
+  final String id;
+  final String ownerUserId;
+  final bool isGlobal;
+  final String accessScope;
+  final String name;
+  final String slug;
+  final String description;
+  final String instructions;
+  final bool enabled;
+  final bool userDisabled;
+  final int createdAt;
+  final int updatedAt;
+
+  bool get isEffectiveEnabled => enabled && !userDisabled;
+
+  factory CustomSkill.fromJson(Map<String, dynamic> json) {
+    return CustomSkill(
+      id: json['id']?.toString() ?? '',
+      ownerUserId: json['ownerUserId']?.toString() ?? '',
+      isGlobal: json['isGlobal'] as bool? ?? false,
+      accessScope: json['accessScope']?.toString() ?? 'all',
+      name: json['name']?.toString() ?? '',
+      slug: json['slug']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      instructions: json['instructions']?.toString() ?? '',
+      enabled: json['enabled'] as bool? ?? true,
+      userDisabled: json['userDisabled'] as bool? ?? false,
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+      updatedAt: (json['updatedAt'] as num?)?.toInt() ?? 0,
     );
   }
 }
