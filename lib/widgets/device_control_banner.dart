@@ -137,13 +137,13 @@ class DeviceControlBanner extends StatelessWidget {
                   child: InkWell(
                     mouseCursor: SystemMouseCursors.click,
                     onTap: onOpenLog,
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(8),
                     child: Container(
                       width: 32,
                       height: 32,
                       decoration: BoxDecoration(
                         color: t.surface,
-                        shape: BoxShape.circle,
+                        borderRadius: BorderRadius.circular(8),
                         border: Border.all(color: t.border),
                       ),
                       child: Icon(
@@ -163,7 +163,7 @@ class DeviceControlBanner extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: BoxDecoration(
                     color: const Color(0xFFE11D48),
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: const Row(
                     mainAxisSize: MainAxisSize.min,

@@ -286,7 +286,7 @@ class _ShareDialogState extends State<ShareDialog> {
                   InkWell(
                     mouseCursor: SystemMouseCursors.click,
                     onTap: _saving ? null : () => Navigator.of(context).pop(),
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(8),
                     child: SizedBox(
                       width: 34,
                       height: 34,
@@ -739,7 +739,9 @@ class _ShareDialogState extends State<ShareDialog> {
                       style: OutlinedButton.styleFrom(
                         foregroundColor: const Color(0xFFFB7185),
                         side: const BorderSide(color: Color(0x66F43F5E)),
-                        shape: const StadiumBorder(),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
                           vertical: 10,
@@ -757,7 +759,9 @@ class _ShareDialogState extends State<ShareDialog> {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: t.text,
                       side: BorderSide(color: t.border),
-                      shape: const StadiumBorder(),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
                         vertical: 10,
@@ -777,7 +781,9 @@ class _ShareDialogState extends State<ShareDialog> {
                       foregroundColor: t.bg,
                       disabledBackgroundColor: t.text.withValues(alpha: 0.3),
                       disabledForegroundColor: t.bg.withValues(alpha: 0.7),
-                      shape: const StadiumBorder(),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 16,
                         vertical: 10,

@@ -769,7 +769,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                             key: const ValueKey('composer-attach-toggle'),
                             mouseCursor: SystemMouseCursors.click,
                             onTap: toggle,
-                            borderRadius: BorderRadius.circular(999),
+                            borderRadius: BorderRadius.circular(8),
                             child: Container(
                               width: 32,
                               height: 32,
@@ -777,7 +777,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                                 color: isOpen
                                     ? t.surfaceHover
                                     : Colors.transparent,
-                                shape: BoxShape.circle,
+                                borderRadius: BorderRadius.circular(8),
                               ),
                               child: Icon(
                                 LucideIcons.paperclip,
@@ -884,7 +884,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                             color: widget.isLiveCallActive
                                 ? const Color(0xFFE11D48)
                                 : t.text,
-                            shape: BoxShape.circle,
+                            borderRadius: BorderRadius.circular(8),
                           ),
                           child: Icon(
                             widget.isLiveCallActive
@@ -920,7 +920,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                             color: _ctrlHeld
                                 ? const Color(0xFF059669)
                                 : t.bg,
-                            borderRadius: BorderRadius.circular(999),
+                            borderRadius: BorderRadius.circular(8),
                             border: _ctrlHeld
                                 ? null
                                 : Border.all(color: t.border),
@@ -963,7 +963,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                           height: 36,
                           decoration: BoxDecoration(
                             color: t.text,
-                            shape: BoxShape.circle,
+                            borderRadius: BorderRadius.circular(8),
                           ),
                           child: Icon(
                             LucideIcons.square,
@@ -991,7 +991,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                             height: 36,
                             decoration: BoxDecoration(
                               color: t.text,
-                              shape: BoxShape.circle,
+                              borderRadius: BorderRadius.circular(8),
                             ),
                             child: Icon(
                               LucideIcons.arrowUp,
@@ -1085,7 +1085,7 @@ class _MicButton extends StatelessWidget {
           color: isRecording
               ? const Color(0x26F43F5E)
               : Colors.transparent,
-          shape: BoxShape.circle,
+          borderRadius: BorderRadius.circular(8),
           border: isRecording
               ? Border.all(color: const Color(0xFFF43F5E))
               : null,
@@ -1233,7 +1233,7 @@ class _PendingAttachmentChip extends StatelessWidget {
                       height: 22,
                       decoration: BoxDecoration(
                         color: t.surfaceHover,
-                        shape: BoxShape.circle,
+                        borderRadius: BorderRadius.circular(6),
                       ),
                       child: Icon(LucideIcons.x, size: 12.5, color: t.text),
                     ),
@@ -1279,7 +1279,7 @@ class _ShareDevicePill extends StatelessWidget {
           key: const ValueKey('share-device-toggle'),
           mouseCursor: SystemMouseCursors.click,
           onTap: onTap,
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: BorderRadius.circular(8),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
             width: compact ? 32 : null,
@@ -1291,7 +1291,7 @@ class _ShareDevicePill extends StatelessWidget {
               color: attached
                   ? EnsembleTokens.mint.withValues(alpha: 0.14)
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(999),
+              borderRadius: BorderRadius.circular(8),
               border: Border.all(
                 color: attached
                     ? EnsembleTokens.mint.withValues(alpha: 0.55)
@@ -1400,13 +1400,13 @@ class _PermissionPillMenu extends StatelessWidget {
             key: const ValueKey('permission-policy-toggle'),
             mouseCursor: SystemMouseCursors.click,
             onTap: toggle,
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(8),
             child: Container(
               height: 32,
               padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
               decoration: BoxDecoration(
                 color: isOpen ? t.surfaceHover : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: t.border),
               ),
               child: Row(
@@ -1496,13 +1496,13 @@ class _ModePillMenu extends StatelessWidget {
             key: const ValueKey('composer-mode-toggle'),
             mouseCursor: SystemMouseCursors.click,
             onTap: toggle,
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(8),
             child: Container(
               height: 32,
               padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
               decoration: BoxDecoration(
                 color: isOpen ? t.surfaceHover : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: t.border),
               ),
               child: Row(
@@ -1855,13 +1855,13 @@ class _ComposerMoreMenu extends StatelessWidget {
             key: const ValueKey('composer-more-toggle'),
             mouseCursor: SystemMouseCursors.click,
             onTap: toggle,
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(8),
             child: Container(
               width: 32,
               height: 32,
               decoration: BoxDecoration(
                 color: isOpen ? t.surfaceHover : Colors.transparent,
-                shape: BoxShape.circle,
+                borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: t.border),
               ),
               child: Center(
@@ -1951,13 +1951,13 @@ class _ContextRingButton extends StatelessWidget {
           key: const ValueKey('composer-context-toggle'),
           mouseCursor: SystemMouseCursors.click,
           onTap: toggle,
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: BorderRadius.circular(8),
           child: Container(
             width: 32,
             height: 32,
             decoration: BoxDecoration(
               color: isOpen ? t.surfaceHover : Colors.transparent,
-              shape: BoxShape.circle,
+              borderRadius: BorderRadius.circular(8),
             ),
             child: Center(
               child: SizedBox(
@@ -2413,7 +2413,7 @@ class _ReferencedChatChip extends StatelessWidget {
                   key: const ValueKey('referenced-chat-remove'),
                   mouseCursor: SystemMouseCursors.click,
                   onTap: onRemove,
-                  borderRadius: BorderRadius.circular(999),
+                  borderRadius: BorderRadius.circular(6),
                   child: SizedBox(
                     width: 24,
                     height: 24,
@@ -2660,7 +2660,7 @@ class _ChatMcpButton extends StatelessWidget {
               onReset: onReset,
             ),
           ),
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: BorderRadius.circular(8),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
             width: compact ? 32 : null,
@@ -2672,7 +2672,7 @@ class _ChatMcpButton extends StatelessWidget {
               color: isCustom
                   ? const Color(0xFF0EA5E9).withValues(alpha: 0.14)
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(999),
+              borderRadius: BorderRadius.circular(8),
               border: Border.all(
                 color: isCustom
                     ? const Color(0xFF0EA5E9).withValues(alpha: 0.55)

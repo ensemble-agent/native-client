@@ -237,7 +237,9 @@ class _SharedChatViewState extends State<SharedChatView> {
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: t.text,
                                 side: BorderSide(color: t.border),
-                                shape: const StadiumBorder(),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
                               ),
                               child: const Text('Back'),
                             ),

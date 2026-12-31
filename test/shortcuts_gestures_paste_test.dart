@@ -529,7 +529,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(sheetFinder, findsNothing);
 
-      // 3. Dismisses on outside tap below sheet.
+      // 3. Dismisses on swipe-up from the dimmed backdrop underneath the sheet.
+      await tester.tap(find.byType(ModelPickerTrigger));
+      await tester.pumpAndSettle();
+      final openSheetRect = tester.getRect(sheetFinder);
+      final underSheetPoint = Offset(
+        openSheetRect.center.dx,
+        (openSheetRect.bottom + 80.0).clamp(0.0, 620.0),
+      );
+      await tester.dragFrom(underSheetPoint, const Offset(0, -160));
+      await tester.pumpAndSettle();
+      expect(sheetFinder, findsNothing);
+
+      // 4. Dismisses on outside tap below sheet.
       await tester.tap(find.byType(ModelPickerTrigger));
       await tester.pumpAndSettle();
       await tester.tapAt(const Offset(180, 600));

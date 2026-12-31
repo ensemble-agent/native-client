@@ -284,7 +284,7 @@ class _SettingsModalState extends State<SettingsModal>
                       InkWell(
                         mouseCursor: SystemMouseCursors.click,
                         onTap: () => Navigator.of(context).pop(),
-                        borderRadius: BorderRadius.circular(999),
+                        borderRadius: BorderRadius.circular(8),
                         child: SizedBox(
                           width: 34,
                           height: 34,
@@ -2045,7 +2045,7 @@ class _SettingsModalState extends State<SettingsModal>
                                   s.copyWith(commandAllowlist: next),
                                 );
                               },
-                              borderRadius: BorderRadius.circular(999),
+                              borderRadius: BorderRadius.circular(6),
                               child: Padding(
                                 padding: const EdgeInsets.all(2),
                                 child: Icon(

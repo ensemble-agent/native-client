@@ -381,6 +381,10 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
             ? EnsembleTokens.mint.withValues(alpha: 0.35)
             : t.border;
 
+    final topInset = MediaQuery.paddingOf(context).top;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final isWide = MediaQuery.sizeOf(context).width >= 480;
+
     return Container(
       decoration: BoxDecoration(
         color: t.bg,
@@ -392,6 +396,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
           Material(
             color: t.sidebar,
             child: Container(
+              padding: EdgeInsets.only(top: topInset),
               decoration: BoxDecoration(
                 border: Border(bottom: BorderSide(color: t.border)),
               ),
@@ -399,60 +404,89 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                     child: Row(
                       children: [
                         Expanded(
                           child: Row(
                             children: [
-                              Icon(
-                                LucideIcons.globe,
-                                size: 15,
-                                color: t.textSecondary,
+                              Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  color: t.surface,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: t.border),
+                                ),
+                                child: Center(
+                                  child: Icon(
+                                    LucideIcons.globe,
+                                    size: 16,
+                                    color: t.text,
+                                  ),
+                                ),
                               ),
-                              const SizedBox(width: 7),
+                              const SizedBox(width: 8),
                               Text(
                                 'Browser',
                                 style: TextStyle(
-                                  fontSize: 13,
+                                  fontSize: 13.5,
                                   fontWeight: FontWeight.w600,
                                   color: t.text,
+                                  height: 1.0,
                                 ),
                               ),
                               const SizedBox(width: 8),
                               Flexible(
                                 child: Container(
+                                  height: 22,
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
+                                    horizontal: 7,
                                   ),
                                   decoration: BoxDecoration(
                                     color: statusBg,
                                     borderRadius: BorderRadius.circular(6),
                                     border: Border.all(color: statusBorder),
                                   ),
-                                  child: Text(
-                                    statusLabel,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: statusColor,
-                                    ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          color: statusColor,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          statusLabel,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w500,
+                                            color: statusColor,
+                                            height: 1.0,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
-                              if (countdown != null &&
-                                  MediaQuery.sizeOf(context).width >= 480) ...[
+                              if (countdown != null && isWide) ...[
                                 const SizedBox(width: 6),
                                 Tooltip(
                                   message: 'Idle shutdown countdown',
                                   child: Container(
+                                    height: 22,
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 6,
-                                      vertical: 2,
                                     ),
+                                    alignment: Alignment.center,
                                     decoration: BoxDecoration(
                                       color: t.bg,
                                       borderRadius: BorderRadius.circular(6),
@@ -464,6 +498,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                                         fontFamily: 'JetBrainsMono',
                                         fontSize: 10.5,
                                         color: t.textMuted,
+                                        height: 1.0,
                                       ),
                                     ),
                                   ),
@@ -474,56 +509,32 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                         ),
                         const SizedBox(width: 8),
                         if (st.isRunning) ...[
-                          InkWell(
-                            mouseCursor: SystemMouseCursors.click,
+                          _BrowserHeaderIconBtn(
+                            tooltip: _interactive
+                                ? 'Hand back control (read-only view)'
+                                : 'Take over browser input',
                             onTap: () =>
                                 setState(() => _interactive = !_interactive),
-                            borderRadius: BorderRadius.circular(8),
-                            child: Container(
-                              height: 28,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 8),
-                              decoration: BoxDecoration(
-                                color: _interactive
-                                    ? EnsembleTokens.mint.withValues(alpha: 0.14)
-                                    : t.bg,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: _interactive
-                                      ? EnsembleTokens.mint
-                                          .withValues(alpha: 0.4)
-                                      : t.border,
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    LucideIcons.hand,
-                                    size: 12.5,
-                                    color: _interactive
-                                        ? EnsembleTokens.mint
-                                        : t.textSecondary,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    _interactive ? 'Hand back' : 'Take over',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w500,
-                                      color: _interactive
-                                          ? EnsembleTokens.mint
-                                          : t.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                            bgColor: _interactive
+                                ? EnsembleTokens.mint.withValues(alpha: 0.14)
+                                : t.bg,
+                            borderColor: _interactive
+                                ? EnsembleTokens.mint.withValues(alpha: 0.4)
+                                : t.border,
+                            child: Icon(
+                              LucideIcons.hand,
+                              size: 13.5,
+                              color: _interactive
+                                  ? EnsembleTokens.mint
+                                  : t.textSecondary,
                             ),
                           ),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 6),
                           _BrowserHeaderIconBtn(
                             tooltip: 'Stop browser container',
                             onTap: _busyAction != null ? null : _handleStop,
+                            hoverColor: const Color(0x1AF43F5E),
+                            hoverBorderColor: const Color(0x66F43F5E),
                             child: _busyAction == 'stop'
                                 ? SizedBox(
                                     width: 12,
@@ -539,7 +550,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                                     color: t.textSecondary,
                                   ),
                           ),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 6),
                         ],
                         _BrowserHeaderIconBtn(
                           tooltip: 'Close Browser',
@@ -566,9 +577,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                             child: Icon(
                               LucideIcons.arrowLeft,
                               size: 13.5,
-                              color: _canGoBack
-                                  ? t.textSecondary
-                                  : t.textMuted.withValues(alpha: 0.45),
+                              color: t.textSecondary,
                             ),
                           ),
                           const SizedBox(width: 4),
@@ -580,9 +589,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                             child: Icon(
                               LucideIcons.arrowRight,
                               size: 13.5,
-                              color: _canGoForward
-                                  ? t.textSecondary
-                                  : t.textMuted.withValues(alpha: 0.45),
+                              color: t.textSecondary,
                             ),
                           ),
                           const SizedBox(width: 4),
@@ -598,11 +605,12 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: SizedBox(
-                              height: 28,
+                              height: 32,
                               child: TextField(
                                 controller: _urlCtrl,
                                 focusNode: _urlFocus,
                                 readOnly: !_interactive,
+                                textAlignVertical: TextAlignVertical.center,
                                 onSubmitted: (v) {
                                   final trimmed = v.trim();
                                   if (trimmed.isNotEmpty) {
@@ -631,7 +639,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                                   fillColor: t.bg,
                                   contentPadding: const EdgeInsets.symmetric(
                                     horizontal: 9,
-                                    vertical: 6,
+                                    vertical: 0,
                                   ),
                                   border: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(8),
@@ -671,7 +679,9 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
               onKeyEvent: _handleKeyEvent,
               child: ColoredBox(
                 color: const Color(0xE6000000),
-                child: Center(
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: bottomInset),
+                  child: Center(
                   child: st.status == 'stopped'
                       ? Padding(
                           padding: const EdgeInsets.all(24),
@@ -730,6 +740,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                                     ),
                                     child: Text(
                                       st.error!,
+                                      textAlign: TextAlign.center,
                                       style: const TextStyle(
                                         fontSize: 11,
                                         color: Color(0xFFFB7185),
@@ -746,13 +757,13 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                                     backgroundColor: t.text,
                                     foregroundColor: t.bg,
                                     shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(9),
+                                      borderRadius: BorderRadius.circular(8),
                                     ),
+                                    fixedSize: const Size.fromHeight(32),
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 14,
-                                      vertical: 9,
                                     ),
-                                    minimumSize: Size.zero,
+                                    minimumSize: const Size(0, 32),
                                   ),
                                   icon: _busyAction == 'start'
                                       ? SizedBox(
@@ -763,10 +774,14 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                                             color: t.bg,
                                           ),
                                         )
-                                      : const Icon(LucideIcons.play, size: 14),
+                                      : const Icon(LucideIcons.play, size: 13.5),
                                   label: const Text(
                                     'Launch Browser',
-                                    style: TextStyle(fontSize: 12.5),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      height: 1.0,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -794,40 +809,96 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                           : st.status == 'error'
                               ? Padding(
                                   padding: const EdgeInsets.all(24),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0x1AF43F5E),
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          border: Border.all(
-                                            color: const Color(0x4DF43F5E),
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 320),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          width: 48,
+                                          height: 48,
+                                          decoration: BoxDecoration(
+                                            color: const Color(0x1AF43F5E),
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            border: Border.all(
+                                              color: const Color(0x4DF43F5E),
+                                            ),
                                           ),
-                                        ),
-                                        child: Text(
-                                          st.error ?? 'Browser failed to start',
-                                          style: const TextStyle(
-                                            fontSize: 12,
+                                          child: const Icon(
+                                            LucideIcons.globe,
+                                            size: 24,
                                             color: Color(0xFFFB7185),
                                           ),
                                         ),
-                                      ),
-                                      const SizedBox(height: 12),
-                                      FilledButton(
-                                        onPressed: _handleStart,
-                                        style: FilledButton.styleFrom(
-                                          backgroundColor: t.text,
-                                          foregroundColor: t.bg,
+                                        const SizedBox(height: 12),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 8,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0x1AF43F5E),
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            border: Border.all(
+                                              color: const Color(0x4DF43F5E),
+                                            ),
+                                          ),
+                                          child: Text(
+                                            st.error ?? 'Browser failed to start',
+                                            textAlign: TextAlign.center,
+                                            style: const TextStyle(
+                                              fontSize: 12,
+                                              color: Color(0xFFFB7185),
+                                            ),
+                                          ),
                                         ),
-                                        child: const Text('Retry Launch'),
-                                      ),
-                                    ],
+                                        const SizedBox(height: 12),
+                                        FilledButton.icon(
+                                          onPressed: _busyAction != null
+                                              ? null
+                                              : _handleStart,
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: t.text,
+                                            foregroundColor: t.bg,
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            fixedSize:
+                                                const Size.fromHeight(32),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                            ),
+                                            minimumSize: const Size(0, 32),
+                                          ),
+                                          icon: _busyAction == 'start'
+                                              ? SizedBox(
+                                                  width: 13,
+                                                  height: 13,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                    strokeWidth: 1.8,
+                                                    color: t.bg,
+                                                  ),
+                                                )
+                                              : const Icon(
+                                                  LucideIcons.rotateCw,
+                                                  size: 13.5,
+                                                ),
+                                          label: const Text(
+                                            'Retry Launch',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                              height: 1.0,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 )
                               : Stack(
@@ -1061,6 +1132,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                                       ),
                                   ],
                                 ),
+                  ),
                 ),
               ),
             ),
@@ -1071,36 +1143,67 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
   }
 }
 
-class _BrowserHeaderIconBtn extends StatelessWidget {
+class _BrowserHeaderIconBtn extends StatefulWidget {
   const _BrowserHeaderIconBtn({
     required this.tooltip,
     required this.onTap,
     required this.child,
+    this.bgColor,
+    this.borderColor,
+    this.hoverColor,
+    this.hoverBorderColor,
   });
 
   final String tooltip;
   final VoidCallback? onTap;
   final Widget child;
+  final Color? bgColor;
+  final Color? borderColor;
+  final Color? hoverColor;
+  final Color? hoverBorderColor;
+
+  @override
+  State<_BrowserHeaderIconBtn> createState() => _BrowserHeaderIconBtnState();
+}
+
+class _BrowserHeaderIconBtnState extends State<_BrowserHeaderIconBtn> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
+    final enabled = widget.onTap != null;
+    final bg = _hovered && enabled
+        ? (widget.hoverColor ?? t.surfaceHover)
+        : (widget.bgColor ?? t.bg);
+    final border = _hovered && enabled
+        ? (widget.hoverBorderColor ?? t.border)
+        : (widget.borderColor ?? t.border);
+
     return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        mouseCursor:
-            onTap != null ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Container(
-          width: 28,
-          height: 28,
-          decoration: BoxDecoration(
-            color: t.bg,
+      message: widget.tooltip,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.4,
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: InkWell(
+            mouseCursor:
+                enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+            onTap: widget.onTap,
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: t.border),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: border),
+              ),
+              child: Center(child: widget.child),
+            ),
           ),
-          child: Center(child: child),
         ),
       ),
     );

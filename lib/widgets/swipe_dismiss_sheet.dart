@@ -33,10 +33,10 @@ class SwipeDismissSheet extends StatefulWidget {
   final Object? resetKey;
 
   @override
-  State<SwipeDismissSheet> createState() => _SwipeDismissSheetState();
+  State<SwipeDismissSheet> createState() => SwipeDismissSheetState();
 }
 
-class _SwipeDismissSheetState extends State<SwipeDismissSheet>
+class SwipeDismissSheetState extends State<SwipeDismissSheet>
     with SingleTickerProviderStateMixin {
   late final AnimationController _offsetCtrl;
   bool _scrollAtTop = true;
@@ -51,6 +51,73 @@ class _SwipeDismissSheetState extends State<SwipeDismissSheet>
   bool _pointerInHandle = false;
   int _dragDirection = 0; // 1 = down, -1 = up
   VelocityTracker? _velocityTracker;
+  int _externalDirection = 0;
+
+  /// Begins a drag driven from outside the sheet (for example, the dimmed
+  /// backdrop underneath a top-anchored mobile sheet).
+  void startExternalDrag() {
+    if (_dismissing) return;
+    _offsetCtrl.stop();
+    _externalDirection = 0;
+  }
+
+  /// Updates the sheet translation during an external vertical drag.
+  void updateExternalDrag(double deltaY, {bool upwardOnly = false}) {
+    if (_dismissing || deltaY == 0) return;
+    if (_externalDirection == 0) {
+      if (deltaY < 0 && widget.allowSwipeUp) {
+        _externalDirection = -1;
+      } else if (deltaY > 0 && widget.allowSwipeDown && !upwardOnly) {
+        _externalDirection = 1;
+      } else {
+        return;
+      }
+    }
+    var next = _offsetCtrl.value + deltaY;
+    if (_externalDirection < 0) {
+      next = next.clamp(double.negativeInfinity, 0.0);
+    } else if (_externalDirection > 0) {
+      next = next.clamp(0.0, double.infinity);
+    }
+    _offsetCtrl.value = next;
+  }
+
+  /// Ends an external vertical drag, dismissing if threshold or velocity is met.
+  void endExternalDrag(double velocityY) {
+    final dir = _externalDirection;
+    final offset = _offsetCtrl.value;
+    _externalDirection = 0;
+    if (_dismissing || dir == 0) return;
+
+    final shouldDismiss = (dir > 0 &&
+            (offset >= widget.dismissThreshold ||
+                velocityY >= widget.velocityThreshold)) ||
+        (dir < 0 &&
+            (offset <= -widget.dismissThreshold ||
+                velocityY <= -widget.velocityThreshold));
+    if (shouldDismiss) {
+      _dismissing = true;
+      if (widget.onDismiss != null) {
+        widget.onDismiss!();
+      } else {
+        Navigator.of(context).maybePop();
+      }
+      return;
+    }
+    _offsetCtrl.animateSpringTo(
+      0.0,
+      spring: EnsembleSprings.sheet,
+      velocity: velocityY,
+    );
+  }
+
+  /// Cancels an external drag and springs the sheet back into place.
+  void cancelExternalDrag() {
+    final hadDrag = _externalDirection != 0;
+    _externalDirection = 0;
+    if (_dismissing || !hadDrag) return;
+    _offsetCtrl.animateSpringTo(0.0, spring: EnsembleSprings.sheet);
+  }
 
   @override
   void initState() {
