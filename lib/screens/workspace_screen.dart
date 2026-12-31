@@ -140,7 +140,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     widget.controller.setAppInBackground(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
-      widget.controller.syncFromBackground(quiet: true);
+      if (!widget.controller.wsConnected) {
+        widget.controller.reconnectNow();
+      } else {
+        widget.controller.syncFromBackground(quiet: true);
+      }
     }
   }
 
@@ -1594,6 +1598,76 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               },
             ),
           ),
+        ),
+
+        // Connection lost / reconnecting banner
+        ListenableBuilder(
+          listenable: ctrl.authListenable,
+          builder: (context, _) {
+            return SpringCollapse(
+              visible: ctrl.showConnectionLostBanner,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+                child: Container(
+                  key: const ValueKey('connection-lost-banner'),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: t.popover,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: t.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFF59E0B),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Connection lost — reconnecting and syncing chats…',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: t.text,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      InkWell(
+                        onTap: ctrl.reconnectNow,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          height: 28,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: t.bg,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: t.border),
+                          ),
+                          child: Text(
+                            'Retry',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: t.text,
+                              height: 1.0,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
         ),
 
         // Container Progress Banner & Stopped container hint

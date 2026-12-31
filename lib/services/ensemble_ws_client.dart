@@ -23,6 +23,7 @@ class EnsembleWsClient {
   bool _disposed = false;
   bool _shouldConnect = false;
   bool _hasConnectedOnce = false;
+  int _reconnectAttempt = 0;
 
   final List<Map<String, dynamic>> _pendingQueue = [];
   Completer<bool>? _connectCompleter;
@@ -180,6 +181,7 @@ class EnsembleWsClient {
       _socket = ws;
       final isReconnect = _hasConnectedOnce;
       _hasConnectedOnce = true;
+      _reconnectAttempt = 0;
       AppLogger.instance.info(isReconnect ? 'WS reconnected' : 'WS connected');
       onConnectionChanged?.call(true);
       onConnected?.call(isReconnect);
@@ -248,9 +250,21 @@ class EnsembleWsClient {
     }
   }
 
+  void reconnectNow() {
+    if (_disposed || !_shouldConnect) return;
+    _reconnectAttempt = 0;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    if (!isConnected) {
+      _openSocket();
+    }
+  }
+
   void _scheduleReconnect() {
     if (_disposed || !_shouldConnect) return;
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(milliseconds: 1800), _openSocket);
+    final delayMs = (1000 * (1 << _reconnectAttempt.clamp(0, 4))).clamp(1000, 15000);
+    _reconnectAttempt = (_reconnectAttempt + 1).clamp(0, 4);
+    _reconnectTimer = Timer(Duration(milliseconds: delayMs), _openSocket);
   }
 }

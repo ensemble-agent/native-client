@@ -51,7 +51,9 @@ class AppController extends ChangeNotifier {
       onConnectionChanged: (connected) {
         if (_wsConnected != connected) {
           _wsConnected = connected;
-          if (!connected) {
+          if (connected) {
+            _hasEverConnectedWs = true;
+          } else {
             _deviceControlImpl?.onWsDisconnected();
           }
           _authNotifier.notify();
@@ -203,6 +205,7 @@ class AppController extends ChangeNotifier {
   UserPublic? _user;
   AuthStatusResponse? _authStatus;
   bool _wsConnected = false;
+  bool _hasEverConnectedWs = false;
 
   List<UserModelOption> _models = [];
   List<Project> _projects = [];
@@ -335,6 +338,12 @@ class AppController extends ChangeNotifier {
   AuthStatusResponse? get authStatus => _authStatus;
   bool get darkMode => darkModeNotifier.value;
   bool get wsConnected => _wsConnected;
+  bool get showConnectionLostBanner => _hasEverConnectedWs && !_wsConnected && _user != null;
+
+  void reconnectNow() {
+    _ws.reconnectNow();
+    unawaited(syncFromBackground(quiet: true));
+  }
   bool get chatSharingEnabled => _authStatus?.chatSharingEnabled ?? true;
   bool get allowPublicChatSharing => _authStatus?.allowPublicChatSharing ?? true;
   bool get chatCollaborationEnabled =>
@@ -3017,9 +3026,11 @@ class AppController extends ChangeNotifier {
       }
     }
     if (_activeConversationId.isNotEmpty) {
+      final lastKnownLeafId = _messages.isNotEmpty ? _messages.last.id : null;
       _ws.send({
         'type': 'subscribe',
         'conversationId': _activeConversationId,
+        if (isReconnect) 'lastKnownLeafId': lastKnownLeafId,
       });
     }
     // Sync on reconnect (or if workspace hasn't loaded yet) so missed events
