@@ -62,7 +62,12 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
   void initState() {
     super.initState();
     _urlCtrl.text = widget.state.url.isNotEmpty ? widget.state.url : 'about:blank';
+    _urlFocus.addListener(_onUrlFocusChanged);
     _syncRunningState();
+  }
+
+  void _onUrlFocusChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -89,6 +94,7 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
   void dispose() {
     _tickTimer?.cancel();
     _disconnectWs();
+    _urlFocus.removeListener(_onUrlFocusChanged);
     _urlCtrl.dispose();
     _urlFocus.dispose();
     _viewportFocus.dispose();
@@ -567,99 +573,38 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
                   if (st.isRunning)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                      child: Row(
-                        children: [
-                          _BrowserHeaderIconBtn(
-                            tooltip: 'Back',
-                            onTap: _canGoBack
-                                ? () => _sendCmd({'type': 'back'})
-                                : null,
-                            child: Icon(
-                              LucideIcons.arrowLeft,
-                              size: 13.5,
-                              color: t.textSecondary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          _BrowserHeaderIconBtn(
-                            tooltip: 'Forward',
-                            onTap: _canGoForward
-                                ? () => _sendCmd({'type': 'forward'})
-                                : null,
-                            child: Icon(
-                              LucideIcons.arrowRight,
-                              size: 13.5,
-                              color: t.textSecondary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          _BrowserHeaderIconBtn(
-                            tooltip: 'Reload',
-                            onTap: () => _sendCmd({'type': 'reload'}),
-                            child: Icon(
-                              LucideIcons.rotateCw,
-                              size: 13.5,
-                              color: t.textSecondary,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: SizedBox(
-                              height: 32,
-                              child: TextField(
-                                controller: _urlCtrl,
-                                focusNode: _urlFocus,
-                                readOnly: !_interactive,
-                                textAlignVertical: TextAlignVertical.center,
-                                onSubmitted: (v) {
-                                  final trimmed = v.trim();
-                                  if (trimmed.isNotEmpty) {
-                                    _sendCmd({
-                                      'type': 'navigate',
-                                      'url': trimmed,
-                                    });
-                                  }
-                                },
-                                style: TextStyle(
-                                  fontFamily: 'JetBrainsMono',
-                                  fontSize: 11,
-                                  color: _interactive
-                                      ? t.text
-                                      : t.textSecondary,
+                      child: isWide
+                          ? Row(
+                              children: [
+                                _buildNavButtons(t),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _buildUrlBar(t, isWide: true),
                                 ),
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  hintText: 'https://example.com',
-                                  hintStyle: TextStyle(
-                                    fontFamily: 'JetBrainsMono',
-                                    fontSize: 11,
-                                    color: t.textMuted,
-                                  ),
-                                  filled: true,
-                                  fillColor: t.bg,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 0,
-                                  ),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                    borderSide: BorderSide(color: t.border),
-                                  ),
-                                  enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                    borderSide: BorderSide(color: t.border),
-                                  ),
-                                  focusedBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                    borderSide:
-                                        BorderSide(color: t.textSecondary),
-                                  ),
+                              ],
+                            )
+                          : Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildUrlBar(t, isWide: false),
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    _buildNavButtons(t),
+                                    const Spacer(),
+                                    Text(
+                                      _interactive ? 'Interactive' : 'Read-only',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: _interactive
+                                            ? EnsembleTokens.mint
+                                            : t.textMuted,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
+                              ],
                             ),
-                          ),
-                        ],
-                      ),
                     ),
                   if (_isLoading && st.isRunning)
                     const LinearProgressIndicator(
@@ -1138,6 +1083,97 @@ class _BrowserViewerPanelState extends State<BrowserViewerPanel> {
             ),
           ),
         ],
+      ),
+    );
+  }
+  Widget _buildNavButtons(EnsembleTokens t) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _BrowserHeaderIconBtn(
+          tooltip: 'Back',
+          onTap: _canGoBack ? () => _sendCmd({'type': 'back'}) : null,
+          child: Icon(
+            LucideIcons.arrowLeft,
+            size: 13.5,
+            color: t.textSecondary,
+          ),
+        ),
+        const SizedBox(width: 4),
+        _BrowserHeaderIconBtn(
+          tooltip: 'Forward',
+          onTap: _canGoForward ? () => _sendCmd({'type': 'forward'}) : null,
+          child: Icon(
+            LucideIcons.arrowRight,
+            size: 13.5,
+            color: t.textSecondary,
+          ),
+        ),
+        const SizedBox(width: 4),
+        _BrowserHeaderIconBtn(
+          tooltip: 'Reload',
+          onTap: () => _sendCmd({'type': 'reload'}),
+          child: Icon(
+            LucideIcons.rotateCw,
+            size: 13.5,
+            color: t.textSecondary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildUrlBar(EnsembleTokens t, {required bool isWide}) {
+    final height = isWide ? 36.0 : 40.0;
+    final fontSize = isWide ? 12.5 : 13.5;
+    final borderColor = _urlFocus.hasFocus ? t.textSecondary : t.border;
+
+    return Container(
+      key: const ValueKey('browser-url-bar'),
+      height: height,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: t.bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: borderColor),
+      ),
+      child: TextField(
+        controller: _urlCtrl,
+        focusNode: _urlFocus,
+        readOnly: !_interactive,
+        maxLines: 1,
+        keyboardType: TextInputType.url,
+        textInputAction: TextInputAction.go,
+        autocorrect: false,
+        enableSuggestions: false,
+        textAlignVertical: TextAlignVertical.center,
+        onSubmitted: (v) {
+          final trimmed = v.trim();
+          if (trimmed.isNotEmpty) {
+            _sendCmd({
+              'type': 'navigate',
+              'url': trimmed,
+            });
+          }
+        },
+        style: TextStyle(
+          fontFamily: 'JetBrainsMono',
+          fontSize: fontSize,
+          height: 1.2,
+          color: _interactive ? t.text : t.textSecondary,
+        ),
+        decoration: InputDecoration(
+          isCollapsed: true,
+          border: InputBorder.none,
+          hintText: 'https://example.com',
+          hintStyle: TextStyle(
+            fontFamily: 'JetBrainsMono',
+            fontSize: fontSize,
+            height: 1.2,
+            color: t.textMuted,
+          ),
+        ),
       ),
     );
   }

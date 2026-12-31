@@ -1392,99 +1392,90 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                 : t.textSecondary,
                           ),
                         ],
-                        if (showBrowserControl || containerActive) ...[
-                          const SizedBox(width: 2),
-                          PopupMenuButton<String>(
-                            tooltip: 'More actions',
-                            color: t.popover,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              side: BorderSide(color: t.border),
-                            ),
-                            onSelected: (val) {
-                              if (val == 'browser') {
-                                ctrl.toggleBrowserPanel();
-                              } else if (val == 'end') {
-                                _confirmEndChat();
+                        const SizedBox(width: 2),
+                        PopupMenuButton<String>(
+                          tooltip: 'More actions',
+                          color: t.popover,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(color: t.border),
+                          ),
+                          onSelected: (val) {
+                            if (val == 'workspace') {
+                              if (ctrl.activeConversationId.isEmpty) {
+                                ctrl.showToast('Start a chat to open Workspace');
+                              } else if (_workspaceOpen) {
+                                _setWorkspaceOpen(false);
+                              } else {
+                                if (ctrl.activeArtifact != null) {
+                                  ctrl.closeArtifact();
+                                }
+                                if (ctrl.browserPanelOpen) {
+                                  ctrl.closeBrowserPanel();
+                                }
+                                _setWorkspaceOpen(true);
                               }
-                            },
-                            itemBuilder: (_) => [
-                              if (showBrowserControl)
-                                PopupMenuItem<String>(
-                                  value: 'browser',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        LucideIcons.globe,
-                                        size: 16,
-                                        color: t.textSecondary,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Text(
-                                          'Browser',
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w500,
-                                            color: t.text,
-                                          ),
-                                        ),
-                                      ),
-                                      if (browserAgentActive || browserRunning)
-                                        Container(
-                                          width: 7,
-                                          height: 7,
-                                          decoration: BoxDecoration(
-                                            color: browserAgentActive
-                                                ? const Color(0xFF38BDF8)
-                                                : EnsembleTokens.mint,
-                                            shape: BoxShape.circle,
-                                          ),
-                                        ),
-                                    ],
+                            } else if (val == 'browser') {
+                              ctrl.toggleBrowserPanel();
+                            } else if (val == 'end') {
+                              _confirmEndChat();
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            PopupMenuItem<String>(
+                              value: 'workspace',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    LucideIcons.squareTerminal,
+                                    size: 16,
+                                    color: _workspaceOpen
+                                        ? t.text
+                                        : t.textSecondary,
                                   ),
-                                ),
-                              if (containerActive)
-                                const PopupMenuItem<String>(
-                                  value: 'end',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        LucideIcons.power,
-                                        size: 16,
-                                        color: Color(0xFFFB7185),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      _workspaceOpen
+                                          ? 'Back to Chat'
+                                          : 'Workspace',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: ctrl.activeConversationId.isEmpty
+                                            ? t.textMuted
+                                            : t.text,
                                       ),
-                                      SizedBox(width: 10),
-                                      Text(
-                                        'End chat container',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (showBrowserControl)
+                              PopupMenuItem<String>(
+                                value: 'browser',
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      LucideIcons.globe,
+                                      size: 16,
+                                      color: t.textSecondary,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        'Browser',
                                         style: TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.w500,
-                                          color: Color(0xFFFB7185),
+                                          color: t.text,
                                         ),
                                       ),
-                                    ],
-                                  ),
-                                ),
-                            ],
-                            child: SizedBox(
-                              width: 36,
-                              height: 36,
-                              child: Stack(
-                                alignment: Alignment.center,
-                                children: [
-                                  Icon(
-                                    LucideIcons.ellipsis,
-                                    size: 18,
-                                    color: t.textSecondary,
-                                  ),
-                                  if (browserAgentActive || browserRunning)
-                                    Positioned(
-                                      top: 7,
-                                      right: 7,
-                                      child: Container(
-                                        width: 6,
-                                        height: 6,
+                                    ),
+                                    if (browserAgentActive || browserRunning)
+                                      Container(
+                                        width: 7,
+                                        height: 7,
                                         decoration: BoxDecoration(
                                           color: browserAgentActive
                                               ? const Color(0xFF38BDF8)
@@ -1492,12 +1483,70 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                           shape: BoxShape.circle,
                                         ),
                                       ),
-                                    ),
-                                ],
+                                  ],
+                                ),
                               ),
+                            if (containerActive)
+                              const PopupMenuItem<String>(
+                                value: 'end',
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      LucideIcons.power,
+                                      size: 16,
+                                      color: Color(0xFFFB7185),
+                                    ),
+                                    SizedBox(width: 10),
+                                    Text(
+                                      'End chat container',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: Color(0xFFFB7185),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                          child: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: _workspaceOpen
+                                  ? t.surface
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                Icon(
+                                  LucideIcons.ellipsis,
+                                  size: 18,
+                                  color: _workspaceOpen
+                                      ? t.text
+                                      : t.textSecondary,
+                                ),
+                                if (browserAgentActive || browserRunning)
+                                  Positioned(
+                                    top: 7,
+                                    right: 7,
+                                    child: Container(
+                                      width: 6,
+                                      height: 6,
+                                      decoration: BoxDecoration(
+                                        color: browserAgentActive
+                                            ? const Color(0xFF38BDF8)
+                                            : EnsembleTokens.mint,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
-                        ],
+                        ),
                       ],
                     ],
                   ),
