@@ -576,6 +576,7 @@ class _MessageItemViewState extends State<MessageItemView> {
                       focusNode: _editFocusNode,
                       autofocus: true,
                       keyboardType: TextInputType.multiline,
+                      textCapitalization: TextCapitalization.sentences,
                       maxLines: 12,
                       minLines: 1,
                       style: TextStyle(
