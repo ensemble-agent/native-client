@@ -21,6 +21,7 @@ class StorageService {
   static const _keyDefaultPermissionPolicy = 'ensemble.defaultPermissionPolicy';
   static const _keyModelsCache = 'ensemble.modelsCache';
   static const _keyAssistantConfigured = 'ensemble.assistantConfigured';
+  static const _keyAssistantDefaultModelId = 'ensemble.assistantDefaultModelId';
   static const _keyDeviceId = 'ensemble.deviceId';
   static const int maxDeviceActivityEntries = 500;
 
@@ -61,6 +62,7 @@ class StorageService {
       } catch (_) {}
       await _prefs.remove(_keySessionCookie);
       await _prefs.setBool(_keyAssistantConfigured, false);
+      await _prefs.remove(_keyAssistantDefaultModelId);
       return;
     }
     var storedSecurely = false;
@@ -109,10 +111,25 @@ class StorageService {
 
   Future<void> setDefaultModelId(String userId, String? modelId) async {
     final key = 'ensemble.defaultModelId.$userId';
-    if (modelId == null || modelId.trim().isEmpty) {
+    final clean = modelId?.trim();
+    if (clean == null || clean.isEmpty) {
       await _prefs.remove(key);
     } else {
-      await _prefs.setString(key, modelId.trim());
+      await _prefs.setString(key, clean);
+    }
+  }
+
+  String? getAssistantDefaultModelId() {
+    final val = _prefs.getString(_keyAssistantDefaultModelId);
+    return (val != null && val.isNotEmpty) ? val : null;
+  }
+
+  Future<void> setAssistantDefaultModelId(String? modelId) async {
+    final clean = modelId?.trim();
+    if (clean == null || clean.isEmpty) {
+      await _prefs.remove(_keyAssistantDefaultModelId);
+    } else {
+      await _prefs.setString(_keyAssistantDefaultModelId, clean);
     }
   }
 
@@ -183,7 +200,17 @@ class StorageService {
   Future<void> cacheModels(List<UserModelOption> models) async {
     await _prefs.setString(
       _keyModelsCache,
-      jsonEncode(models.map((m) => m.toCompactJson()).toList()),
+      jsonEncode(
+        models.map((m) {
+          final group = resolveModelProviderGroup(m);
+          return {
+            ...m.toCompactJson(),
+            'groupKey': group.key,
+            'groupLabel': group.label,
+            'groupOrder': group.order,
+          };
+        }).toList(),
+      ),
     );
   }
 

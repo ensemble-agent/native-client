@@ -53,6 +53,16 @@ import java.io.FileOutputStream
 private data class AssistantModelOption(
     val id: String,
     val displayName: String,
+    val groupKey: String = "other",
+    val groupLabel: String = "Other",
+    val groupOrder: Int = 999,
+)
+
+private data class AssistantModelGroup(
+    val key: String,
+    val label: String,
+    val order: Int,
+    val models: List<AssistantModelOption>,
 )
 
 class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSession(context) {
@@ -300,7 +310,7 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
             setPadding(dp(12), dp(6), dp(10), dp(6))
             background = GradientDrawable().apply {
                 setColor(surfaceColor)
-                cornerRadius = dp(999).toFloat()
+                cornerRadius = dp(8).toFloat()
                 setStroke(dp(1), borderColor)
             }
             addView(modelLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -352,6 +362,8 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
         secondaryColor: Int,
     ) {
         val bgPopup = if (isDarkMode) Color.parseColor("#252525") else Color.parseColor("#FFFFFF")
+        val dividerColor = if (isDarkMode) Color.parseColor("#1AFFFFFF") else Color.parseColor("#14000000")
+        val mutedColor = if (isDarkMode) Color.parseColor("#8E8E8E") else Color.parseColor("#6E6E6E")
         val emerald = Color.parseColor("#10B981")
 
         val listLayout = LinearLayout(context).apply {
@@ -359,53 +371,103 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
 
-        lateinit var popupWindow: PopupWindow
-        models.forEach { m ->
-            val active = m.id == selectedModelId
-            val itemRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = GradientDrawable().apply {
-                    setColor(if (active) surfaceColor else Color.TRANSPARENT)
-                    cornerRadius = dp(12).toFloat()
-                }
-                addView(
-                    TextView(context).apply {
-                        text = m.displayName
-                        setTextColor(textColor)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                        paint.isFakeBoldText = active
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        val grouped = models
+            .groupBy { it.groupKey.ifEmpty { "other" } }
+            .map { (key, items) ->
+                val first = items.first()
+                AssistantModelGroup(
+                    key = key,
+                    label = first.groupLabel.ifEmpty { "Other" },
+                    order = first.groupOrder,
+                    models = items,
                 )
-                if (active) {
-                    addView(
-                        TextView(context).apply {
-                            text = "✓"
-                            setTextColor(emerald)
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                            paint.isFakeBoldText = true
-                            setPadding(dp(8), 0, 0, 0)
-                        },
-                    )
-                }
-                setOnClickListener {
-                    selectedModelId = m.id
-                    modelPillText?.text = m.displayName
-                    prefs().edit().putString("flutter.ensemble.selectedModelId", m.id).apply()
-                    popupWindow.dismiss()
-                }
+            }
+            .sortedWith(
+                compareBy<AssistantModelGroup> { it.order }
+                    .thenBy { it.label.lowercase() },
+            )
+
+        lateinit var popupWindow: PopupWindow
+        grouped.forEachIndexed { groupIdx, group ->
+            if (groupIdx > 0) {
+                listLayout.addView(
+                    View(context).apply {
+                        setBackgroundColor(dividerColor)
+                    },
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(1),
+                    ).apply {
+                        leftMargin = dp(8)
+                        rightMargin = dp(8)
+                        topMargin = dp(6)
+                        bottomMargin = dp(4)
+                    },
+                )
             }
             listLayout.addView(
-                itemRow,
+                TextView(context).apply {
+                    text = group.label.uppercase()
+                    setTextColor(mutedColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    paint.isFakeBoldText = true
+                    letterSpacing = 0.06f
+                    setPadding(dp(10), if (groupIdx == 0) dp(4) else dp(4), dp(10), dp(4))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                },
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ),
             )
+            group.models.forEach { m ->
+                val active = m.id == selectedModelId
+                val itemRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = GradientDrawable().apply {
+                        setColor(if (active) surfaceColor else Color.TRANSPARENT)
+                        cornerRadius = dp(8).toFloat()
+                    }
+                    addView(
+                        TextView(context).apply {
+                            text = m.displayName
+                            setTextColor(textColor)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                            paint.isFakeBoldText = active
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                    )
+                    if (active) {
+                        addView(
+                            TextView(context).apply {
+                                text = "✓"
+                                setTextColor(emerald)
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                                paint.isFakeBoldText = true
+                                setPadding(dp(8), 0, 0, 0)
+                            },
+                        )
+                    }
+                    setOnClickListener {
+                        selectedModelId = m.id
+                        modelPillText?.text = m.displayName
+                        prefs().edit().putString("flutter.ensemble.selectedModelId", m.id).apply()
+                        popupWindow.dismiss()
+                    }
+                }
+                listLayout.addView(
+                    itemRow,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+            }
         }
 
         val scroll = ScrollView(context).apply {
@@ -416,7 +478,7 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
         val card = FrameLayout(context).apply {
             background = GradientDrawable().apply {
                 setColor(bgPopup)
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(12).toFloat()
                 setStroke(dp(1), borderColor)
             }
             elevation = dp(14).toFloat()
@@ -426,8 +488,8 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
             scaleY = 0.95f
         }
 
-        val popupWidth = dp(248)
-        val maxHeight = dp(260)
+        val popupWidth = dp(264)
+        val maxHeight = dp(340)
         card.measure(
             View.MeasureSpec.makeMeasureSpec(popupWidth, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST),
@@ -834,7 +896,8 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
         val serverUrl = p.getString("flutter.ensemble.serverUrl", "") ?: ""
         isConfigured = configuredFlag && serverUrl.isNotEmpty()
         isDarkMode = p.getBoolean("flutter.ensemble.darkMode", true)
-        selectedModelId = p.getString("flutter.ensemble.selectedModelId", "") ?: ""
+        val defaultModelId = p.getString("flutter.ensemble.assistantDefaultModelId", "") ?: ""
+        val lastSelectedModelId = p.getString("flutter.ensemble.selectedModelId", "") ?: ""
 
         val parsedModels = mutableListOf<AssistantModelOption>()
         val rawModels = p.getString("flutter.ensemble.modelsCache", "") ?: ""
@@ -846,13 +909,31 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
                     val id = obj.optString("id", "")
                     val name = obj.optString("displayName", "")
                     if (id.isNotEmpty() && name.isNotEmpty()) {
-                        parsedModels.add(AssistantModelOption(id, name))
+                        val groupKey = obj.optString("groupKey", "other").ifEmpty { "other" }
+                        val groupLabel = obj.optString("groupLabel", "Other").ifEmpty { "Other" }
+                        val groupOrder = obj.optInt("groupOrder", 999)
+                        parsedModels.add(
+                            AssistantModelOption(
+                                id = id,
+                                displayName = name,
+                                groupKey = groupKey,
+                                groupLabel = groupLabel,
+                                groupOrder = groupOrder,
+                            ),
+                        )
                     }
                 }
             } catch (_: Throwable) {
             }
         }
         models = parsedModels
+        selectedModelId = when {
+            defaultModelId.isNotEmpty() && parsedModels.any { it.id == defaultModelId } -> defaultModelId
+            lastSelectedModelId.isNotEmpty() && parsedModels.any { it.id == lastSelectedModelId } -> lastSelectedModelId
+            else -> parsedModels.firstOrNull()?.id ?: ""
+        }
+        val activeModel = parsedModels.firstOrNull { it.id == selectedModelId } ?: parsedModels.firstOrNull()
+        modelPillText?.text = activeModel?.displayName ?: "Ensemble"
     }
 
     private fun dp(value: Int): Int {
