@@ -245,6 +245,12 @@ class AppController extends ChangeNotifier {
   bool _customMcpEnabled = true;
   List<String>? _draftMcpServerIds;
 
+  // Custom prompts & skills (user + server-wide)
+  List<CustomPrompt> _customPrompts = const [];
+  bool _customPromptsEnabled = true;
+  List<CustomSkill> _customSkills = const [];
+  bool _customSkillsEnabled = true;
+
   // Thread workflows (referenced chats)
   List<String> _referencedChatIds = const [];
 
@@ -356,6 +362,10 @@ class AppController extends ChangeNotifier {
   List<UserMcpServerView> get userMcpServers => _userMcpServers;
   bool get customMcpEnabled =>
       _customMcpEnabled && (_authStatus?.customMcpEnabled ?? true);
+  List<CustomPrompt> get customPrompts => _customPrompts;
+  bool get customPromptsEnabled => _customPromptsEnabled;
+  List<CustomSkill> get customSkills => _customSkills;
+  bool get customSkillsEnabled => _customSkillsEnabled;
   List<String>? get chatMcpOverride => _activeConversationId.isNotEmpty
       ? activeConversation?.mcpServerIds
       : _draftMcpServerIds;
@@ -550,6 +560,69 @@ class AppController extends ChangeNotifier {
       _notifyIfAlive(_composerNotifier);
       _notifyIfAlive(_runtimeNotifier);
     } catch (_) {}
+  }
+
+  Future<void> refreshPromptsAndSkills() async {
+    if (_disposed || _user == null) return;
+    try {
+      final results = await Future.wait([
+        _api.fetchUserPrompts().catchError(
+              (_) => (
+                prompts: _customPrompts,
+                customPromptsEnabled: _customPromptsEnabled,
+              ),
+            ),
+        _api.fetchUserSkills().catchError(
+              (_) => (
+                skills: _customSkills,
+                customSkillsEnabled: _customSkillsEnabled,
+              ),
+            ),
+      ]);
+      if (_disposed) return;
+      final promptRes =
+          results[0] as ({List<CustomPrompt> prompts, bool customPromptsEnabled});
+      final skillRes =
+          results[1] as ({List<CustomSkill> skills, bool customSkillsEnabled});
+      _customPrompts = promptRes.prompts;
+      _customPromptsEnabled = promptRes.customPromptsEnabled;
+      _customSkills = skillRes.skills;
+      _customSkillsEnabled = skillRes.customSkillsEnabled;
+      _notifyIfAlive(_composerNotifier);
+    } catch (_) {}
+  }
+
+  /// Expands a leading `/slug [input]` custom prompt command, matching web's
+  /// `expandCustomPromptText` in `src/App.tsx`.
+  static String expandCustomPromptText(
+    String rawText,
+    List<CustomPrompt> prompts,
+  ) {
+    final trimmed = rawText.trim();
+    if (!trimmed.startsWith('/')) return trimmed;
+    final spaceIdx = trimmed.indexOf(RegExp(r'\s'));
+    final cmdSlug =
+        (spaceIdx == -1 ? trimmed.substring(1) : trimmed.substring(1, spaceIdx))
+            .toLowerCase();
+    final trailing =
+        spaceIdx == -1 ? '' : trimmed.substring(spaceIdx + 1).trim();
+    CustomPrompt? matched;
+    for (final p in prompts) {
+      if (p.enabled &&
+          p.slug.isNotEmpty &&
+          p.slug.toLowerCase() == cmdSlug) {
+        matched = p;
+        break;
+      }
+    }
+    if (matched == null) return trimmed;
+    final inputToken = RegExp(r'\{\{\s*input\s*\}\}', caseSensitive: false);
+    if (inputToken.hasMatch(matched.content)) {
+      return matched.content.replaceAll(inputToken, trailing).trim();
+    }
+    return trailing.isNotEmpty
+        ? '${matched.content}\n\n$trailing'
+        : matched.content;
   }
 
   Future<void> toggleChatMcpServer(String serverId) async {
@@ -1197,6 +1270,13 @@ class AppController extends ChangeNotifier {
     _user = null;
     _conversations = [];
     _projects = [];
+    _userMcpServers = const [];
+    _customMcpEnabled = true;
+    _draftMcpServerIds = null;
+    _customPrompts = const [];
+    _customPromptsEnabled = true;
+    _customSkills = const [];
+    _customSkillsEnabled = true;
     _activeConversationId = '';
     _messages = [];
     _newMessageIds.clear();
@@ -1232,6 +1312,12 @@ class AppController extends ChangeNotifier {
       _api
           .fetchUserMcpServers()
           .catchError((_) => (servers: <UserMcpServerView>[], customMcpEnabled: true)),
+      _api.fetchUserPrompts().catchError(
+            (_) => (prompts: <CustomPrompt>[], customPromptsEnabled: true),
+          ),
+      _api.fetchUserSkills().catchError(
+            (_) => (skills: <CustomSkill>[], customSkillsEnabled: true),
+          ),
     ]);
 
     _models = results[0] as List<UserModelOption>;
@@ -1241,6 +1327,14 @@ class AppController extends ChangeNotifier {
         results[3] as ({List<UserMcpServerView> servers, bool customMcpEnabled});
     _userMcpServers = mcpRes.servers;
     _customMcpEnabled = mcpRes.customMcpEnabled;
+    final promptRes =
+        results[4] as ({List<CustomPrompt> prompts, bool customPromptsEnabled});
+    _customPrompts = promptRes.prompts;
+    _customPromptsEnabled = promptRes.customPromptsEnabled;
+    final skillRes =
+        results[5] as ({List<CustomSkill> skills, bool customSkillsEnabled});
+    _customSkills = skillRes.skills;
+    _customSkillsEnabled = skillRes.customSkillsEnabled;
     await _storage.cacheModels(_models);
 
     final deviceDefaultId = _storage.getDefaultModelId(user.id);
@@ -2367,7 +2461,7 @@ class AppController extends ChangeNotifier {
       _notifyIfAlive(_composerNotifier);
       return;
     }
-    final text = rawText.trim();
+    final text = expandCustomPromptText(rawText, _customPrompts);
     final hasAttachments = _pendingAttachments.any(
       (p) => p.status == 'staged' || p.status == 'ready',
     );

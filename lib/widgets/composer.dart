@@ -17,6 +17,98 @@ import 'markdown_prompt_formatter.dart';
 import 'spring_animations.dart';
 import 'themed_select.dart';
 
+enum ComposerSlashKind { prompt, skill }
+
+class ComposerSlashSuggestion {
+  const ComposerSlashSuggestion({
+    required this.key,
+    required this.slug,
+    required this.name,
+    required this.description,
+    required this.badge,
+    required this.kind,
+    required this.composerText,
+  });
+
+  final String key;
+  final String slug;
+  final String name;
+  final String description;
+  final String badge;
+  final ComposerSlashKind kind;
+  final String composerText;
+}
+
+final RegExp _promptInputTokenRegex =
+    RegExp(r'\{\{\s*input\s*\}\}', caseSensitive: false);
+
+/// Formats a [CustomPrompt] for insertion into the composer, stripping any
+/// `{{input}}` placeholder token so the user can type their input directly.
+String formatPromptForComposer(CustomPrompt prompt) {
+  return prompt.content.replaceAll(_promptInputTokenRegex, '').trim();
+}
+
+/// Formats a [CustomSkill] invocation prompt matching web's `src/App.tsx`.
+String formatSkillForComposer(CustomSkill skill) {
+  return 'Use the "${skill.name}" skill (.agents/skills/${skill.slug}/SKILL.md): ';
+}
+
+/// Builds matching `/` slash-command suggestions for enabled prompts and
+/// effectively enabled skills.
+List<ComposerSlashSuggestion> buildComposerSlashSuggestions({
+  required String input,
+  required List<CustomPrompt> prompts,
+  required List<CustomSkill> skills,
+}) {
+  if (!input.startsWith('/') || RegExp(r'\s').hasMatch(input)) {
+    return const [];
+  }
+  final term = input.substring(1).toLowerCase();
+  final out = <ComposerSlashSuggestion>[];
+
+  for (final p in prompts) {
+    if (!p.enabled || p.slug.isEmpty) continue;
+    if (term.isNotEmpty &&
+        !p.slug.toLowerCase().startsWith(term) &&
+        !p.name.toLowerCase().contains(term)) {
+      continue;
+    }
+    out.add(
+      ComposerSlashSuggestion(
+        key: 'prompt:${p.id}',
+        slug: p.slug,
+        name: p.name,
+        description: p.description.isNotEmpty ? p.description : p.name,
+        badge: p.isGlobal ? 'Server Prompt' : 'My Prompt',
+        kind: ComposerSlashKind.prompt,
+        composerText: formatPromptForComposer(p),
+      ),
+    );
+  }
+
+  for (final s in skills) {
+    if (!s.isEffectiveEnabled || s.slug.isEmpty) continue;
+    if (term.isNotEmpty &&
+        !s.slug.toLowerCase().startsWith(term) &&
+        !s.name.toLowerCase().contains(term)) {
+      continue;
+    }
+    out.add(
+      ComposerSlashSuggestion(
+        key: 'skill:${s.id}',
+        slug: s.slug,
+        name: s.name,
+        description: s.description.isNotEmpty ? s.description : s.name,
+        badge: s.isGlobal ? 'Server Skill' : 'My Skill',
+        kind: ComposerSlashKind.skill,
+        composerText: formatSkillForComposer(s),
+      ),
+    );
+  }
+
+  return out;
+}
+
 class ComposerBox extends StatefulWidget {
   const ComposerBox({
     super.key,
@@ -63,6 +155,12 @@ class ComposerBox extends StatefulWidget {
     this.effectiveChatMcpSet = const {},
     this.onToggleChatMcpServer,
     this.onResetChatMcpServers,
+    this.customPrompts = const [],
+    this.customPromptsEnabled = true,
+    this.customSkills = const [],
+    this.customSkillsEnabled = true,
+    this.onOpenPromptsSettings,
+    this.onOpenSkillsSettings,
     this.focusNode,
     this.onEditLastUserMessage,
     this.markdownAutoFormatEnabled = true,
@@ -119,6 +217,12 @@ class ComposerBox extends StatefulWidget {
   final Set<String> effectiveChatMcpSet;
   final ValueChanged<String>? onToggleChatMcpServer;
   final VoidCallback? onResetChatMcpServers;
+  final List<CustomPrompt> customPrompts;
+  final bool customPromptsEnabled;
+  final List<CustomSkill> customSkills;
+  final bool customSkillsEnabled;
+  final VoidCallback? onOpenPromptsSettings;
+  final VoidCallback? onOpenSkillsSettings;
   final FocusNode? focusNode;
   final VoidCallback? onEditLastUserMessage;
   final bool markdownAutoFormatEnabled;
@@ -139,6 +243,13 @@ class _ComposerBoxState extends State<ComposerBox> {
   FocusNode? _hookedFocusNode;
   final FocusNode _keyboardListenerFocusNode = FocusNode(skipTraversal: true);
   final ImagePicker _imagePicker = ImagePicker();
+  final LayerLink _composerLayerLink = LayerLink();
+  final GlobalKey _composerCardKey = GlobalKey();
+  OverlayEntry? _slashOverlayEntry;
+  bool _slashOverlayScheduled = false;
+  String? _slashDismissedForInput;
+  int _slashSelectedIndex = 0;
+  List<ComposerSlashSuggestion> _activeSlashSuggestions = const [];
   bool _dragOver = false;
   bool _ctrlHeld = false;
   bool _sendLocked = false;
@@ -148,7 +259,256 @@ class _ComposerBoxState extends State<ComposerBox> {
   void initState() {
     super.initState();
     _textCtrl = TextEditingController(text: widget.input);
+    _textCtrl.addListener(_handleComposerTextChanged);
     _attachFocusKeyHandler();
+    _scheduleSlashOverlaySync();
+  }
+
+  void _handleComposerTextChanged() {
+    if (_slashDismissedForInput != null &&
+        _slashDismissedForInput != _textCtrl.text) {
+      _slashDismissedForInput = null;
+    }
+    _scheduleSlashOverlaySync();
+  }
+
+  List<ComposerSlashSuggestion> _computeSlashSuggestions() {
+    final text = _textCtrl.text;
+    if (_slashDismissedForInput != null && _slashDismissedForInput == text) {
+      return const [];
+    }
+    return buildComposerSlashSuggestions(
+      input: text,
+      prompts: widget.customPrompts,
+      skills: widget.customSkills,
+    );
+  }
+
+  void _scheduleSlashOverlaySync() {
+    if (_slashOverlayScheduled) return;
+    _slashOverlayScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _slashOverlayScheduled = false;
+      if (!mounted) return;
+      _syncSlashOverlay();
+    });
+  }
+
+  void _syncSlashOverlay() {
+    final suggestions = _computeSlashSuggestions();
+    _activeSlashSuggestions = suggestions;
+    if (suggestions.isEmpty) {
+      _slashSelectedIndex = 0;
+      _removeSlashOverlay();
+      return;
+    }
+    if (_slashSelectedIndex >= suggestions.length) {
+      _slashSelectedIndex = 0;
+    }
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) {
+      _removeSlashOverlay();
+      return;
+    }
+    if (_slashOverlayEntry == null) {
+      _slashOverlayEntry = OverlayEntry(builder: _buildSlashOverlay);
+      overlay.insert(_slashOverlayEntry!);
+    } else {
+      _slashOverlayEntry!.markNeedsBuild();
+    }
+  }
+
+  void _removeSlashOverlay() {
+    _slashOverlayEntry?.remove();
+    _slashOverlayEntry = null;
+  }
+
+  void _applySlashSuggestion(ComposerSlashSuggestion suggestion) {
+    final nextVal = suggestion.composerText;
+    _slashDismissedForInput = null;
+    _slashSelectedIndex = 0;
+    _activeSlashSuggestions = const [];
+    _removeSlashOverlay();
+    _textCtrl.value = TextEditingValue(
+      text: nextVal,
+      selection: TextSelection.collapsed(offset: nextVal.length),
+    );
+    widget.onInputChanged(nextVal);
+    _focusNode.requestFocus();
+  }
+
+  void _insertSnippetFromPicker(String snippet) {
+    final existing = _textCtrl.text.trim();
+    final nextVal = existing.isEmpty ? snippet : '$existing\n\n$snippet';
+    _slashDismissedForInput = null;
+    _slashSelectedIndex = 0;
+    _activeSlashSuggestions = const [];
+    _removeSlashOverlay();
+    _textCtrl.value = TextEditingValue(
+      text: nextVal,
+      selection: TextSelection.collapsed(offset: nextVal.length),
+    );
+    widget.onInputChanged(nextVal);
+    _focusNode.requestFocus();
+  }
+
+  Widget _buildSlashOverlay(BuildContext ctx) {
+    final suggestions = _activeSlashSuggestions;
+    if (suggestions.isEmpty || !mounted) {
+      return const SizedBox.shrink();
+    }
+    final t = context.tokens;
+    final box =
+        _composerCardKey.currentContext?.findRenderObject() as RenderBox?;
+    final width = (box != null && box.hasSize)
+        ? box.size.width
+        : max(220.0, MediaQuery.sizeOf(ctx).width - 24.0);
+    final availableAbove = (box != null && box.hasSize)
+        ? max(
+            80.0,
+            box.localToGlobal(Offset.zero).dy -
+                MediaQuery.paddingOf(ctx).top -
+                12.0,
+          )
+        : 240.0;
+    final maxHeight = min(240.0, availableAbove);
+
+    return Positioned(
+      width: width,
+      child: CompositedTransformFollower(
+        link: _composerLayerLink,
+        showWhenUnlinked: false,
+        targetAnchor: Alignment.topLeft,
+        followerAnchor: Alignment.bottomLeft,
+        offset: const Offset(0, -8),
+        child: TextFieldTapRegion(
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              key: const ValueKey('composer-slash-suggestions'),
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: t.popover,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: t.border),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x40000000),
+                    blurRadius: 24,
+                    offset: Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: ListView.builder(
+                shrinkWrap: true,
+                padding: EdgeInsets.zero,
+                itemCount: suggestions.length,
+                itemBuilder: (_, idx) {
+                  final item = suggestions[idx];
+                  final selected = idx == _slashSelectedIndex;
+                  final isSkill = item.kind == ComposerSlashKind.skill;
+                  return InkWell(
+                    key: ValueKey('slash-suggestion-${item.key}'),
+                    mouseCursor: SystemMouseCursors.click,
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => _applySlashSuggestion(item),
+                    onHover: (hovering) {
+                      if (hovering && _slashSelectedIndex != idx) {
+                        _slashSelectedIndex = idx;
+                        _slashOverlayEntry?.markNeedsBuild();
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected ? t.surfaceHover : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            isSkill ? LucideIcons.zap : LucideIcons.fileText,
+                            size: 14,
+                            color: isSkill
+                                ? EnsembleTokens.mint
+                                : t.textSecondary,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            flex: 0,
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: width * 0.52,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      '/${item.slug}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontFamily: 'JetBrainsMono',
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: t.text,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: t.surface,
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(color: t.border),
+                                    ),
+                                    child: Text(
+                                      item.badge,
+                                      style: TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w500,
+                                        height: 1.0,
+                                        color: t.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              item.description,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: t.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _attachFocusKeyHandler() {
@@ -179,6 +539,28 @@ class _ComposerBoxState extends State<ComposerBox> {
 
   KeyEventResult _handleComposerKeyEvent(FocusNode node, KeyEvent event) {
     if (event is KeyDownEvent) {
+      if (_activeSlashSuggestions.isNotEmpty) {
+        if (event.logicalKey == LogicalKeyboardKey.escape) {
+          _slashDismissedForInput = _textCtrl.text;
+          _activeSlashSuggestions = const [];
+          _removeSlashOverlay();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+          _slashSelectedIndex =
+              (_slashSelectedIndex + 1) % _activeSlashSuggestions.length;
+          _slashOverlayEntry?.markNeedsBuild();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+          _slashSelectedIndex =
+              (_slashSelectedIndex - 1 + _activeSlashSuggestions.length) %
+                  _activeSlashSuggestions.length;
+          _slashOverlayEntry?.markNeedsBuild();
+          return KeyEventResult.handled;
+        }
+      }
+
       final hw = HardwareKeyboard.instance;
       final isMac = defaultTargetPlatform == TargetPlatform.macOS;
       final hasPrimaryModifier = isMac
@@ -284,6 +666,11 @@ class _ComposerBoxState extends State<ComposerBox> {
     } else if (oldWidget.isSending && !widget.isSending) {
       _sendLocked = false;
     }
+    if (!identical(widget.customPrompts, oldWidget.customPrompts) ||
+        !identical(widget.customSkills, oldWidget.customSkills) ||
+        widget.inputRevision != oldWidget.inputRevision) {
+      _scheduleSlashOverlaySync();
+    }
   }
 
   bool _canSendText(String text) {
@@ -310,6 +697,8 @@ class _ComposerBoxState extends State<ComposerBox> {
 
   @override
   void dispose() {
+    _removeSlashOverlay();
+    _textCtrl.removeListener(_handleComposerTextChanged);
     _detachFocusKeyHandler();
     _textCtrl.dispose();
     _ownedFocusNode?.dispose();
@@ -423,7 +812,10 @@ class _ComposerBoxState extends State<ComposerBox> {
       },
       builder: (context, candidateData, _) {
         final chatDragOver = candidateData.isNotEmpty;
-        return Container(
+        return CompositedTransformTarget(
+      link: _composerLayerLink,
+      child: Container(
+      key: _composerCardKey,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
       decoration: BoxDecoration(
         color: t.surface,
@@ -554,6 +946,17 @@ class _ComposerBoxState extends State<ComposerBox> {
                   if (composing.isValid && !composing.isCollapsed) {
                     return;
                   }
+                  if (_activeSlashSuggestions.isNotEmpty) {
+                    _applySlashSuggestion(
+                      _activeSlashSuggestions[
+                        _slashSelectedIndex.clamp(
+                          0,
+                          _activeSlashSuggestions.length - 1,
+                        )
+                      ],
+                    );
+                    return;
+                  }
                   if (computeCanSend(_textCtrl.text)) {
                     _submitText(_textCtrl.text, deliveryMode: 'steer');
                   }
@@ -673,22 +1076,35 @@ class _ComposerBoxState extends State<ComposerBox> {
 
                   final hasMcpControl =
                       widget.customMcpEnabled && widget.userMcpServers.isNotEmpty;
+                  final enabledPrompts =
+                      widget.customPrompts.where((p) => p.enabled).toList();
+                  final enabledSkills = widget.customSkills
+                      .where((s) => s.isEffectiveEnabled)
+                      .toList();
+                  final hasPromptsSkillsControl = enabledPrompts.isNotEmpty ||
+                      enabledSkills.isNotEmpty ||
+                      widget.onOpenPromptsSettings != null ||
+                      widget.onOpenSkillsSettings != null;
                   final overflowMcp = isCompact && hasMcpControl;
                   const overflowDevice = false;
 
                   double estimateRowWidth({
                     required bool overflowMode,
                     required bool overflowContext,
+                    required bool overflowPromptsSkills,
                   }) {
                     final showMore = overflowMode ||
                         overflowContext ||
-                        overflowMcp;
+                        overflowMcp ||
+                        overflowPromptsSkills;
                     final leftWidths = <double>[
                       if (widget.fileUploadsEnabled) 32.0,
                       if (showPermissionPolicyControl)
                         isCompact ? 46.0 : 108.0,
                       if (hasModes && !overflowMode) isCompact ? 46.0 : 120.0,
                       if (widget.canShareDevice) isCompact ? 32.0 : 138.0,
+                      if (hasPromptsSkillsControl && !overflowPromptsSkills)
+                        isCompact ? 32.0 : 84.0,
                       if (hasMcpControl && !overflowMcp) 68.0,
                       if (showMore) 32.0,
                     ];
@@ -712,22 +1128,33 @@ class _ComposerBoxState extends State<ComposerBox> {
 
                   var overflowMode = false;
                   var overflowContext = false;
+                  var overflowPromptsSkills = false;
                   final canOverflowMode =
                       hasModes && showPermissionPolicyControl;
                   if (isCompact &&
                       estimateRowWidth(
                             overflowMode: false,
                             overflowContext: false,
+                            overflowPromptsSkills: false,
                           ) >
                           constraints.maxWidth) {
-                    if (canOverflowMode) {
+                    if (hasPromptsSkillsControl) {
+                      overflowPromptsSkills = true;
+                    }
+                    if (canOverflowMode &&
+                        estimateRowWidth(
+                              overflowMode: false,
+                              overflowContext: false,
+                              overflowPromptsSkills: overflowPromptsSkills,
+                            ) >
+                            constraints.maxWidth) {
                       overflowMode = true;
                     }
                     if (showContext &&
-                        overflowMode &&
                         estimateRowWidth(
                               overflowMode: overflowMode,
                               overflowContext: false,
+                              overflowPromptsSkills: overflowPromptsSkills,
                             ) >
                             constraints.maxWidth) {
                       overflowContext = true;
@@ -809,6 +1236,15 @@ class _ComposerBoxState extends State<ComposerBox> {
                         compact: isCompact,
                         onTap: widget.onToggleShareDevice,
                       ),
+                    if (hasPromptsSkillsControl && !overflowPromptsSkills)
+                      _PromptsSkillsButton(
+                        prompts: enabledPrompts,
+                        skills: enabledSkills,
+                        compact: isCompact,
+                        onInsertSnippet: _insertSnippetFromPicker,
+                        onOpenPromptsSettings: widget.onOpenPromptsSettings,
+                        onOpenSkillsSettings: widget.onOpenSkillsSettings,
+                      ),
                     if (hasMcpControl && !overflowMcp)
                       _ChatMcpButton(
                         servers: widget.userMcpServers,
@@ -822,6 +1258,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                     if (overflowMode ||
                         overflowContext ||
                         overflowMcp ||
+                        overflowPromptsSkills ||
                         overflowDevice)
                       _ComposerMoreMenu(
                         modes: overflowMode ? allowedModes : null,
@@ -842,6 +1279,11 @@ class _ComposerBoxState extends State<ComposerBox> {
                         effectiveChatMcpSet: widget.effectiveChatMcpSet,
                         onToggleChatMcpServer: widget.onToggleChatMcpServer,
                         onResetChatMcpServers: widget.onResetChatMcpServers,
+                        prompts: overflowPromptsSkills ? enabledPrompts : null,
+                        skills: overflowPromptsSkills ? enabledSkills : null,
+                        onInsertSnippet: _insertSnippetFromPicker,
+                        onOpenPromptsSettings: widget.onOpenPromptsSettings,
+                        onOpenSkillsSettings: widget.onOpenSkillsSettings,
                       ),
                   ];
 
@@ -1032,6 +1474,7 @@ class _ComposerBoxState extends State<ComposerBox> {
           ),
         ],
       ),
+    ),
     );
       },
     );
@@ -1563,6 +2006,11 @@ class _ComposerMoreMenu extends StatelessWidget {
     this.effectiveChatMcpSet = const {},
     this.onToggleChatMcpServer,
     this.onResetChatMcpServers,
+    this.prompts,
+    this.skills,
+    this.onInsertSnippet,
+    this.onOpenPromptsSettings,
+    this.onOpenSkillsSettings,
   });
 
   final List<AcpModeOption>? modes;
@@ -1582,6 +2030,11 @@ class _ComposerMoreMenu extends StatelessWidget {
   final Set<String> effectiveChatMcpSet;
   final ValueChanged<String>? onToggleChatMcpServer;
   final VoidCallback? onResetChatMcpServers;
+  final List<CustomPrompt>? prompts;
+  final List<CustomSkill>? skills;
+  final ValueChanged<String>? onInsertSnippet;
+  final VoidCallback? onOpenPromptsSettings;
+  final VoidCallback? onOpenSkillsSettings;
 
   @override
   Widget build(BuildContext context) {
@@ -1589,6 +2042,7 @@ class _ComposerMoreMenu extends StatelessWidget {
     final hasModes = modes != null && modes!.isNotEmpty;
     final hasContext = contextUsage != null;
     final hasMcp = mcpServers != null && mcpServers!.isNotEmpty;
+    final hasPromptsSkills = prompts != null || skills != null;
 
     return AnchoredPopoverButton(
       popoverWidth: min(295.0, MediaQuery.sizeOf(context).width - 24.0),
@@ -1760,8 +2214,66 @@ class _ComposerMoreMenu extends StatelessWidget {
                     ),
                   ),
                 ],
-                if (hasMcp) ...[
+                if (hasPromptsSkills) ...[
                   if (hasModes || canShareDevice)
+                    Divider(height: 18, color: popT.border),
+                  InkWell(
+                    key: const ValueKey('composer-more-prompts-skills'),
+                    onTap: () {
+                      close();
+                      unawaited(
+                        _PromptsSkillsButton.openSheet(
+                          context,
+                          prompts: prompts ?? const [],
+                          skills: skills ?? const [],
+                          onInsertSnippet: (snippet) =>
+                              onInsertSnippet?.call(snippet),
+                          onOpenPromptsSettings: onOpenPromptsSettings,
+                          onOpenSkillsSettings: onOpenSkillsSettings,
+                        ),
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: popT.border),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            LucideIcons.wandSparkles,
+                            size: 15,
+                            color: popT.textSecondary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Prompts & Skills (${(prompts?.length ?? 0) + (skills?.length ?? 0)})',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: popT.text,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            LucideIcons.chevronRight,
+                            size: 14,
+                            color: popT.textMuted,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                if (hasMcp) ...[
+                  if (hasModes || canShareDevice || hasPromptsSkills)
                     Divider(height: 18, color: popT.border),
                   InkWell(
                     onTap: () {
@@ -1828,7 +2340,8 @@ class _ComposerMoreMenu extends StatelessWidget {
                     ),
                   ),
                 ],
-                if ((hasModes || canShareDevice || hasMcp) && hasContext) ...[
+                if ((hasModes || canShareDevice || hasPromptsSkills || hasMcp) &&
+                    hasContext) ...[
                   Divider(height: 20, color: popT.border),
                 ],
                 if (hasContext)
@@ -2710,6 +3223,546 @@ class _ChatMcpButton extends StatelessWidget {
                     ],
                   ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PromptsSkillsButton extends StatelessWidget {
+  const _PromptsSkillsButton({
+    required this.prompts,
+    required this.skills,
+    required this.compact,
+    required this.onInsertSnippet,
+    this.onOpenPromptsSettings,
+    this.onOpenSkillsSettings,
+  });
+
+  final List<CustomPrompt> prompts;
+  final List<CustomSkill> skills;
+  final bool compact;
+  final ValueChanged<String> onInsertSnippet;
+  final VoidCallback? onOpenPromptsSettings;
+  final VoidCallback? onOpenSkillsSettings;
+
+  static Future<void> openSheet(
+    BuildContext context, {
+    required List<CustomPrompt> prompts,
+    required List<CustomSkill> skills,
+    required ValueChanged<String> onInsertSnippet,
+    VoidCallback? onOpenPromptsSettings,
+    VoidCallback? onOpenSkillsSettings,
+  }) async {
+    final t = context.tokens;
+    var query = '';
+    final showSearch = (prompts.length + skills.length) > 4;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: t.popover,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final sheetT = ctx.tokens;
+          final q = query.trim().toLowerCase();
+          final filteredPrompts = q.isEmpty
+              ? prompts
+              : prompts
+                  .where(
+                    (p) =>
+                        p.name.toLowerCase().contains(q) ||
+                        p.slug.toLowerCase().contains(q) ||
+                        p.description.toLowerCase().contains(q),
+                  )
+                  .toList();
+          final filteredSkills = q.isEmpty
+              ? skills
+              : skills
+                  .where(
+                    (s) =>
+                        s.name.toLowerCase().contains(q) ||
+                        s.slug.toLowerCase().contains(q) ||
+                        s.description.toLowerCase().contains(q),
+                  )
+                  .toList();
+
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+              ),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+                      child: Row(
+                        children: [
+                          Icon(
+                            LucideIcons.wandSparkles,
+                            size: 16,
+                            color: sheetT.textSecondary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Prompts & Skills',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: sheetT.text,
+                              ),
+                            ),
+                          ),
+                          Tooltip(
+                            message: 'Close',
+                            child: InkWell(
+                              onTap: () => Navigator.of(ctx).pop(),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                width: 32,
+                                height: 32,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Icon(
+                                  LucideIcons.x,
+                                  size: 16,
+                                  color: sheetT.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (showSearch)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                        child: SizedBox(
+                          height: 36,
+                          child: TextField(
+                            onChanged: (v) => setSheetState(() => query = v),
+                            style: TextStyle(fontSize: 13, color: sheetT.text),
+                            decoration: InputDecoration(
+                              hintText: 'Search prompts and skills...',
+                              hintStyle: TextStyle(
+                                fontSize: 12.5,
+                                color: sheetT.textMuted,
+                              ),
+                              prefixIcon: Icon(
+                                LucideIcons.search,
+                                size: 14,
+                                color: sheetT.textMuted,
+                              ),
+                              filled: true,
+                              fillColor: sheetT.bg,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 0,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                borderSide: BorderSide(color: sheetT.border),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                borderSide: BorderSide(color: sheetT.border),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                borderSide:
+                                    BorderSide(color: sheetT.textMuted),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    Divider(height: 1, color: sheetT.border),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _PromptsSkillsSectionHeader(
+                              label: 'Prompts',
+                              count: filteredPrompts.length,
+                              onManage: onOpenPromptsSettings == null
+                                  ? null
+                                  : () {
+                                      Navigator.of(ctx).pop();
+                                      onOpenPromptsSettings();
+                                    },
+                            ),
+                            const SizedBox(height: 6),
+                            if (filteredPrompts.isEmpty)
+                              _PromptsSkillsEmptyRow(
+                                message: prompts.isEmpty
+                                    ? 'No enabled prompts yet. Type /slug in the composer once added.'
+                                    : 'No prompts match "$query".',
+                              )
+                            else
+                              for (final p in filteredPrompts) ...[
+                                _PromptsSkillsItemRow(
+                                  key: ValueKey('picker-prompt-${p.id}'),
+                                  icon: LucideIcons.fileText,
+                                  iconColor: sheetT.textSecondary,
+                                  title: p.name,
+                                  slug: p.slug,
+                                  badge: p.isGlobal ? 'Server Prompt' : 'My Prompt',
+                                  description: p.description,
+                                  onTap: () {
+                                    Navigator.of(ctx).pop();
+                                    onInsertSnippet(formatPromptForComposer(p));
+                                  },
+                                ),
+                                const SizedBox(height: 4),
+                              ],
+                            const SizedBox(height: 12),
+                            _PromptsSkillsSectionHeader(
+                              label: 'Skills',
+                              count: filteredSkills.length,
+                              onManage: onOpenSkillsSettings == null
+                                  ? null
+                                  : () {
+                                      Navigator.of(ctx).pop();
+                                      onOpenSkillsSettings();
+                                    },
+                            ),
+                            const SizedBox(height: 6),
+                            if (filteredSkills.isEmpty)
+                              _PromptsSkillsEmptyRow(
+                                message: skills.isEmpty
+                                    ? 'No enabled skills yet. Add or enable skills in Settings.'
+                                    : 'No skills match "$query".',
+                              )
+                            else
+                              for (final s in filteredSkills) ...[
+                                _PromptsSkillsItemRow(
+                                  key: ValueKey('picker-skill-${s.id}'),
+                                  icon: LucideIcons.zap,
+                                  iconColor: EnsembleTokens.mint,
+                                  title: s.name,
+                                  slug: s.slug,
+                                  badge: s.isGlobal ? 'Server Skill' : 'My Skill',
+                                  description: s.description,
+                                  onTap: () {
+                                    Navigator.of(ctx).pop();
+                                    onInsertSnippet(formatSkillForComposer(s));
+                                  },
+                                ),
+                                const SizedBox(height: 4),
+                              ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final total = prompts.length + skills.length;
+
+    return Semantics(
+      button: true,
+      label: 'Insert prompt or skill',
+      child: Tooltip(
+        message: 'Insert prompt or skill (or type /slug)',
+        child: InkWell(
+          key: const ValueKey('composer-prompts-skills-toggle'),
+          mouseCursor: SystemMouseCursors.click,
+          onTap: () => unawaited(
+            openSheet(
+              context,
+              prompts: prompts,
+              skills: skills,
+              onInsertSnippet: onInsertSnippet,
+              onOpenPromptsSettings: onOpenPromptsSettings,
+              onOpenSkillsSettings: onOpenSkillsSettings,
+            ),
+          ),
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            width: compact ? 32 : null,
+            height: 32,
+            padding: compact
+                ? EdgeInsets.zero
+                : const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: t.border),
+            ),
+            child: compact
+                ? Center(
+                    child: Icon(
+                      LucideIcons.wandSparkles,
+                      size: 15,
+                      color: t.textSecondary,
+                    ),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Icon(
+                        LucideIcons.wandSparkles,
+                        size: 13.5,
+                        color: t.textSecondary,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        total > 0 ? 'Prompts ($total)' : 'Prompts',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          height: 1.0,
+                          color: t.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PromptsSkillsSectionHeader extends StatelessWidget {
+  const _PromptsSkillsSectionHeader({
+    required this.label,
+    required this.count,
+    this.onManage,
+  });
+
+  final String label;
+  final int count;
+  final VoidCallback? onManage;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: t.textMuted,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+            decoration: BoxDecoration(
+              color: t.surface,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: t.border),
+            ),
+            child: Text(
+              '$count',
+              style: TextStyle(
+                fontFamily: 'JetBrainsMono',
+                fontSize: 10,
+                fontWeight: FontWeight.w500,
+                height: 1.0,
+                color: t.textMuted,
+              ),
+            ),
+          ),
+          const Spacer(),
+          if (onManage != null)
+            InkWell(
+              mouseCursor: SystemMouseCursors.click,
+              onTap: onManage,
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                height: 28,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                decoration: BoxDecoration(
+                  color: t.surface,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: t.border),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  'Manage',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    height: 1.0,
+                    color: t.textSecondary,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PromptsSkillsEmptyRow extends StatelessWidget {
+  const _PromptsSkillsEmptyRow({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+      decoration: BoxDecoration(
+        color: t.bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: t.border),
+      ),
+      child: Text(
+        message,
+        style: TextStyle(fontSize: 12, color: t.textMuted),
+      ),
+    );
+  }
+}
+
+class _PromptsSkillsItemRow extends StatelessWidget {
+  const _PromptsSkillsItemRow({
+    super.key,
+    required this.icon,
+    required this.iconColor,
+    required this.title,
+    required this.slug,
+    required this.badge,
+    required this.description,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String title;
+  final String slug;
+  final String badge;
+  final String description;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return InkWell(
+      mouseCursor: SystemMouseCursors.click,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        decoration: BoxDecoration(
+          color: t.bg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: t.border),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 15, color: iconColor),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: t.text,
+                          ),
+                        ),
+                      ),
+                      if (slug.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '/$slug',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'JetBrainsMono',
+                            fontSize: 11,
+                            color: t.textMuted,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: t.surface,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: t.border),
+                        ),
+                        child: Text(
+                          badge,
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.0,
+                            color: t.textMuted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (description.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      description,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: t.textSecondary,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              LucideIcons.chevronRight,
+              size: 14,
+              color: t.textMuted,
+            ),
+          ],
         ),
       ),
     );

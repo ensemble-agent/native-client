@@ -403,7 +403,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 initialTab: initialTab,
               ),
             ),
-    );
+    ).then((_) {
+      if (mounted) {
+        unawaited(ctrl.refreshPromptsAndSkills());
+        unawaited(ctrl.refreshMcpServers());
+      }
+    });
+  }
+
+  int _settingsTabIndexFor(String label) {
+    final labels = <String>[
+      'General',
+      'Models',
+      if (ctrl.chatSharingEnabled) 'Shared',
+      'Remote Control',
+      'Prompts',
+      'Skills',
+      'MCP',
+    ];
+    final idx = labels.indexOf(label);
+    return idx >= 0 ? idx : 0;
   }
 
   void _startNewChatAndFocus() {
@@ -1176,6 +1195,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                             effectiveChatMcpSet: ctrl.effectiveChatMcpSet,
                             onToggleChatMcpServer: ctrl.toggleChatMcpServer,
                             onResetChatMcpServers: ctrl.resetChatMcpServers,
+                            customPrompts: ctrl.customPrompts,
+                            customPromptsEnabled: ctrl.customPromptsEnabled,
+                            customSkills: ctrl.customSkills,
+                            customSkillsEnabled: ctrl.customSkillsEnabled,
+                            onOpenPromptsSettings: () => _openSettings(
+                              initialTab: _settingsTabIndexFor('Prompts'),
+                            ),
+                            onOpenSkillsSettings: () => _openSettings(
+                              initialTab: _settingsTabIndexFor('Skills'),
+                            ),
                             onToggleShareDevice: () {
                               if (activeConvId.isEmpty) {
                                 final nextArmed = !_shareDeviceArmedForNewChat;
