@@ -928,6 +928,95 @@ class EnsembleApiClient {
         : BrowserSessionState.stopped(conversationId);
   }
 
+  Future<List<PortForward>> fetchPortForwards(String conversationId) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/conversations/${Uri.encodeComponent(conversationId)}/forwards',
+    );
+    final raw = data['forwards'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(PortForward.fromJson)
+        .toList();
+  }
+
+  Future<List<DetectedContainerPort>> scanConversationPorts(
+    String conversationId,
+  ) async {
+    final data = await _requestJson(
+      'GET',
+      '/api/conversations/${Uri.encodeComponent(conversationId)}/ports/scan',
+    );
+    final raw = data['ports'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(DetectedContainerPort.fromJson)
+        .toList();
+  }
+
+  Future<PortForward> createPortForward(
+    String conversationId, {
+    required int port,
+    String? label,
+    bool publicAccess = false,
+  }) async {
+    final data = await _requestJson(
+      'POST',
+      '/api/conversations/${Uri.encodeComponent(conversationId)}/forwards',
+      body: {
+        'port': port,
+        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+        'publicAccess': publicAccess,
+      },
+    );
+    final raw = data['forward'];
+    if (raw is! Map<String, dynamic>) {
+      throw EnsembleApiException('Invalid port forward response', 500);
+    }
+    return PortForward.fromJson(raw);
+  }
+
+  Future<PortForward> updatePortForward(
+    String id, {
+    bool? publicAccess,
+    String? label,
+    String? status,
+  }) async {
+    final data = await _requestJson(
+      'PATCH',
+      '/api/forwards/${Uri.encodeComponent(id)}',
+      body: {
+        'publicAccess': ?publicAccess,
+        'label': ?label,
+        'status': ?status,
+      },
+    );
+    final raw = data['forward'];
+    if (raw is! Map<String, dynamic>) {
+      throw EnsembleApiException('Invalid port forward response', 500);
+    }
+    return PortForward.fromJson(raw);
+  }
+
+  Future<void> deletePortForward(String id) async {
+    await _requestJson(
+      'DELETE',
+      '/api/forwards/${Uri.encodeComponent(id)}',
+    );
+  }
+
+  String buildPortProxyUrl(PortForward forward) {
+    final origin = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    final path = '$origin/p/${Uri.encodeComponent(forward.id)}/';
+    return forward.publicAccess || forward.shareToken.isEmpty
+        ? path
+        : '$path?token=${Uri.encodeQueryComponent(forward.shareToken)}';
+  }
+
   void close() {
     _http.close(force: true);
   }

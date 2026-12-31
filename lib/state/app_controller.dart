@@ -164,6 +164,8 @@ class AppController extends ChangeNotifier {
   final ValueNotifier<LiveVoiceState?> liveVoiceNotifier =
       ValueNotifier<LiveVoiceState?>(null);
   final ValueNotifier<String?> toastNotifier = ValueNotifier<String?>(null);
+  final ValueNotifier<String?> toastConversationIdNotifier =
+      ValueNotifier<String?>(null);
   late DeviceControlController _deviceControl;
   DeviceControlControllerImpl? _deviceControlImpl;
   bool _ownsDeviceControl = false;
@@ -397,11 +399,14 @@ class AppController extends ChangeNotifier {
     }
     unawaited(HapticFeedback.lightImpact());
     if (isOtherChat) {
-      showToast(switch (kind) {
-        ChatNotificationKind.responseReady => '$title is ready.',
-        ChatNotificationKind.turnError => '$title finished with an error.',
-        ChatNotificationKind.permissionNeeded => '$title needs your approval.',
-      });
+      showToast(
+        switch (kind) {
+          ChatNotificationKind.responseReady => '$title is ready.',
+          ChatNotificationKind.turnError => '$title finished with an error.',
+          ChatNotificationKind.permissionNeeded => '$title needs your approval.',
+        },
+        conversationId: convId,
+      );
     }
     final sound = _notificationSoundEnabled;
     final shown = await _notifications.show(
@@ -2969,12 +2974,24 @@ class AppController extends ChangeNotifier {
   Future<void> downloadToFile(String url, File target) =>
       _api.downloadToFile(url, target);
 
-  void showToast(String message) {
+  void showToast(String message, {String? conversationId}) {
     _toastTimer?.cancel();
+    toastConversationIdNotifier.value =
+        (conversationId != null && conversationId.isNotEmpty)
+            ? conversationId
+            : null;
     toastNotifier.value = message;
     _toastTimer = Timer(const Duration(seconds: 3), () {
       toastNotifier.value = null;
+      toastConversationIdNotifier.value = null;
     });
+  }
+
+  void dismissToast() {
+    _toastTimer?.cancel();
+    _toastTimer = null;
+    toastNotifier.value = null;
+    toastConversationIdNotifier.value = null;
   }
 
   void _handleWsConnected(bool isReconnect) {
@@ -3774,6 +3791,7 @@ class AppController extends ChangeNotifier {
     artifactWidthPctNotifier.dispose();
     liveVoiceNotifier.dispose();
     toastNotifier.dispose();
+    toastConversationIdNotifier.dispose();
     super.dispose();
   }
 }

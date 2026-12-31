@@ -19,6 +19,7 @@ import '../services/audio_route_service.dart';
 import '../widgets/live_call_banner.dart';
 import '../widgets/message_item.dart';
 import '../widgets/model_picker.dart';
+import '../widgets/ports_sheet.dart';
 import '../widgets/settings_modal.dart';
 import '../widgets/share_dialog.dart';
 import '../widgets/sidebar.dart';
@@ -1415,6 +1416,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                 }
                                 _setWorkspaceOpen(true);
                               }
+                            } else if (val == 'ports') {
+                              if (ctrl.activeConversationId.isEmpty) {
+                                ctrl.showToast('Start a chat to manage ports');
+                              } else {
+                                showPortsModal(
+                                  context,
+                                  controller: ctrl,
+                                  conversationId: ctrl.activeConversationId,
+                                );
+                              }
                             } else if (val == 'browser') {
                               ctrl.toggleBrowserPanel();
                             } else if (val == 'end') {
@@ -1439,6 +1450,31 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                       _workspaceOpen
                                           ? 'Back to Chat'
                                           : 'Workspace',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                        color: ctrl.activeConversationId.isEmpty
+                                            ? t.textMuted
+                                            : t.text,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem<String>(
+                              value: 'ports',
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    LucideIcons.network,
+                                    size: 16,
+                                    color: t.textSecondary,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Ports',
                                       style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w500,
@@ -1497,12 +1533,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                       color: Color(0xFFFB7185),
                                     ),
                                     SizedBox(width: 10),
-                                    Text(
-                                      'End chat container',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w500,
-                                        color: Color(0xFFFB7185),
+                                    Expanded(
+                                      child: Text(
+                                        'End chat container',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500,
+                                          color: Color(0xFFFB7185),
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -1915,6 +1955,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 valueListenable: ctrl.toastNotifier,
                 builder: (_, toast, _) {
                   if (toast == null) return const SizedBox.shrink();
+                  final toastConvId = ctrl.toastConversationIdNotifier.value;
+                  final isClickable =
+                      toastConvId != null && toastConvId.isNotEmpty;
                   final isError = toast.toLowerCase().contains('fail') ||
                       toast.toLowerCase().contains('error') ||
                       toast.toLowerCase().contains('exceed');
@@ -1924,53 +1967,77 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     right: 16,
                     child: Semantics(
                       liveRegion: true,
+                      button: isClickable,
                       child: Center(
                         child: SpringEntrance(
                           offsetY: -10,
                           duration: const Duration(milliseconds: 220),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: t.popover.withValues(alpha: 0.96),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: t.border),
-                              boxShadow: const [
-                                BoxShadow(
-                                  color: Color(0x33000000),
-                                  blurRadius: 16,
-                                  offset: Offset(0, 6),
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: isClickable
+                                  ? () {
+                                      ctrl.dismissToast();
+                                      _setWorkspaceOpen(false);
+                                      unawaited(
+                                        ctrl.openConversation(toastConvId),
+                                      );
+                                    }
+                                  : null,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
                                 ),
-                              ],
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  isError
-                                      ? LucideIcons.info
-                                      : LucideIcons.circleCheck,
-                                  size: 14.5,
-                                  color: isError
-                                      ? const Color(0xFFF59E0B)
-                                      : EnsembleTokens.mint,
-                                ),
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  child: Text(
-                                    toast,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: t.text,
+                                decoration: BoxDecoration(
+                                  color: t.popover.withValues(alpha: 0.96),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: t.border),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x33000000),
+                                      blurRadius: 16,
+                                      offset: Offset(0, 6),
                                     ),
-                                  ),
+                                  ],
                                 ),
-                              ],
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      isError
+                                          ? LucideIcons.info
+                                          : LucideIcons.circleCheck,
+                                      size: 14.5,
+                                      color: isError
+                                          ? const Color(0xFFF59E0B)
+                                          : EnsembleTokens.mint,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        toast,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w500,
+                                          color: t.text,
+                                        ),
+                                      ),
+                                    ),
+                                    if (isClickable) ...[
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        LucideIcons.chevronRight,
+                                        size: 14,
+                                        color: t.textMuted,
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         ),
