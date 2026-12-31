@@ -671,6 +671,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
         focusNode: widget.focusNode,
         minLines: 1,
         maxLines: 6,
+        textCapitalization: TextCapitalization.sentences,
         textInputAction: Platform.isAndroid
             ? TextInputAction.newline
             : TextInputAction.send,
@@ -716,6 +717,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
                     focusNode: widget.focusNode,
                     minLines: 1,
                     maxLines: null,
+                    textCapitalization: TextCapitalization.sentences,
                     textInputAction: Platform.isAndroid
                         ? TextInputAction.newline
                         : TextInputAction.send,

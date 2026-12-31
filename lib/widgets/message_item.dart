@@ -576,6 +576,7 @@ class _MessageItemViewState extends State<MessageItemView> {
                       focusNode: _editFocusNode,
                       autofocus: true,
                       keyboardType: TextInputType.multiline,
+                      textCapitalization: TextCapitalization.sentences,
                       maxLines: 12,
                       minLines: 1,
                       style: TextStyle(
@@ -1779,14 +1780,48 @@ class _WorkSectionCard extends StatefulWidget {
 
 class _WorkSectionCardState extends State<_WorkSectionCard>
     with SingleTickerProviderStateMixin {
+  static const int _collapsedVisibleEntries = 3;
+  static const double _entryGap = 6.0;
+  static const double _contentPad = 6.0;
+  static const double _fallbackCollapsedMaxH = 132.0;
+
   bool _expanded = false;
   final ScrollController _scrollCtrl = ScrollController();
   bool _stickToBottom = true;
   late final AnimationController _expandCtrl;
   final GlobalKey _contentKey = GlobalKey();
-  double _animCollapsedH = 152.0;
-  double _animExpandedH = 152.0;
+  final Map<String, GlobalKey> _entryKeys = {};
+  double _collapsedMaxH = _fallbackCollapsedMaxH;
+  double _animCollapsedH = _fallbackCollapsedMaxH;
+  double _animExpandedH = _fallbackCollapsedMaxH;
   double _animStartScroll = 0.0;
+
+  GlobalKey _keyForEntry(String id) =>
+      _entryKeys.putIfAbsent(id, () => GlobalKey());
+
+  void _pruneEntryKeys() {
+    final ids = widget.entries.map((e) => e.id).toSet();
+    _entryKeys.removeWhere((k, _) => !ids.contains(k));
+  }
+
+  void _measureCollapsedHeight() {
+    final count = widget.entries.length;
+    if (count == 0) return;
+    final start = math.max(0, count - _collapsedVisibleEntries);
+    final visibleCount = count - start;
+    var sum = 0.0;
+    for (var i = start; i < count; i++) {
+      final ctx = _entryKeys[widget.entries[i].id]?.currentContext;
+      final box = ctx?.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) return;
+      sum += box.size.height;
+    }
+    final nextH =
+        sum + (_entryGap * (visibleCount - 1)) + (_contentPad * 2);
+    if (nextH > 0 && (nextH - _collapsedMaxH).abs() > 0.5 && mounted) {
+      setState(() => _collapsedMaxH = nextH);
+    }
+  }
 
   @override
   void initState() {
@@ -1799,6 +1834,7 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
   @override
   void didUpdateWidget(covariant _WorkSectionCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _pruneEntryKeys();
     if (!_expanded &&
         !_expandCtrl.isAnimating &&
         (_stickToBottom || widget.entries.length != oldWidget.entries.length)) {
@@ -1815,9 +1851,9 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
   void _scheduleScrollToBottom() {
     if (_expanded || _expandCtrl.isAnimating) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _expanded || _expandCtrl.isAnimating || !_scrollCtrl.hasClients) {
-        return;
-      }
+      if (!mounted || _expanded || _expandCtrl.isAnimating) return;
+      _measureCollapsedHeight();
+      if (!_scrollCtrl.hasClients) return;
       final max = _scrollCtrl.position.maxScrollExtent;
       if (max > 0) {
         _scrollCtrl.jumpTo(max);
@@ -1837,7 +1873,7 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
     final box = _contentKey.currentContext?.findRenderObject() as RenderBox?;
     if (box != null && box.hasSize && !_expandCtrl.isAnimating) {
       final fullH = box.size.height;
-      final collapsedH = math.min(152.0, fullH);
+      final collapsedH = math.min(_collapsedMaxH, fullH);
       _animExpandedH = fullH;
       _animCollapsedH = collapsedH;
       final maxScroll = math.max(0.0, fullH - collapsedH);
@@ -1896,14 +1932,17 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
 
     final contentColumn = Padding(
       key: _contentKey,
-      padding: const EdgeInsets.all(6),
+      padding: const EdgeInsets.all(_contentPad),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (var i = 0; i < count; i++) ...[
-            if (i > 0) const SizedBox(height: 6),
-            _buildEntryWidget(widget.entries[i]),
+            if (i > 0) const SizedBox(height: _entryGap),
+            KeyedSubtree(
+              key: _keyForEntry(widget.entries[i].id),
+              child: _buildEntryWidget(widget.entries[i]),
+            ),
           ],
         ],
       ),
@@ -1938,7 +1977,7 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
       body = contentColumn;
     } else {
       body = ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 152),
+        constraints: BoxConstraints(maxHeight: _collapsedMaxH),
         child: SingleChildScrollView(
           controller: _scrollCtrl,
           child: contentColumn,
