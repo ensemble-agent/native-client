@@ -97,6 +97,11 @@ class MainActivity : FlutterActivity() {
                     result.success(opened)
                 }
 
+                "openVoiceInputSettings" -> {
+                    val opened = openVoiceOrDefaultAppsSettings()
+                    result.success(opened)
+                }
+
                 else -> result.notImplemented()
             }
         }
