@@ -12,6 +12,7 @@ import 'download_actions.dart';
 import 'markdown_renderer.dart';
 import 'smooth_scroll.dart';
 import 'spring_animations.dart';
+import 'themed_select.dart';
 
 class ArtifactViewerPanel extends StatefulWidget {
   const ArtifactViewerPanel({
@@ -442,82 +443,89 @@ class _ArtifactViewerPanelState extends State<ArtifactViewerPanel> {
                             ),
                           ),
                         ),
-                      const Spacer(),
-                      if (widget.artifacts.length > 1) ...[
-                        PopupMenuButton<ArtifactItem>(
-                          tooltip: 'Switch artifact',
-                          color: t.popover,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            side: BorderSide(color: t.border),
-                          ),
-                          onSelected: widget.onSelectArtifact,
-                          itemBuilder: (_) => [
-                            for (final item in widget.artifacts)
-                              PopupMenuItem<ArtifactItem>(
-                                value: item,
-                                child: Row(
-                                  children: [
-                                    if (item.id == art.id)
-                                      const Icon(
-                                        LucideIcons.check,
-                                        size: 14,
-                                        color: EnsembleTokens.mint,
-                                      )
-                                    else
-                                      const SizedBox(width: 14),
-                                    const SizedBox(width: 8),
-                                    Flexible(
-                                      child: Text(
-                                        '${item.title} (v${item.version})',
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          color: t.text,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                          ],
-                          child: Container(
-                            height: 32,
-                            constraints: const BoxConstraints(maxWidth: 190),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            decoration: BoxDecoration(
-                              color: t.bg,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: t.border),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    '${art.title} (v${art.version})',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w500,
+                      const SizedBox(width: 8),
+                      if (widget.artifacts.length > 1)
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: EnsembleThemedDropdown<String>(
+                              selectedValue: art.id,
+                              minWidth: 160,
+                              maxWidth: 280,
+                              targetAnchor: Alignment.bottomRight,
+                              followerAnchor: Alignment.topRight,
+                              offset: const Offset(0, 6),
+                              options: [
+                                for (final item in widget.artifacts)
+                                  ThemedSelectOption<String>(
+                                    value: item.id,
+                                    label: '${item.title} (v${item.version})',
+                                    leading: Icon(
+                                      _artifactIconForType(item.type),
+                                      size: 14,
                                       color: t.textSecondary,
-                                      height: 1.0,
                                     ),
                                   ),
-                                ),
-                                const SizedBox(width: 4),
-                                Icon(
-                                  LucideIcons.chevronDown,
-                                  size: 13.5,
-                                  color: t.textMuted,
-                                ),
                               ],
+                              onSelected: (pickedId) {
+                                final match = widget.artifacts
+                                    .where((item) => item.id == pickedId)
+                                    .firstOrNull;
+                                if (match != null) {
+                                  widget.onSelectArtifact(match);
+                                }
+                              },
+                              triggerBuilder: (_, toggle, isOpen) => InkWell(
+                                key: const ValueKey('artifact-switcher-trigger'),
+                                mouseCursor: SystemMouseCursors.click,
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: toggle,
+                                child: Container(
+                                  height: 32,
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 190,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isOpen ? t.surfaceHover : t.bg,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: t.border),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          '${art.title} (v${art.version})',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w500,
+                                            color: t.textSecondary,
+                                            height: 1.0,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        LucideIcons.chevronDown,
+                                        size: 13.5,
+                                        color: t.textMuted,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                        if (canOpenWorkspace) const SizedBox(width: 6),
-                      ],
+                        )
+                      else
+                        const Spacer(),
+                      if (widget.artifacts.length > 1 && canOpenWorkspace)
+                        const SizedBox(width: 6),
                       if (canOpenWorkspace)
                         _ArtifactToolbarIconButton(
                           tooltip: 'Open in Workspace',

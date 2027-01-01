@@ -367,6 +367,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   void _openWorkspaceFile(String path, {int? line}) {
     if (widget.controller.activeConversationId.isEmpty) return;
+    if (widget.controller.activeArtifact != null) {
+      widget.controller.closeArtifact();
+    }
+    if (widget.controller.browserPanelOpen) {
+      widget.controller.closeBrowserPanel();
+    }
     setState(() {
       _workspaceFileRequest = WorkspaceFileRequest(
         path: path,
