@@ -1059,18 +1059,6 @@ class _ConversationRowState extends State<_ConversationRow> {
                                     ),
                                   ),
                                 ),
-                              if (widget.isRunning)
-                                Padding(
-                                  padding: const EdgeInsets.only(left: 6),
-                                  child: SizedBox(
-                                    width: 12,
-                                    height: 12,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 1.8,
-                                      color: t.textSecondary,
-                                    ),
-                                  ),
-                                ),
                             ],
                           ),
                           if (hasDraft)
@@ -1088,6 +1076,18 @@ class _ConversationRowState extends State<_ConversationRow> {
                         ],
                       ),
                     ),
+                    if (widget.isRunning)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      ),
                     if (!showActions &&
                         (widget.conv.pinned ||
                             (widget.conv.shareToken?.isNotEmpty ?? false))) ...[
@@ -1109,7 +1109,7 @@ class _ConversationRowState extends State<_ConversationRow> {
                         ),
                     ],
                     if (showActions) ...[
-                      const SizedBox(width: 2),
+                      if (!widget.isRunning) const SizedBox(width: 2),
                       Tooltip(
                         message: widget.conv.pinned ? 'Unpin chat' : 'Pin chat',
                         child: InkWell(
@@ -1117,8 +1117,8 @@ class _ConversationRowState extends State<_ConversationRow> {
                           onTap: widget.onTogglePin,
                           borderRadius: BorderRadius.circular(8),
                           child: SizedBox(
-                            width: 30,
-                            height: 30,
+                            width: 28,
+                            height: 28,
                             child: Center(
                               child: Container(
                                 width: 24,
@@ -1150,7 +1150,7 @@ class _ConversationRowState extends State<_ConversationRow> {
                             borderRadius: BorderRadius.circular(8),
                             child: SizedBox(
                               width: 28,
-                              height: 30,
+                              height: 28,
                               child: Center(
                                 child: Container(
                                   width: 24,
@@ -1186,8 +1186,8 @@ class _ConversationRowState extends State<_ConversationRow> {
                             onTap: widget.onDelete,
                             borderRadius: BorderRadius.circular(8),
                             child: SizedBox(
-                              width: 30,
-                              height: 30,
+                              width: 28,
+                              height: 28,
                               child: Center(
                                 child: Icon(
                                   LucideIcons.trash2,
