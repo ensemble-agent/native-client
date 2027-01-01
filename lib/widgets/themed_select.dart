@@ -161,7 +161,8 @@ class _AnchoredPopoverButtonState extends State<AnchoredPopoverButton>
           widget.offset.dx + extraDx,
           flipDown ? 8.0 : widget.offset.dy,
         );
-        final maxH = (flipDown ? spaceBelow : spaceAbove).clamp(160.0, 420.0);
+        final opensBelow = flipDown || effFollowerAnchor.y < 0;
+        final maxH = (opensBelow ? spaceBelow : spaceAbove).clamp(160.0, 420.0);
         final dyOffset = effOffset.dy < 0 ? 6.0 : -6.0;
 
         return Stack(
