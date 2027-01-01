@@ -31,10 +31,12 @@ class SettingsModal extends StatefulWidget {
     required this.controller,
     this.initialScrollToShortcuts = false,
     this.initialTab = 0,
+    @visibleForTesting this.forceAssistantTab = false,
   });
   final AppController controller;
   final bool initialScrollToShortcuts;
   final int initialTab;
+  final bool forceAssistantTab;
 
   @override
   State<SettingsModal> createState() => _SettingsModalState();
@@ -66,8 +68,10 @@ class _SettingsModalState extends State<SettingsModal>
   final FocusNode _deviceNameFocus = FocusNode();
   final TextEditingController _allowlistInputCtrl = TextEditingController();
   final TextEditingController _modelSearchCtrl = TextEditingController();
+  final TextEditingController _assistantPrefixCtrl = TextEditingController();
   bool _showHiddenModels = false;
   bool _deviceNameDirty = false;
+  bool _assistantPrefixDirty = false;
 
   @override
   void dispose() {
@@ -85,6 +89,7 @@ class _SettingsModalState extends State<SettingsModal>
     _deviceNameFocus.dispose();
     _allowlistInputCtrl.dispose();
     _modelSearchCtrl.dispose();
+    _assistantPrefixCtrl.dispose();
     super.dispose();
   }
 
@@ -95,6 +100,7 @@ class _SettingsModalState extends State<SettingsModal>
     WidgetsBinding.instance.addObserver(this);
     _deviceNameCtrl.text =
         widget.controller.deviceControl.settings.deviceName;
+    _assistantPrefixCtrl.text = widget.controller.assistantPromptPrefix;
     _deviceNameFocus.addListener(_onDeviceNameFocusChange);
     _loadAllModels();
     _loadSharedLinks();
@@ -211,6 +217,27 @@ class _SettingsModalState extends State<SettingsModal>
     }
   }
 
+  Future<void> _openVoiceInputSettings() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final opened = await _assistantChannel.invokeMethod<bool>(
+        'openVoiceInputSettings',
+      );
+      if (opened == false && mounted) {
+        widget.controller.showToast(
+          'Could not open Android Digital Assistant settings.',
+        );
+      }
+    } catch (e) {
+      debugPrint('openVoiceInputSettings failed: $e');
+      if (mounted) {
+        widget.controller.showToast(
+          'Could not open Android Digital Assistant settings.',
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
@@ -226,7 +253,8 @@ class _SettingsModalState extends State<SettingsModal>
       (label: 'Prompts', icon: LucideIcons.fileText),
       (label: 'Skills', icon: LucideIcons.zap),
       (label: 'MCP', icon: LucideIcons.plug),
-      if (Platform.isAndroid) (label: 'Assistant', icon: LucideIcons.sparkles),
+      if (Platform.isAndroid || widget.forceAssistantTab)
+        (label: 'Assistant', icon: LucideIcons.sparkles),
     ];
     final clampedTab = _tab.clamp(0, tabs.length - 1);
     final selectedLabel = tabs[clampedTab].label;
@@ -2411,6 +2439,20 @@ class _SettingsModalState extends State<SettingsModal>
   }
 
   Widget _buildAssistantTab(EnsembleTokens t) {
+    final ctrl = widget.controller;
+    final isConfigured = ctrl.user != null && ctrl.serverUrl.isNotEmpty;
+    final overrideId = ctrl.assistantModelIdOverride;
+    final appDefaultId = ctrl.defaultModelId;
+    final appDefaultModel = (appDefaultId == null || appDefaultId.isEmpty)
+        ? null
+        : ctrl.models.where((m) => m.id == appDefaultId).firstOrNull;
+    final overrideModel = (overrideId == null || overrideId.isEmpty)
+        ? null
+        : ctrl.models.where((m) => m.id == overrideId).firstOrNull;
+    final followLabel = appDefaultModel != null
+        ? 'Follow app default (${appDefaultModel.displayName})'
+        : 'Follow app default';
+
     return ListView(
       key: const ValueKey('settings-assistant'),
       controller: _assistantScrollCtrl,
@@ -2428,7 +2470,7 @@ class _SettingsModalState extends State<SettingsModal>
                   height: 36,
                   decoration: BoxDecoration(
                     color: t.popover,
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: t.border),
                   ),
                   child: const Center(
@@ -2464,52 +2506,529 @@ class _SettingsModalState extends State<SettingsModal>
                     ],
                   ),
                 ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _isDefaultAssistant
+                        ? EnsembleTokens.mint.withValues(alpha: 0.14)
+                        : t.popover,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: _isDefaultAssistant
+                          ? EnsembleTokens.mint.withValues(alpha: 0.4)
+                          : t.border,
+                    ),
+                  ),
+                  child: Text(
+                    _isDefaultAssistant ? 'Active' : 'Inactive',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: _isDefaultAssistant
+                          ? EnsembleTokens.mint
+                          : t.textMuted,
+                    ),
+                  ),
+                ),
               ],
+            ),
+            const SizedBox(height: 14),
+            _AssistantChecklistRow(
+              ok: _isDefaultAssistant,
+              label: 'Default digital assistant role',
+              detail: _isDefaultAssistant
+                  ? 'Assigned to Ensemble'
+                  : 'Required for system gesture launch',
+            ),
+            const SizedBox(height: 6),
+            _AssistantChecklistRow(
+              ok: isConfigured,
+              label: 'Server & account signed in',
+              detail: isConfigured
+                  ? 'Ready to send prompts from anywhere'
+                  : 'Sign in once to enable the overlay',
             ),
             const SizedBox(height: 14),
             Row(
               children: [
                 Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _openAssistantSettings,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: t.text,
-                      foregroundColor: t.bg,
-                      padding: const EdgeInsets.symmetric(vertical: 11),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(
+                    height: 32,
+                    child: FilledButton.icon(
+                      onPressed: _openAssistantSettings,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: t.text,
+                        foregroundColor: t.bg,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
                       ),
-                    ),
-                    icon: const Icon(LucideIcons.sparkles, size: 15),
-                    label: const Text(
-                      'Choose Digital Assistant',
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      icon: const Icon(LucideIcons.sparkles, size: 14),
+                      label: const Text(
+                        'Choose Digital Assistant',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
-                InkWell(
-                  mouseCursor: SystemMouseCursors.click,
-                  onTap: _checkAndroidAssistantStatus,
-                  borderRadius: BorderRadius.circular(12),
-                  child: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: t.popover,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: t.border),
+                Tooltip(
+                  message: 'Open Android Assist settings',
+                  child: InkWell(
+                    mouseCursor: SystemMouseCursors.click,
+                    onTap: _openVoiceInputSettings,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: t.popover,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: t.border),
+                      ),
+                      child: Icon(
+                        LucideIcons.slidersHorizontal,
+                        size: 14,
+                        color: t.textSecondary,
+                      ),
                     ),
-                    child: Icon(
-                      LucideIcons.refreshCw,
-                      size: 16,
-                      color: t.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: 'Refresh assistant status',
+                  child: InkWell(
+                    mouseCursor: SystemMouseCursors.click,
+                    onTap: _checkAndroidAssistantStatus,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: t.popover,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: t.border),
+                      ),
+                      child: Icon(
+                        LucideIcons.refreshCw,
+                        size: 14,
+                        color: t.textSecondary,
+                      ),
                     ),
                   ),
                 ),
               ],
             ),
           ],
+        ),
+        const SizedBox(height: 18),
+        _SettingsSectionLabel(label: 'MODEL & HANDOFF'),
+        const SizedBox(height: 8),
+        _SettingsCard(
+          children: [
+            _ResponsiveSettingsRow(
+              icon: LucideIcons.cpu,
+              title: 'Assistant model',
+              subtitle: 'Pick a dedicated model or follow your app default.',
+              trailing: EnsembleThemedDropdown<String>(
+                selectedValue: overrideId ?? '',
+                minWidth: 210,
+                maxWidth: 260,
+                targetAnchor: Alignment.bottomRight,
+                followerAnchor: Alignment.topRight,
+                offset: const Offset(0, 6),
+                options: [
+                  ThemedSelectOption<String>(
+                    value: '',
+                    label: followLabel,
+                    leading: Icon(
+                      LucideIcons.sparkles,
+                      size: 14,
+                      color: t.textMuted,
+                    ),
+                  ),
+                  for (final group in groupModelsByProvider(ctrl.models))
+                    for (final m in group.models)
+                      ThemedSelectOption<String>(
+                        value: m.id,
+                        label: m.displayName,
+                        leading: ModelIcon(iconKey: m.iconKey, size: 16),
+                        groupLabel: group.label,
+                        groupLeading: ModelIcon(iconKey: group.iconKey, size: 12),
+                      ),
+                ],
+                onSelected: (picked) async {
+                  await ctrl.setAssistantModelIdOverride(
+                    picked.isEmpty ? null : picked,
+                  );
+                  if (mounted) setState(() {});
+                },
+                triggerBuilder: (_, toggle, _) {
+                  final label = overrideModel?.displayName ?? followLabel;
+                  return _buildSelectTrigger(
+                    t,
+                    label,
+                    toggle,
+                    leading: overrideModel != null
+                        ? ModelIcon(iconKey: overrideModel.iconKey, size: 15)
+                        : null,
+                  );
+                },
+              ),
+            ),
+            Divider(height: 20, color: t.border),
+            _SettingsRow(
+              icon: LucideIcons.messageSquarePlus,
+              title: 'Continue active chat',
+              subtitle: 'Append assistant prompts to your current chat instead of starting a new one.',
+              trailing: _EnsembleSwitch(
+                value: ctrl.assistantContinueCurrentChat,
+                onChanged: (v) async {
+                  await ctrl.setAssistantContinueCurrentChat(v);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            Divider(height: 20, color: t.border),
+            _SettingsRow(
+              icon: LucideIcons.send,
+              title: 'Send immediately',
+              subtitle: 'Turn off to open the composer with your prompt ready to review first.',
+              trailing: _EnsembleSwitch(
+                value: ctrl.assistantAutoSend,
+                onChanged: (v) async {
+                  await ctrl.setAssistantAutoSend(v);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        _SettingsSectionLabel(label: 'OVERLAY & SCREEN CAPTURE'),
+        const SizedBox(height: 8),
+        _SettingsCard(
+          children: [
+            _SettingsRow(
+              icon: LucideIcons.scan,
+              title: 'Auto-attach screen',
+              subtitle: 'Attach the current screen automatically when Android provides it.',
+              trailing: _EnsembleSwitch(
+                value: ctrl.assistantAutoAttachScreen,
+                onChanged: (v) async {
+                  await ctrl.setAssistantAutoAttachScreen(v);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            Divider(height: 20, color: t.border),
+            _SettingsRow(
+              icon: LucideIcons.zap,
+              title: 'Quick prompt chips',
+              subtitle: 'Show one-tap Summarize, Explain, Translate, and Action items chips.',
+              trailing: _EnsembleSwitch(
+                value: ctrl.assistantQuickChipsEnabled,
+                onChanged: (v) async {
+                  await ctrl.setAssistantQuickChipsEnabled(v);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            Divider(height: 20, color: t.border),
+            _SettingsRow(
+              icon: LucideIcons.keyboard,
+              title: 'Auto-focus keyboard',
+              subtitle: 'Raise the keyboard automatically when the overlay opens.',
+              trailing: _EnsembleSwitch(
+                value: ctrl.assistantAutoFocusKeyboard,
+                onChanged: (v) async {
+                  await ctrl.setAssistantAutoFocusKeyboard(v);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+            Divider(height: 20, color: t.border),
+            _SettingsRow(
+              icon: LucideIcons.vibrate,
+              title: 'Haptic feedback',
+              subtitle: 'Light vibration feedback on screen capture and quick chips.',
+              trailing: _EnsembleSwitch(
+                value: ctrl.assistantHapticsEnabled,
+                onChanged: (v) async {
+                  await ctrl.setAssistantHapticsEnabled(v);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        _SettingsSectionLabel(label: 'DEFAULT PROMPT PREFIX'),
+        const SizedBox(height: 8),
+        _SettingsCard(
+          children: [
+            Text(
+              'Optional instruction prepended to prompts sent from the Assistant overlay.',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.35,
+                color: t.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const ValueKey('assistant-prompt-prefix-input'),
+              controller: _assistantPrefixCtrl,
+              minLines: 2,
+              maxLines: 4,
+              onChanged: (val) {
+                final dirty = val.trim() != ctrl.assistantPromptPrefix.trim();
+                if (dirty != _assistantPrefixDirty) {
+                  setState(() => _assistantPrefixDirty = dirty);
+                }
+              },
+              style: TextStyle(fontSize: 13, color: t.text),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: 'e.g. Answer concisely in bullet points.',
+                hintStyle: TextStyle(fontSize: 12.5, color: t.textMuted),
+                filled: true,
+                fillColor: t.bg,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: t.border),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: t.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: t.textSecondary),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (_assistantPrefixCtrl.text.trim().isNotEmpty ||
+                    ctrl.assistantPromptPrefix.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: SizedBox(
+                      height: 32,
+                      child: OutlinedButton(
+                        onPressed: () async {
+                          _assistantPrefixCtrl.clear();
+                          await ctrl.setAssistantPromptPrefix('');
+                          if (mounted) {
+                            setState(() => _assistantPrefixDirty = false);
+                          }
+                        },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: t.textSecondary,
+                          side: BorderSide(color: t.border),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        child: const Text(
+                          'Clear',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                SizedBox(
+                  height: 32,
+                  child: FilledButton(
+                    onPressed: _assistantPrefixDirty
+                        ? () async {
+                            await ctrl.setAssistantPromptPrefix(
+                              _assistantPrefixCtrl.text,
+                            );
+                            if (mounted) {
+                              setState(() => _assistantPrefixDirty = false);
+                              ctrl.showToast('Assistant prompt prefix saved.');
+                            }
+                          }
+                        : null,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: t.text,
+                      foregroundColor: t.bg,
+                      disabledBackgroundColor: t.surfaceHover,
+                      disabledForegroundColor: t.textMuted,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    child: const Text(
+                      'Save prefix',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        _SettingsSectionLabel(label: 'HOW TO INVOKE & TIPS'),
+        const SizedBox(height: 8),
+        _SettingsCard(
+          children: [
+            _AssistantTipRow(
+              icon: LucideIcons.smartphone,
+              title: 'Corner swipe or power button',
+              detail: 'Swipe up diagonally from either bottom corner, or hold the power button depending on your Android gesture settings.',
+            ),
+            Divider(height: 18, color: t.border),
+            _AssistantTipRow(
+              icon: LucideIcons.image,
+              title: 'Enable screen context',
+              detail: 'If screenshot capture says unavailable, turn on "Use screenshot" in Android\'s Digital Assistant app settings.',
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 32,
+              child: OutlinedButton.icon(
+                onPressed: _openVoiceInputSettings,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: t.text,
+                  side: BorderSide(color: t.border),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                icon: const Icon(LucideIcons.externalLink, size: 13.5),
+                label: const Text(
+                  'Open Android Assist settings',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _AssistantChecklistRow extends StatelessWidget {
+  const _AssistantChecklistRow({
+    required this.ok,
+    required this.label,
+    required this.detail,
+  });
+
+  final bool ok;
+  final String label;
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Row(
+      children: [
+        Icon(
+          ok ? LucideIcons.checkCircle2 : LucideIcons.circle,
+          size: 14,
+          color: ok ? EnsembleTokens.mint : t.textMuted,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: t.text,
+            ),
+          ),
+        ),
+        Flexible(
+          child: Text(
+            detail,
+            textAlign: TextAlign.right,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11.5, color: t.textMuted),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AssistantTipRow extends StatelessWidget {
+  const _AssistantTipRow({
+    required this.icon,
+    required this.title,
+    required this.detail,
+  });
+
+  final IconData icon;
+  final String title;
+  final String detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 15, color: t.textSecondary),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: t.text,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                detail,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.35,
+                  color: t.textSecondary,
+                ),
+              ),
+            ],
+          ),
         ),
       ],
     );

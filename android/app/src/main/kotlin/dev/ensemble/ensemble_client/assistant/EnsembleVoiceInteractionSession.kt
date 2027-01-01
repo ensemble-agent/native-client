@@ -37,6 +37,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -87,7 +88,12 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
     private var models: List<AssistantModelOption> = emptyList()
     private var selectedModelId: String = ""
     private var isConfigured = false
+    private var autoAttachScreen = false
+    private var autoFocusKeyboard = true
+    private var hapticsEnabled = true
+    private var quickChipsEnabled = true
     private var submittedAlready = false
+    private var quickChipsRow: HorizontalScrollView? = null
 
     private val appleEase = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
 
@@ -104,6 +110,9 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
         }
         window?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         reloadConfiguration()
+        if (isConfigured && autoAttachScreen && latestScreenshot != null && !screenshotAttached) {
+            toggleScreenshotAttachment(forceOff = false, haptic = false)
+        }
         animateEntrance()
     }
 
@@ -111,6 +120,13 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
         super.onHandleScreenshot(screenshot)
         if (screenshot != null) {
             latestScreenshot = screenshot
+            if (isConfigured && autoAttachScreen && !screenshotAttached) {
+                mainHandler.post {
+                    if (!screenshotAttached && latestScreenshot != null) {
+                        toggleScreenshotAttachment(forceOff = false, haptic = false)
+                    }
+                }
+            }
         }
     }
 
@@ -185,6 +201,7 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
             card.addView(buildHeaderRow(surfaceColor, borderColor, textColor, secondaryColor))
             card.addView(buildScreenshotChip(surfaceColor, borderColor, textColor, mutedColor))
             card.addView(buildStatusHint(mutedColor))
+            card.addView(buildQuickChipsRow(surfaceColor, borderColor, secondaryColor))
             card.addView(buildPromptBar(surfaceColor, borderColor, textColor, secondaryColor, mutedColor, bgColor))
         }
 
@@ -266,7 +283,7 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
             setPadding(dp(16), dp(11), dp(16), dp(11))
             background = GradientDrawable().apply {
                 setColor(textColor)
-                cornerRadius = dp(999).toFloat()
+                cornerRadius = dp(8).toFloat()
             }
             setOnClickListener {
                 launchMainAppSmoothly(prompt = null, screenshotPath = null)
@@ -587,6 +604,77 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
         return hint
     }
 
+    private fun buildQuickChipsRow(
+        surfaceColor: Int,
+        borderColor: Int,
+        secondaryColor: Int,
+    ): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+
+        val chips = listOf(
+            "Summarize screen" to true,
+            "Explain this" to true,
+            "Translate" to false,
+            "Action items" to false,
+        )
+
+        chips.forEachIndexed { index, (label, wantsScreen) ->
+            val chip = TextView(context).apply {
+                text = label
+                setTextColor(secondaryColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                paint.isFakeBoldText = true
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply {
+                    setColor(surfaceColor)
+                    cornerRadius = dp(8).toFloat()
+                    setStroke(dp(1), borderColor)
+                }
+                setOnClickListener {
+                    if (hapticsEnabled) {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                    if (wantsScreen && latestScreenshot != null && !screenshotAttached) {
+                        toggleScreenshotAttachment(forceOff = false, haptic = false)
+                    }
+                    val promptText = when (label) {
+                        "Summarize screen" -> "Summarize what is on my screen."
+                        "Explain this" -> "Explain what is shown here clearly."
+                        "Translate" -> "Translate this into English: "
+                        else -> "List the key action items from this."
+                    }
+                    promptInput?.apply {
+                        setText(promptText)
+                        setSelection(promptText.length)
+                        requestFocus()
+                    }
+                    updateSendButtonState()
+                }
+            }
+            row.addView(
+                chip,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    if (index < chips.lastIndex) rightMargin = dp(6)
+                },
+            )
+        }
+
+        val scroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = if (quickChipsEnabled) View.VISIBLE else View.GONE
+            addView(row)
+        }
+        quickChipsRow = scroll
+        return scroll
+    }
+
     private fun buildPromptBar(
         surfaceColor: Int,
         borderColor: Int,
@@ -624,7 +712,7 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
             setPadding(dp(10), dp(7), dp(11), dp(7))
             background = GradientDrawable().apply {
                 setColor(if (isDarkMode) Color.parseColor("#18FFFFFF") else Color.parseColor("#0D000000"))
-                cornerRadius = dp(20).toFloat()
+                cornerRadius = dp(8).toFloat()
                 setStroke(dp(1), borderColor)
             }
             addView(shotIcon, LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(6) })
@@ -663,14 +751,14 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
             alpha = 0.28f
             isEnabled = false
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
+                cornerRadius = dp(8).toFloat()
                 setColor(textColor)
             }
             addView(sendIcon, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
             setOnClickListener { submitPrompt() }
         }
         sendBtn = sendCircle
-        bar.addView(sendCircle, LinearLayout.LayoutParams(dp(38), dp(38)).apply { leftMargin = dp(6) })
+        bar.addView(sendCircle, LinearLayout.LayoutParams(dp(34), dp(34)).apply { leftMargin = dp(6) })
 
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -683,13 +771,15 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
         return bar
     }
 
-    private fun toggleScreenshotAttachment(forceOff: Boolean) {
+    private fun toggleScreenshotAttachment(forceOff: Boolean, haptic: Boolean = true) {
         val chip = screenshotChip ?: return
         val btn = screenshotBtn ?: return
         val icon = screenshotIconView ?: return
         val label = screenshotLabelView
 
-        btn.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        if (haptic && hapticsEnabled) {
+            btn.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }
         val inactiveColor = if (isDarkMode) Color.parseColor("#B4B4B4") else Color.parseColor("#5D5D5D")
         val inactiveBg = if (isDarkMode) Color.parseColor("#18FFFFFF") else Color.parseColor("#0D000000")
         val inactiveBorder = if (isDarkMode) Color.parseColor("#26FFFFFF") else Color.parseColor("#1A000000")
@@ -857,7 +947,7 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
             }
         }
 
-        if (isConfigured) {
+        if (isConfigured && autoFocusKeyboard) {
             mainHandler.postDelayed({
                 promptInput?.requestFocus()
                 val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -896,6 +986,12 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
         val serverUrl = p.getString("flutter.ensemble.serverUrl", "") ?: ""
         isConfigured = configuredFlag && serverUrl.isNotEmpty()
         isDarkMode = p.getBoolean("flutter.ensemble.darkMode", true)
+        autoAttachScreen = p.getBoolean("flutter.ensemble.assistantAutoAttachScreen", false)
+        autoFocusKeyboard = p.getBoolean("flutter.ensemble.assistantAutoFocusKeyboard", true)
+        hapticsEnabled = p.getBoolean("flutter.ensemble.assistantHapticsEnabled", true)
+        quickChipsEnabled = p.getBoolean("flutter.ensemble.assistantQuickChipsEnabled", true)
+        quickChipsRow?.visibility = if (quickChipsEnabled) View.VISIBLE else View.GONE
+        val overrideModelId = p.getString("flutter.ensemble.assistantModelIdOverride", "") ?: ""
         val defaultModelId = p.getString("flutter.ensemble.assistantDefaultModelId", "") ?: ""
         val lastSelectedModelId = p.getString("flutter.ensemble.selectedModelId", "") ?: ""
 
@@ -928,6 +1024,7 @@ class EnsembleVoiceInteractionSession(context: Context) : VoiceInteractionSessio
         }
         models = parsedModels
         selectedModelId = when {
+            overrideModelId.isNotEmpty() && parsedModels.any { it.id == overrideModelId } -> overrideModelId
             defaultModelId.isNotEmpty() && parsedModels.any { it.id == defaultModelId } -> defaultModelId
             lastSelectedModelId.isNotEmpty() && parsedModels.any { it.id == lastSelectedModelId } -> lastSelectedModelId
             else -> parsedModels.firstOrNull()?.id ?: ""

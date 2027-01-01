@@ -774,6 +774,91 @@ class AppController extends ChangeNotifier {
     await _syncAssistantStateToNative();
   }
 
+  String? get assistantModelIdOverride =>
+      _storage.getAssistantModelIdOverride();
+
+  Future<void> setAssistantModelIdOverride(String? modelId) async {
+    await _storage.setAssistantModelIdOverride(modelId);
+    if (_disposed) return;
+    _notifyIfAlive(_assistantNotifier);
+    await _syncAssistantStateToNative();
+  }
+
+  bool get assistantAutoAttachScreen => _storage.getAssistantAutoAttachScreen();
+
+  Future<void> setAssistantAutoAttachScreen(bool enabled) async {
+    await _storage.setAssistantAutoAttachScreen(enabled);
+    if (_disposed) return;
+    _notifyIfAlive(_assistantNotifier);
+    await _syncAssistantStateToNative();
+  }
+
+  bool get assistantAutoFocusKeyboard =>
+      _storage.getAssistantAutoFocusKeyboard();
+
+  Future<void> setAssistantAutoFocusKeyboard(bool enabled) async {
+    await _storage.setAssistantAutoFocusKeyboard(enabled);
+    if (_disposed) return;
+    _notifyIfAlive(_assistantNotifier);
+    await _syncAssistantStateToNative();
+  }
+
+  bool get assistantHapticsEnabled => _storage.getAssistantHapticsEnabled();
+
+  Future<void> setAssistantHapticsEnabled(bool enabled) async {
+    await _storage.setAssistantHapticsEnabled(enabled);
+    if (_disposed) return;
+    _notifyIfAlive(_assistantNotifier);
+    await _syncAssistantStateToNative();
+  }
+
+  bool get assistantQuickChipsEnabled =>
+      _storage.getAssistantQuickChipsEnabled();
+
+  Future<void> setAssistantQuickChipsEnabled(bool enabled) async {
+    await _storage.setAssistantQuickChipsEnabled(enabled);
+    if (_disposed) return;
+    _notifyIfAlive(_assistantNotifier);
+    await _syncAssistantStateToNative();
+  }
+
+  bool get assistantAutoSend => _storage.getAssistantAutoSend();
+
+  Future<void> setAssistantAutoSend(bool enabled) async {
+    await _storage.setAssistantAutoSend(enabled);
+    if (_disposed) return;
+    _notifyIfAlive(_assistantNotifier);
+    await _syncAssistantStateToNative();
+  }
+
+  bool get assistantContinueCurrentChat =>
+      _storage.getAssistantContinueCurrentChat();
+
+  Future<void> setAssistantContinueCurrentChat(bool enabled) async {
+    await _storage.setAssistantContinueCurrentChat(enabled);
+    if (_disposed) return;
+    _notifyIfAlive(_assistantNotifier);
+    await _syncAssistantStateToNative();
+  }
+
+  String get assistantPromptPrefix => _storage.getAssistantPromptPrefix();
+
+  Future<void> setAssistantPromptPrefix(String prefix) async {
+    await _storage.setAssistantPromptPrefix(prefix);
+    if (_disposed) return;
+    _notifyIfAlive(_assistantNotifier);
+    await _syncAssistantStateToNative();
+  }
+
+  /// Combines an optional assistant prompt prefix with the submitted prompt.
+  static String applyAssistantPromptPrefix(String prefix, String prompt) {
+    final cleanPrefix = prefix.trim();
+    final cleanPrompt = prompt.trim();
+    if (cleanPrefix.isEmpty) return cleanPrompt;
+    if (cleanPrompt.isEmpty) return cleanPrefix;
+    return '$cleanPrefix\n\n$cleanPrompt';
+  }
+
   void discardNewChatDraft() {
     if (_disposed) return;
     _newChatDraft = '';
@@ -1033,6 +1118,14 @@ class AppController extends ChangeNotifier {
         'serverUrl': _api.baseUrl,
         'selectedModelId': _selectedModelId,
         'defaultModelId': defaultModelId ?? '',
+        'assistantModelIdOverride': assistantModelIdOverride ?? '',
+        'autoAttachScreen': assistantAutoAttachScreen,
+        'autoFocusKeyboard': assistantAutoFocusKeyboard,
+        'hapticsEnabled': assistantHapticsEnabled,
+        'quickChipsEnabled': assistantQuickChipsEnabled,
+        'autoSend': assistantAutoSend,
+        'continueCurrentChat': assistantContinueCurrentChat,
+        'promptPrefix': assistantPromptPrefix,
         'models': _models.map((m) {
           final group = resolveModelProviderGroup(m);
           return {
@@ -1112,14 +1205,21 @@ class AppController extends ChangeNotifier {
         _runtimeNotifier.notify();
       }
 
-      // Reset to a fresh blank draft conversation so there is no stale attachment/state,
-      // then immediately populate the composer so prompt + screenshot remain visible
-      // and retryable if network connection or sending fails.
-      _newChatDraft = '';
-      await startNewChat();
+      // Start a fresh blank conversation unless the user opted to continue
+      // their current active conversation from the Android Assistant.
+      final continueActive =
+          assistantContinueCurrentChat && _activeConversationId.isNotEmpty;
+      if (!continueActive) {
+        _newChatDraft = '';
+        await startNewChat();
+      }
 
-      if (trimmed.isNotEmpty) {
-        _composerInput = trimmed;
+      final effectivePrompt = trimmed.isNotEmpty
+          ? applyAssistantPromptPrefix(assistantPromptPrefix, trimmed)
+          : '';
+
+      if (effectivePrompt.isNotEmpty) {
+        _composerInput = effectivePrompt;
         _composerTextRevision++;
         _notifyIfAlive(_composerNotifier);
       }
@@ -1139,6 +1239,11 @@ class AppController extends ChangeNotifier {
         }
       }
 
+      if (!assistantAutoSend) {
+        showToast('Assistant request ready in composer.');
+        return;
+      }
+
       final connected = await _ws.ensureConnected(
         timeout: const Duration(seconds: 6),
       );
@@ -1149,7 +1254,7 @@ class AppController extends ChangeNotifier {
         return;
       }
 
-      await sendPrompt(trimmed);
+      await sendPrompt(effectivePrompt);
     } catch (e) {
       AppLogger.instance.error(
         'Assistant submission error: ${AppLogger.describeError(e)}',

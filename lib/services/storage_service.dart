@@ -22,6 +22,17 @@ class StorageService {
   static const _keyModelsCache = 'ensemble.modelsCache';
   static const _keyAssistantConfigured = 'ensemble.assistantConfigured';
   static const _keyAssistantDefaultModelId = 'ensemble.assistantDefaultModelId';
+  static const _keyAssistantModelIdOverride = 'ensemble.assistantModelIdOverride';
+  static const _keyAssistantAutoAttachScreen = 'ensemble.assistantAutoAttachScreen';
+  static const _keyAssistantAutoFocusKeyboard =
+      'ensemble.assistantAutoFocusKeyboard';
+  static const _keyAssistantHapticsEnabled = 'ensemble.assistantHapticsEnabled';
+  static const _keyAssistantQuickChipsEnabled =
+      'ensemble.assistantQuickChipsEnabled';
+  static const _keyAssistantAutoSend = 'ensemble.assistantAutoSend';
+  static const _keyAssistantContinueCurrentChat =
+      'ensemble.assistantContinueCurrentChat';
+  static const _keyAssistantPromptPrefix = 'ensemble.assistantPromptPrefix';
   static const _keyDeviceId = 'ensemble.deviceId';
   static const int maxDeviceActivityEntries = 500;
 
@@ -63,6 +74,8 @@ class StorageService {
       await _prefs.remove(_keySessionCookie);
       await _prefs.setBool(_keyAssistantConfigured, false);
       await _prefs.remove(_keyAssistantDefaultModelId);
+      await _prefs.remove(_keyAssistantModelIdOverride);
+      await _prefs.remove(_keyAssistantPromptPrefix);
       return;
     }
     var storedSecurely = false;
@@ -130,6 +143,68 @@ class StorageService {
       await _prefs.remove(_keyAssistantDefaultModelId);
     } else {
       await _prefs.setString(_keyAssistantDefaultModelId, clean);
+    }
+  }
+
+  String? getAssistantModelIdOverride() {
+    final val = _prefs.getString(_keyAssistantModelIdOverride);
+    return (val != null && val.isNotEmpty) ? val : null;
+  }
+
+  Future<void> setAssistantModelIdOverride(String? modelId) async {
+    final clean = modelId?.trim();
+    if (clean == null || clean.isEmpty) {
+      await _prefs.remove(_keyAssistantModelIdOverride);
+    } else {
+      await _prefs.setString(_keyAssistantModelIdOverride, clean);
+    }
+  }
+
+  bool getAssistantAutoAttachScreen() =>
+      _prefs.getBool(_keyAssistantAutoAttachScreen) ?? false;
+
+  Future<void> setAssistantAutoAttachScreen(bool enabled) =>
+      _prefs.setBool(_keyAssistantAutoAttachScreen, enabled);
+
+  bool getAssistantAutoFocusKeyboard() =>
+      _prefs.getBool(_keyAssistantAutoFocusKeyboard) ?? true;
+
+  Future<void> setAssistantAutoFocusKeyboard(bool enabled) =>
+      _prefs.setBool(_keyAssistantAutoFocusKeyboard, enabled);
+
+  bool getAssistantHapticsEnabled() =>
+      _prefs.getBool(_keyAssistantHapticsEnabled) ?? true;
+
+  Future<void> setAssistantHapticsEnabled(bool enabled) =>
+      _prefs.setBool(_keyAssistantHapticsEnabled, enabled);
+
+  bool getAssistantQuickChipsEnabled() =>
+      _prefs.getBool(_keyAssistantQuickChipsEnabled) ?? true;
+
+  Future<void> setAssistantQuickChipsEnabled(bool enabled) =>
+      _prefs.setBool(_keyAssistantQuickChipsEnabled, enabled);
+
+  bool getAssistantAutoSend() =>
+      _prefs.getBool(_keyAssistantAutoSend) ?? true;
+
+  Future<void> setAssistantAutoSend(bool enabled) =>
+      _prefs.setBool(_keyAssistantAutoSend, enabled);
+
+  bool getAssistantContinueCurrentChat() =>
+      _prefs.getBool(_keyAssistantContinueCurrentChat) ?? false;
+
+  Future<void> setAssistantContinueCurrentChat(bool enabled) =>
+      _prefs.setBool(_keyAssistantContinueCurrentChat, enabled);
+
+  String getAssistantPromptPrefix() =>
+      _prefs.getString(_keyAssistantPromptPrefix) ?? '';
+
+  Future<void> setAssistantPromptPrefix(String prefix) async {
+    final clean = prefix.trim();
+    if (clean.isEmpty) {
+      await _prefs.remove(_keyAssistantPromptPrefix);
+    } else {
+      await _prefs.setString(_keyAssistantPromptPrefix, clean);
     }
   }
 
