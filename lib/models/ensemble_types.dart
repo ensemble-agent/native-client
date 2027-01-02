@@ -2470,6 +2470,14 @@ String detectMimeType(String filename) {
       return 'video/mp4';
     case 'webm':
       return 'video/webm';
+    case 'mov':
+      return 'video/quicktime';
+    case 'm4v':
+      return 'video/x-m4v';
+    case 'mkv':
+      return 'video/x-matroska';
+    case 'avi':
+      return 'video/x-msvideo';
     case 'pdf':
       return 'application/pdf';
     case 'json':

@@ -16,7 +16,7 @@ import 'smooth_scroll.dart';
 import 'spring_animations.dart';
 import 'themed_select.dart';
 
-enum _EditAttachChoice { photoGallery, takePhoto, pickFile }
+enum _EditAttachChoice { photoGallery, takePhoto, chooseVideo, recordVideo, pickFile }
 
 typedef EditAttachmentUploader = Future<ChatAttachment> Function({
   required String conversationId,
@@ -402,6 +402,40 @@ class _MessageItemViewState extends State<MessageItemView> {
           );
         }
         return;
+      case _EditAttachChoice.chooseVideo:
+        final x = await _imagePicker.pickVideo(source: ImageSource.gallery);
+        if (x != null) {
+          final bytes = await x.readAsBytes();
+          final detected = detectMimeType(x.name);
+          await _uploadEditAttachmentBytes(
+            name: x.name.isNotEmpty
+                ? x.name
+                : 'video-${DateTime.now().millisecondsSinceEpoch}.mp4',
+            bytes: bytes,
+            mimeType: (x.mimeType != null && x.mimeType!.isNotEmpty)
+                ? x.mimeType!
+                : (detected.startsWith('video/') ? detected : 'video/mp4'),
+            filePath: x.path,
+          );
+        }
+        return;
+      case _EditAttachChoice.recordVideo:
+        final x = await _imagePicker.pickVideo(source: ImageSource.camera);
+        if (x != null) {
+          final bytes = await x.readAsBytes();
+          final detected = detectMimeType(x.name);
+          await _uploadEditAttachmentBytes(
+            name: x.name.isNotEmpty
+                ? x.name
+                : 'video-${DateTime.now().millisecondsSinceEpoch}.mp4',
+            bytes: bytes,
+            mimeType: (x.mimeType != null && x.mimeType!.isNotEmpty)
+                ? x.mimeType!
+                : (detected.startsWith('video/') ? detected : 'video/mp4'),
+            filePath: x.path,
+          );
+        }
+        return;
       case _EditAttachChoice.pickFile:
         final files = await openFiles();
         for (final f in files) {
@@ -628,11 +662,24 @@ class _MessageItemViewState extends State<MessageItemView> {
                                       description: 'Capture with camera',
                                       icon: LucideIcons.camera,
                                     ),
+                                  const ThemedSelectOption(
+                                    value: _EditAttachChoice.chooseVideo,
+                                    label: 'Choose Video',
+                                    description: 'Pick a video from library',
+                                    icon: LucideIcons.film,
+                                  ),
+                                  if (Platform.isAndroid)
+                                    const ThemedSelectOption(
+                                      value: _EditAttachChoice.recordVideo,
+                                      label: 'Record Video',
+                                      description: 'Capture video with camera',
+                                      icon: LucideIcons.video,
+                                    ),
                                 ],
                                 const ThemedSelectOption(
                                   value: _EditAttachChoice.pickFile,
                                   label: 'Choose File',
-                                  description: 'Attach code, docs, or PDFs',
+                                  description: 'Attach videos, code, docs, or PDFs',
                                   icon: LucideIcons.filePlus,
                                 ),
                               ],
@@ -1705,7 +1752,14 @@ class _AttachmentCardState extends State<_AttachmentCard> {
               color: t.bg,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(LucideIcons.fileText, size: 16, color: t.textSecondary),
+            child: Icon(
+              attachment.category == 'video' ||
+                      attachment.mimeType.startsWith('video/')
+                  ? LucideIcons.film
+                  : LucideIcons.fileText,
+              size: 16,
+              color: t.textSecondary,
+            ),
           ),
           const SizedBox(width: 10),
           Flexible(
