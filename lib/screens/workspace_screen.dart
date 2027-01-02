@@ -1086,11 +1086,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               ValueListenableBuilder<LiveVoiceState?>(
                 valueListenable: ctrl.liveVoiceNotifier,
                 builder: (_, liveState, _) {
-                  if (liveState == null) return const SizedBox.shrink();
                   return ValueListenableBuilder<AudioRouteState>(
                     valueListenable: ctrl.audioRouteNotifier,
                     builder: (_, routeState, _) {
-                      return LiveCallBanner(
+                      return AnimatedLiveCallBanner(
                         state: liveState,
                         audioRoute: routeState,
                         onToggleSpeaker: ctrl.toggleLiveCallSpeaker,
