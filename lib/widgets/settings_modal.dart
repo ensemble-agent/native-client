@@ -259,9 +259,20 @@ class _SettingsModalState extends State<SettingsModal>
     final clampedTab = _tab.clamp(0, tabs.length - 1);
     final selectedLabel = tabs[clampedTab].label;
 
+    final maxDesktopWidth =
+        screen.width >= 680 ? (screen.width - 32) : screen.width;
+    final maxDesktopHeight =
+        screen.height >= 640 ? (screen.height - 32) : screen.height;
+    final desktopWidth = (screen.width * 0.78)
+        .clamp(640.0, 1080.0)
+        .clamp(0.0, maxDesktopWidth);
+    final desktopHeight = (screen.height * 0.84)
+        .clamp(600.0, 860.0)
+        .clamp(0.0, maxDesktopHeight);
+
     final sheet = Container(
-      width: isMobile ? screen.width : 640,
-      height: isMobile ? screen.height * 0.9 : 600,
+      width: isMobile ? screen.width : desktopWidth,
+      height: isMobile ? screen.height * 0.9 : desktopHeight,
       decoration: BoxDecoration(
         color: t.popover,
         borderRadius: isMobile
@@ -4067,12 +4078,15 @@ class _SingleLineSlidingTabBarState extends State<_SingleLineSlidingTabBar>
 
     if (fitsWithoutScroll) return bar;
 
-    return SingleChildScrollView(
-      key: const ValueKey('settings-mobile-tabs-scroll'),
-      controller: _scrollCtrl,
-      scrollDirection: Axis.horizontal,
-      physics: const FluidClampingScrollPhysics(),
-      child: bar,
+    return ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+      child: SingleChildScrollView(
+        key: const ValueKey('settings-mobile-tabs-scroll'),
+        controller: _scrollCtrl,
+        scrollDirection: Axis.horizontal,
+        physics: const FluidClampingScrollPhysics(),
+        child: bar,
+      ),
     );
   }
 }

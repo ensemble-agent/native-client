@@ -221,7 +221,9 @@ class _ShareDialogState extends State<ShareDialog> {
         normMin(_expiresAt) != normMin(_conv.shareExpiresAt);
 
     final body = Container(
-      width: isMobile ? screen.width : 512,
+      width: isMobile
+          ? screen.width
+          : (screen.width * 0.5).clamp(512.0, 620.0).clamp(0.0, screen.width - 32),
       constraints: BoxConstraints(
         maxHeight: isMobile ? screen.height * 0.88 : screen.height * 0.88,
       ),

@@ -43,7 +43,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _didInitLayout = false;
   bool _showScrollToBottom = false;
   bool _shouldAutoScroll = true;
-  final SmoothScrollController _scrollCtrl = SmoothScrollController();
+  final GlobalKey _chatBeforeSliverKey = GlobalKey();
+  final GlobalKey _chatAfterSliverKey = GlobalKey();
+  late final SmoothScrollController _scrollCtrl = SmoothScrollController(
+    beforeSliverKey: _chatBeforeSliverKey,
+    afterSliverKey: _chatAfterSliverKey,
+  );
   final FocusNode _composerFocusNode = FocusNode();
   final GlobalKey<ModelPickerTriggerState> _modelPickerKey =
       GlobalKey<ModelPickerTriggerState>();
@@ -2002,6 +2007,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                             slivers: [
                                               if (beforeCount > 0)
                                                 SliverList(
+                                                  key: _chatBeforeSliverKey,
                                                   delegate:
                                                       SliverChildBuilderDelegate(
                                                     (_, idx) {
@@ -2032,6 +2038,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                               ),
                                               if (afterCount > 0)
                                                 SliverList(
+                                                  key: _chatAfterSliverKey,
                                                   delegate:
                                                       SliverChildBuilderDelegate(
                                                     (_, idx) {

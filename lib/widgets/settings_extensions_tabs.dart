@@ -480,8 +480,13 @@ class _ExtDialogShell extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.tokens;
     final screen = MediaQuery.sizeOf(context);
-    final maxW = (screen.width - 32).clamp(280.0, 480.0);
-    final maxH = (screen.height * 0.8).clamp(240.0, 620.0);
+    final isDesktop = screen.width >= 640;
+    final maxW = isDesktop
+        ? (screen.width - 48).clamp(480.0, 680.0)
+        : (screen.width - 32).clamp(280.0, 480.0);
+    final maxH = isDesktop
+        ? (screen.height * 0.86).clamp(320.0, 760.0)
+        : (screen.height * 0.8).clamp(240.0, 620.0);
 
     return Dialog(
       backgroundColor: t.popover,
