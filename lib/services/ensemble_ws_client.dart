@@ -1,18 +1,26 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'app_logger.dart';
+
+typedef WsConnector = Future<WebSocket> Function(
+  String url, {
+  Map<String, dynamic>? headers,
+});
 
 class EnsembleWsClient {
   EnsembleWsClient({
     required this.onMessage,
     this.onConnected,
     this.onConnectionChanged,
-  });
+    @visibleForTesting WsConnector? connector,
+  }) : _connector = connector ?? WebSocket.connect;
 
   final void Function(Map<String, dynamic> event) onMessage;
   final void Function(bool isReconnect)? onConnected;
   final void Function(bool connected)? onConnectionChanged;
+  final WsConnector _connector;
 
   WebSocket? _socket;
   Timer? _pingTimer;
@@ -23,6 +31,8 @@ class EnsembleWsClient {
   bool _disposed = false;
   bool _shouldConnect = false;
   bool _hasConnectedOnce = false;
+  bool _isConnecting = false;
+  int _socketGeneration = 0;
   int _reconnectAttempt = 0;
 
   final List<Map<String, dynamic>> _pendingQueue = [];
@@ -36,11 +46,16 @@ class EnsembleWsClient {
     _cookie = cookie;
     _shouldConnect = true;
     _disposed = false;
-    if (changed && _socket != null) {
-      try {
-        _socket?.close();
-      } catch (_) {}
+    if (changed) {
+      _socketGeneration++;
+      _isConnecting = false;
+      final prev = _socket;
       _socket = null;
+      if (prev != null) {
+        try {
+          prev.close();
+        } catch (_) {}
+      }
     }
     _openSocket();
   }
@@ -48,13 +63,18 @@ class EnsembleWsClient {
   void disconnect() {
     _shouldConnect = false;
     _hasConnectedOnce = false;
+    _isConnecting = false;
+    _socketGeneration++;
     _pendingQueue.clear();
     _completeConnect(false);
     _clearTimers();
-    try {
-      _socket?.close();
-    } catch (_) {}
+    final prev = _socket;
     _socket = null;
+    if (prev != null) {
+      try {
+        prev.close();
+      } catch (_) {}
+    }
     onConnectionChanged?.call(false);
   }
 
@@ -158,6 +178,9 @@ class EnsembleWsClient {
     if (_disposed || !_shouldConnect || _baseUrl.isEmpty || _cookie == null) {
       return;
     }
+    if (_isConnecting) {
+      return;
+    }
     if (_socket != null &&
         (_socket!.readyState == WebSocket.open ||
             _socket!.readyState == WebSocket.connecting)) {
@@ -165,20 +188,34 @@ class EnsembleWsClient {
     }
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _isConnecting = true;
+    final gen = ++_socketGeneration;
 
     try {
-      final ws = await WebSocket.connect(
+      final ws = await _connector(
         _wsUri().toString(),
         headers: {'Cookie': _cookie!},
       ).timeout(const Duration(seconds: 12));
 
-      if (_disposed || !_shouldConnect) {
-        await ws.close();
-        _completeConnect(false);
+      if (gen != _socketGeneration || _disposed || !_shouldConnect) {
+        try {
+          await ws.close();
+        } catch (_) {}
+        if (gen == _socketGeneration) {
+          _isConnecting = false;
+          _completeConnect(false);
+        }
         return;
       }
 
+      _isConnecting = false;
+      final prev = _socket;
       _socket = ws;
+      if (prev != null && !identical(prev, ws)) {
+        try {
+          unawaited(prev.close());
+        } catch (_) {}
+      }
       final isReconnect = _hasConnectedOnce;
       _hasConnectedOnce = true;
       _reconnectAttempt = 0;
@@ -202,6 +239,7 @@ class EnsembleWsClient {
 
       ws.listen(
         (raw) {
+          if (_socket != ws || gen != _socketGeneration) return;
           if (raw is! String) return;
           try {
             final decoded = jsonDecode(raw);
@@ -218,7 +256,7 @@ class EnsembleWsClient {
           }
         },
         onDone: () {
-          if (_socket == ws) {
+          if (_socket == ws && gen == _socketGeneration) {
             AppLogger.instance.warn(
               'WS disconnected (code ${ws.closeCode ?? 'none'})',
             );
@@ -231,7 +269,7 @@ class EnsembleWsClient {
         },
         onError: (Object err) {
           AppLogger.instance.warn('WS error: ${AppLogger.describeError(err)}');
-          if (_socket == ws) {
+          if (_socket == ws && gen == _socketGeneration) {
             _socket = null;
             _pingTimer?.cancel();
             _pongTimeoutTimer?.cancel();
@@ -243,10 +281,13 @@ class EnsembleWsClient {
       );
     } catch (e) {
       AppLogger.instance.warn('WS connect failed: ${AppLogger.describeError(e)}');
-      _socket = null;
-      _completeConnect(false);
-      onConnectionChanged?.call(false);
-      _scheduleReconnect();
+      if (gen == _socketGeneration) {
+        _isConnecting = false;
+        _socket = null;
+        _completeConnect(false);
+        onConnectionChanged?.call(false);
+        _scheduleReconnect();
+      }
     }
   }
 

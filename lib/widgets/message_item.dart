@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -51,6 +52,133 @@ Uint8List? _tryDecodeBase64Image(String? raw) {
     return bytes.isEmpty ? null : bytes;
   } catch (_) {
     return null;
+  }
+}
+
+/// Intercepts `EditableText.showOnScreen` inside the `anchor: 1.0` chat
+/// `CustomScrollView` so editing a user message never triggers Flutter's
+/// reversed-sliver `getOffsetToReveal` bug (which can push the edit box under
+/// the bottom prompt bar), and never scrolls when the caret is already visible.
+class _SafeEditReveal extends StatefulWidget {
+  const _SafeEditReveal({required this.child});
+  final Widget child;
+
+  @override
+  State<_SafeEditReveal> createState() => _SafeEditRevealState();
+}
+
+class _SafeEditRevealState extends State<_SafeEditReveal> {
+  static const double _edgeMargin = 16.0;
+  bool _scheduled = false;
+  RenderObject? _pendingDescendant;
+  Rect? _pendingRect;
+
+  void _handleShowOnScreen(RenderObject? descendant, Rect? rect) {
+    _pendingDescendant = descendant;
+    _pendingRect = rect;
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      final target = _pendingDescendant;
+      final localRect = _pendingRect;
+      _pendingDescendant = null;
+      _pendingRect = null;
+      if (!mounted) return;
+
+      final scrollable = Scrollable.maybeOf(context);
+      if (scrollable == null) return;
+      final viewportBox = scrollable.context.findRenderObject();
+      if (viewportBox is! RenderBox || !viewportBox.hasSize) return;
+      final position = scrollable.position;
+      if (!position.hasPixels || !position.hasContentDimensions) return;
+
+      final targetObj = target ?? context.findRenderObject();
+      if (targetObj == null || !targetObj.attached) return;
+
+      final Rect globalRect;
+      if (localRect != null) {
+        globalRect = MatrixUtils.transformRect(
+          targetObj.getTransformTo(null),
+          localRect,
+        );
+      } else if (targetObj is RenderBox && targetObj.hasSize) {
+        globalRect = MatrixUtils.transformRect(
+          targetObj.getTransformTo(null),
+          Offset.zero & targetObj.size,
+        );
+      } else {
+        return;
+      }
+
+      final viewportGlobal = MatrixUtils.transformRect(
+        viewportBox.getTransformTo(null),
+        Offset.zero & viewportBox.size,
+      );
+      final minVisibleY = viewportGlobal.top + _edgeMargin;
+      final maxVisibleY = viewportGlobal.bottom - _edgeMargin;
+
+      double delta = 0.0;
+      if (globalRect.top < minVisibleY) {
+        delta = globalRect.top - minVisibleY;
+      } else if (globalRect.bottom > maxVisibleY) {
+        delta = globalRect.bottom - maxVisibleY;
+      }
+      if (delta == 0.0) return;
+
+      final nextPixels = (position.pixels + delta)
+          .clamp(position.minScrollExtent, position.maxScrollExtent);
+      if ((nextPixels - position.pixels).abs() > 0.5) {
+        position.jumpTo(nextPixels);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _ShowOnScreenInterceptor(
+      onShowOnScreen: _handleShowOnScreen,
+      child: widget.child,
+    );
+  }
+}
+
+class _ShowOnScreenInterceptor extends SingleChildRenderObjectWidget {
+  const _ShowOnScreenInterceptor({
+    required this.onShowOnScreen,
+    required super.child,
+  });
+
+  final void Function(RenderObject? descendant, Rect? rect) onShowOnScreen;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderShowOnScreenInterceptor(onShowOnScreen: onShowOnScreen);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderShowOnScreenInterceptor renderObject,
+  ) {
+    renderObject.onShowOnScreen = onShowOnScreen;
+  }
+}
+
+class _RenderShowOnScreenInterceptor extends RenderProxyBox {
+  _RenderShowOnScreenInterceptor({required this.onShowOnScreen});
+
+  void Function(RenderObject? descendant, Rect? rect) onShowOnScreen;
+
+  @override
+  void showOnScreen({
+    RenderObject? descendant,
+    Rect? rect,
+    Duration duration = Duration.zero,
+    Curve curve = Curves.ease,
+  }) {
+    // Deliberately stop forwarding to RenderViewport(anchor: 1.0) and reveal
+    // in screen coordinates only when the caret actually leaves view.
+    onShowOnScreen(descendant, rect);
   }
 }
 
@@ -604,30 +732,33 @@ class _MessageItemViewState extends State<MessageItemView> {
                         includeRepeats: false,
                       ): () => _submitEdit(msg),
                     },
-                    child: TextField(
-                      key: const ValueKey('message-edit-field'),
-                      controller: _editCtrl,
-                      focusNode: _editFocusNode,
-                      autofocus: true,
-                      keyboardType: TextInputType.multiline,
-                      textCapitalization: TextCapitalization.sentences,
-                      maxLines: 12,
-                      minLines: 1,
-                      style: TextStyle(
-                        fontSize: 15,
-                        height: 1.5,
-                        color: t.text,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: _editAttachments.isNotEmpty
-                            ? 'Add a message (optional)...'
-                            : null,
-                        hintStyle: TextStyle(color: t.textMuted),
-                        border: InputBorder.none,
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 4,
+                    child: _SafeEditReveal(
+                      child: TextField(
+                        key: const ValueKey('message-edit-field'),
+                        controller: _editCtrl,
+                        focusNode: _editFocusNode,
+                        autofocus: true,
+                        keyboardType: TextInputType.multiline,
+                        textCapitalization: TextCapitalization.sentences,
+                        maxLines: 12,
+                        minLines: 1,
+                        scrollPadding: const EdgeInsets.symmetric(vertical: 8),
+                        style: TextStyle(
+                          fontSize: 15,
+                          height: 1.5,
+                          color: t.text,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: _editAttachments.isNotEmpty
+                              ? 'Add a message (optional)...'
+                              : null,
+                          hintStyle: TextStyle(color: t.textMuted),
+                          border: InputBorder.none,
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 4,
+                          ),
                         ),
                       ),
                     ),

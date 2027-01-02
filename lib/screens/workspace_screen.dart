@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
@@ -40,6 +41,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   bool _sidebarOpen = true;
   bool _workspaceOpen = false;
+  bool _composerMaximized = false;
   bool _didInitLayout = false;
   bool _showScrollToBottom = false;
   bool _shouldAutoScroll = true;
@@ -63,7 +65,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   late final AnimationController _workspaceCtrl;
   late final AnimationController _artifactCtrl;
   late final AnimationController _composerDockCtrl;
+  late final AnimationController _composerMaxCtrl;
   late final AnimationController _messageRevealCtrl;
+  double _lastNormalComposerHeight = 112.0;
   ArtifactItem? _lastArtifact;
   bool _lastRightPanelWasBrowser = false;
   int _lastLaunchNonce = 0;
@@ -132,6 +136,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _composerDockCtrl = AnimationController.unbounded(
       vsync: this,
       value: _lastIsEmpty ? 0.0 : 1.0,
+    );
+    _composerMaxCtrl = AnimationController.unbounded(
+      vsync: this,
+      value: 0.0,
     );
     _messageRevealCtrl = AnimationController.unbounded(
       vsync: this,
@@ -341,6 +349,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _lastAutoScrollMsgCount = msgs.length;
     _lastAutoScrollLastMsg = lastMsg;
 
+    if (appendedNew && lastMsg != null && lastMsg.role == 'user') {
+      _shouldAutoScroll = true;
+      if (_showScrollToBottom) {
+        setState(() => _showScrollToBottom = false);
+      }
+    }
+
     if (!convChanged &&
         _shouldAutoScroll &&
         !_autoScrollScheduled &&
@@ -349,37 +364,46 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _autoScrollScheduled = false;
         if (!mounted || !_scrollCtrl.hasClients || !_shouldAutoScroll) return;
-        if (_scrollCtrl.isWheelScrolling) return;
         final pos = _scrollCtrl.position;
+        final wheelTarget = _scrollCtrl.activeWheelTarget;
+        if (wheelTarget != null && wheelTarget < pos.maxScrollExtent - 2.0) {
+          return;
+        }
         final distanceFromBottom =
             (pos.maxScrollExtent - pos.pixels).clamp(0.0, double.infinity);
-        final effectiveDist =
-            (pos.maxScrollExtent - _scrollCtrl.effectivePixels)
-                .clamp(0.0, double.infinity);
-        if (distanceFromBottom > 0.5 && effectiveDist <= 120.0) {
-          final target = pos.maxScrollExtent;
-          if (_lastAutoScrollTarget != null &&
-              (_lastAutoScrollTarget! - target).abs() < 1.0 &&
-              _programmaticScrollInFlight) {
-            return;
-          }
-          _lastAutoScrollTarget = target;
-          _programmaticScrollInFlight = true;
-          final dur = appendedNew
-              ? const Duration(milliseconds: 220)
-              : const Duration(milliseconds: 140);
-          _scrollCtrl
-              .animateTo(
-                target,
-                duration: dur,
-                curve: EnsembleSprings.appleEase,
-              )
-              .whenComplete(() {
-            if (_lastAutoScrollTarget == target) {
-              _programmaticScrollInFlight = false;
-            }
-          });
+        if (distanceFromBottom <= 0.5) return;
+
+        final target = pos.maxScrollExtent;
+        if (!appendedNew && (lastMsg?.isStreaming ?? false)) {
+          // Stay glued to the bottom during streaming without restarting
+          // overlapping animations that can fall behind fast token batches.
+          _programmaticScrollInFlight = false;
+          _lastAutoScrollTarget = null;
+          _scrollCtrl.jumpTo(target);
+          _lastScrollPixels = _scrollCtrl.position.pixels;
+          return;
         }
+        if (_lastAutoScrollTarget != null &&
+            (_lastAutoScrollTarget! - target).abs() < 1.0 &&
+            _programmaticScrollInFlight) {
+          return;
+        }
+        _lastAutoScrollTarget = target;
+        _programmaticScrollInFlight = true;
+        final dur = appendedNew
+            ? const Duration(milliseconds: 220)
+            : const Duration(milliseconds: 140);
+        _scrollCtrl
+            .animateTo(
+              target,
+              duration: dur,
+              curve: EnsembleSprings.appleEase,
+            )
+            .whenComplete(() {
+          if (_lastAutoScrollTarget == target) {
+            _programmaticScrollInFlight = false;
+          }
+        });
       });
     }
   }
@@ -392,9 +416,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         (pos.maxScrollExtent - pos.pixels).clamp(0.0, double.infinity);
     final effectiveDist = (pos.maxScrollExtent - _scrollCtrl.effectivePixels)
         .clamp(0.0, double.infinity);
+    final wheelMovingUp =
+        wheelTarget != null && wheelTarget < pos.maxScrollExtent - 2.0;
     final movingUpAwayFromBottom =
         pos.userScrollDirection == ScrollDirection.forward ||
-            (wheelTarget != null && wheelTarget < _lastScrollPixels - 0.5) ||
+            wheelMovingUp ||
             pos.pixels < _lastScrollPixels - 0.5;
     _lastScrollPixels = pos.pixels;
 
@@ -402,7 +428,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       _shouldAutoScroll = false;
       _programmaticScrollInFlight = false;
       _lastAutoScrollTarget = null;
-    } else if (distanceFromBottom <= 2.0) {
+    } else if (distanceFromBottom <= 2.0 && !wheelMovingUp) {
       _shouldAutoScroll = true;
     } else if (pos.userScrollDirection == ScrollDirection.reverse &&
         effectiveDist <= 80.0) {
@@ -414,6 +440,24 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (show != _showScrollToBottom) {
       setState(() => _showScrollToBottom = show);
     }
+  }
+
+  void _onChatPointerSignal(PointerSignalEvent event) {
+    if (event is PointerScrollEvent && event.scrollDelta.dy < 0.0) {
+      _shouldAutoScroll = false;
+      _programmaticScrollInFlight = false;
+      _lastAutoScrollTarget = null;
+      _scrollCtrl.cancelProgrammaticScroll();
+    }
+  }
+
+  void _toggleComposerMaximized() {
+    final next = !_composerMaximized;
+    setState(() => _composerMaximized = next);
+    _composerMaxCtrl.animateSpringTo(
+      next ? 1.0 : 0.0,
+      spring: EnsembleSprings.drawer,
+    );
   }
 
   void _scrollToBottom() {
@@ -827,6 +871,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _workspaceCtrl.dispose();
     _artifactCtrl.dispose();
     _composerDockCtrl.dispose();
+    _composerMaxCtrl.dispose();
     _messageRevealCtrl.dispose();
     super.dispose();
   }
@@ -975,15 +1020,33 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       },
     );
 
-    final composerArea = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Center(
-        heightFactor: 1.0,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 768),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+    final composerArea = AnimatedBuilder(
+      animation: _composerMaxCtrl,
+      builder: (context, _) {
+        final maxV = _composerMaxCtrl.value.clamp(0.0, 1.0);
+        final expandFill = _composerMaximized || maxV > 0.001;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            12,
+            12.0 * maxV,
+            12,
+            0,
+          ),
+          child: LayoutBuilder(
+            builder: (context, areaConstraints) {
+              final fullW = max(0.0, areaConstraints.maxWidth);
+              final baseW = min(768.0, fullW);
+              final animW = baseW + (fullW - baseW) * maxV;
+              return Center(
+                heightFactor: expandFill ? null : 1.0,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: animW,
+                  ),
+                  child: Column(
+                    mainAxisSize:
+                        expandFill ? MainAxisSize.max : MainAxisSize.min,
+                    children: [
               ListenableBuilder(
                 listenable: ctrl.updater,
                 builder: (_, _) => UpdateBanner(
@@ -1040,18 +1103,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   );
                 },
               ),
-              ListenableBuilder(
-                listenable: Listenable.merge([
-                  ctrl.composerListenable,
-                  ctrl.runtimeListenable,
-                  ctrl.conversationsListenable,
-                  ctrl.authListenable,
-                  ctrl.deviceControl,
-                ]),
-                builder: (_, _) {
-                  final queued = ctrl.queuedPrompts;
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
+              Flexible(
+                fit: expandFill ? FlexFit.tight : FlexFit.loose,
+                child: ListenableBuilder(
+                  listenable: Listenable.merge([
+                    ctrl.composerListenable,
+                    ctrl.runtimeListenable,
+                    ctrl.conversationsListenable,
+                    ctrl.authListenable,
+                    ctrl.deviceControl,
+                  ]),
+                  builder: (_, _) {
+                    final queued = ctrl.queuedPrompts;
+                    return Column(
+                      mainAxisSize:
+                          expandFill ? MainAxisSize.max : MainAxisSize.min,
                     children: [
                       if (queued.isNotEmpty)
                         Container(
@@ -1214,8 +1280,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                             ],
                           ),
                         ),
-                      Builder(
-                        builder: (_) {
+                      Flexible(
+                        fit: expandFill ? FlexFit.tight : FlexFit.loose,
+                        child: Builder(
+                          builder: (_) {
                           final maxAllowedPerm =
                               ctrl.selectedModel?.maxPermissionPolicy ??
                                   PermissionPolicy.autoAll;
@@ -1228,6 +1296,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               : _shareDeviceArmedForNewChat;
                           return ComposerBox(
                             focusNode: _composerFocusNode,
+                            isMaximized: _composerMaximized,
+                            expandFill: expandFill,
+                            onToggleMaximize: _toggleComposerMaximized,
                             onEditLastUserMessage: _editLastUserMessage,
                             markdownAutoFormatEnabled:
                                 ctrl.markdownAutoFormatEnabled,
@@ -1318,14 +1389,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           );
                         },
                       ),
+                      ),
                     ],
                   );
                 },
+                ),
               ),
             ],
           ),
         ),
-      ),
+              );
+            },
+          ),
+        );
+      },
     );
 
     final showLeftMenuButton = !isDesktop || !_sidebarOpen;
@@ -1815,17 +1892,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               AnimatedBuilder(
                 animation: Listenable.merge([
                   _composerDockCtrl,
+                  _composerMaxCtrl,
                   _messageRevealCtrl,
                 ]),
                 builder: (context, child) {
                   final v = _composerDockCtrl.value;
+                  final maxV = _composerMaxCtrl.value.clamp(0.0, 1.0);
+                  final bgFade = (1.0 - maxV * 1.4).clamp(0.0, 1.0);
                   final revealV = _messageRevealCtrl.value.clamp(0.0, 1.0);
-                  final emptyOpacity = (1.0 - v * 2.2).clamp(0.0, 1.0);
-                  final dockedOpacity = v.clamp(0.0, 1.0);
+                  final emptyOpacity =
+                      (1.0 - v * 2.2).clamp(0.0, 1.0) * bgFade;
+                  final dockedOpacity = v.clamp(0.0, 1.0) * bgFade;
                   final messagesOpacity = min(dockedOpacity, revealV);
-                  final hideEmpty = v >= 0.999 && !_lastIsEmpty;
+                  final hideEmpty =
+                      maxV >= 0.999 || (v >= 0.999 && !_lastIsEmpty);
                   final hideDocked =
-                      dockedOpacity <= 0.001 && _lastIsEmpty;
+                      maxV >= 0.999 ||
+                          (dockedOpacity <= 0.001 && _lastIsEmpty);
 
                   return GestureDetector(
                     behavior: HitTestBehavior.translucent,
@@ -1862,7 +1945,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       _newChatPullTriggered = false;
                     },
                     child: CustomMultiChildLayout(
-                      delegate: _ChatBodyLayoutDelegate(dockProgress: v),
+                      delegate: _ChatBodyLayoutDelegate(
+                        dockProgress: v,
+                        maximizeProgress: maxV,
+                        isMaximizing: _composerMaximized || maxV > 0.001,
+                        normalComposerHeight: _lastNormalComposerHeight,
+                        onNormalHeightMeasured: (h) {
+                          _lastNormalComposerHeight = h;
+                        },
+                      ),
                     children: [
                       LayoutId(
                         id: _ChatSlot.messages,
@@ -1997,8 +2088,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
                                     return Stack(
                                       children: [
-                                        SelectionArea(
-                                          child: CustomScrollView(
+                                        Listener(
+                                          behavior: HitTestBehavior.translucent,
+                                          onPointerSignal: _onChatPointerSignal,
+                                          child: SelectionArea(
+                                            child: CustomScrollView(
                                             key: const ValueKey(
                                                 'chat_message_list'),
                                             controller: _scrollCtrl,
@@ -2065,6 +2159,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                                 ),
                                             ],
                                           ),
+                                        ),
                                         ),
                                       if (_showScrollToBottom)
                                         Positioned(
@@ -2907,9 +3002,19 @@ class _StarterChipButton extends StatelessWidget {
 enum _ChatSlot { messages, heading, chips, footer, composer }
 
 class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
-  _ChatBodyLayoutDelegate({required this.dockProgress});
+  _ChatBodyLayoutDelegate({
+    required this.dockProgress,
+    this.maximizeProgress = 0.0,
+    this.isMaximizing = false,
+    this.normalComposerHeight = 112.0,
+    this.onNormalHeightMeasured,
+  });
 
   final double dockProgress;
+  final double maximizeProgress;
+  final bool isMaximizing;
+  final double normalComposerHeight;
+  final ValueChanged<double>? onNormalHeightMeasured;
 
   @override
   void performLayout(Size size) {
@@ -2921,21 +3026,41 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
 
     final footerSize = layoutChild(_ChatSlot.footer, widthConstraints);
     final maxComposerH = max(0.0, size.height - footerSize.height);
-    final composerSize = layoutChild(
-      _ChatSlot.composer,
-      BoxConstraints(
-        minWidth: size.width,
-        maxWidth: size.width,
-        maxHeight: maxComposerH,
-      ),
-    );
+    final maxV = maximizeProgress.clamp(0.0, 1.0);
+    final targetExpandedH = max(0.0, maxComposerH - 6.0);
+
+    final Size composerSize;
+    final double baseH;
+    if (!isMaximizing && maxV <= 0.001) {
+      composerSize = layoutChild(
+        _ChatSlot.composer,
+        BoxConstraints(
+          minWidth: size.width,
+          maxWidth: size.width,
+          maxHeight: maxComposerH,
+        ),
+      );
+      baseH = composerSize.height;
+      onNormalHeightMeasured?.call(baseH);
+    } else {
+      baseH = min(normalComposerHeight, targetExpandedH);
+      final animH = (baseH + (targetExpandedH - baseH) * maxV)
+          .clamp(baseH, maxComposerH);
+      composerSize = layoutChild(
+        _ChatSlot.composer,
+        BoxConstraints.tightFor(
+          width: size.width,
+          height: animH,
+        ),
+      );
+    }
+
     final headingSize = layoutChild(_ChatSlot.heading, widthConstraints);
     final chipsSize = layoutChild(_ChatSlot.chips, widthConstraints);
 
-    final dockedY =
-        max(0.0, size.height - footerSize.height - 6.0 - composerSize.height);
+    final dockedY = max(0.0, size.height - footerSize.height - 6.0 - baseH);
     final totalEmptyH =
-        headingSize.height + 22.0 + composerSize.height + 16.0 + chipsSize.height;
+        headingSize.height + 22.0 + baseH + 16.0 + chipsSize.height;
     final availableCenterH = max(0.0, size.height - footerSize.height);
     final maxEmptyTop = max(8.0, dockedY - headingSize.height - 22.0);
     final emptyTop = ((availableCenterH - (totalEmptyH + 24.0)) / 2.0)
@@ -2943,9 +3068,12 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
     final minCenteredY = min(8.0, dockedY);
     final centeredY =
         (emptyTop + headingSize.height + 22.0).clamp(minCenteredY, dockedY);
-    final composerY = centeredY + (dockedY - centeredY) * dockProgress;
+    final normalY = centeredY + (dockedY - centeredY) * dockProgress;
+    final composerY = (normalY + (0.0 - normalY) * maxV)
+        .clamp(0.0, max(0.0, size.height - footerSize.height))
+        .toDouble();
 
-    final messagesH = max(0.0, composerY - 4.0);
+    final messagesH = max(0.0, normalY - 4.0);
     layoutChild(
       _ChatSlot.messages,
       BoxConstraints.tightFor(width: size.width, height: messagesH),
@@ -2955,11 +3083,11 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
     positionChild(_ChatSlot.composer, Offset(0, composerY));
     positionChild(
       _ChatSlot.heading,
-      Offset(0, composerY - 22.0 - headingSize.height),
+      Offset(0, normalY - 22.0 - headingSize.height),
     );
     positionChild(
       _ChatSlot.chips,
-      Offset(0, composerY + composerSize.height + 16.0),
+      Offset(0, normalY + baseH + 16.0),
     );
     positionChild(
       _ChatSlot.footer,
@@ -2969,7 +3097,10 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
 
   @override
   bool shouldRelayout(covariant _ChatBodyLayoutDelegate oldDelegate) =>
-      oldDelegate.dockProgress != dockProgress;
+      oldDelegate.dockProgress != dockProgress ||
+      oldDelegate.maximizeProgress != maximizeProgress ||
+      oldDelegate.isMaximizing != isMaximizing ||
+      oldDelegate.normalComposerHeight != normalComposerHeight;
 }
 
 class _HeaderIconButton extends StatelessWidget {

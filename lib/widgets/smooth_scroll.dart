@@ -242,6 +242,16 @@ class SmoothScrollController extends ScrollController {
     return hasClients ? position.pixels : 0.0;
   }
 
+  /// Cancels any in-flight programmatic scroll animation (`DrivenScrollActivity`)
+  /// without interrupting an active mouse-wheel glide.
+  void cancelProgrammaticScroll() {
+    for (final pos in positions) {
+      if (pos is _SmoothScrollPosition) {
+        pos.cancelProgrammaticScroll();
+      }
+    }
+  }
+
   /// Drives a mouse-wheel scroll directly with an explicit [PointerDeviceKind]
   /// (used by [EnsembleHorizontalScroll] where the [PointerScrollEvent] is read
   /// directly).
@@ -314,6 +324,12 @@ class _SmoothScrollPosition extends ScrollPositionWithSingleContext {
   }
 
   bool get isWheelScrolling => activity is _SmoothWheelScrollActivity;
+
+  void cancelProgrammaticScroll() {
+    if (activity is DrivenScrollActivity) {
+      goIdle();
+    }
+  }
 
   double? get activeWheelTarget {
     final current = activity;
