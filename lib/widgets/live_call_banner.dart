@@ -16,6 +16,7 @@ class LiveCallBanner extends StatelessWidget {
     this.audioRoute,
     this.onToggleSpeaker,
     this.onSelectAudioRoute,
+    this.animateEntrance = true,
   });
 
   final LiveVoiceState state;
@@ -25,6 +26,7 @@ class LiveCallBanner extends StatelessWidget {
   final AudioRouteState? audioRoute;
   final VoidCallback? onToggleSpeaker;
   final ValueChanged<AudioRoute>? onSelectAudioRoute;
+  final bool animateEntrance;
 
   @override
   Widget build(BuildContext context) {
@@ -57,13 +59,7 @@ class LiveCallBanner extends StatelessWidget {
         ? state.assistantTranscript
         : state.userTranscript;
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: SpringEntrance(
-        offsetY: 12,
-        initialScale: 0.96,
-        duration: const Duration(milliseconds: 240),
-        child: Container(
+    final card = Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
             color: t.popover,
@@ -215,7 +211,131 @@ class LiveCallBanner extends StatelessWidget {
               ],
             ],
           ),
-        ),
+        );
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: animateEntrance
+          ? SpringEntrance(
+              offsetY: 12,
+              initialScale: 0.96,
+              duration: const Duration(milliseconds: 240),
+              child: card,
+            )
+          : card,
+    );
+  }
+}
+
+/// Hosts [LiveCallBanner] with a critically damped spring enter & exit
+/// animation (height, opacity, slide, and scale) so the prompt bar glides
+/// smoothly upward on call start and smoothly back down on call end.
+class AnimatedLiveCallBanner extends StatefulWidget {
+  const AnimatedLiveCallBanner({
+    super.key,
+    required this.state,
+    required this.onToggleMute,
+    required this.onInterrupt,
+    required this.onEndCall,
+    this.audioRoute,
+    this.onToggleSpeaker,
+    this.onSelectAudioRoute,
+  });
+
+  final LiveVoiceState? state;
+  final VoidCallback onToggleMute;
+  final VoidCallback onInterrupt;
+  final VoidCallback onEndCall;
+  final AudioRouteState? audioRoute;
+  final VoidCallback? onToggleSpeaker;
+  final ValueChanged<AudioRoute>? onSelectAudioRoute;
+
+  @override
+  State<AnimatedLiveCallBanner> createState() => _AnimatedLiveCallBannerState();
+}
+
+class _AnimatedLiveCallBannerState extends State<AnimatedLiveCallBanner>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  LiveVoiceState? _displayState;
+
+  @override
+  void initState() {
+    super.initState();
+    _displayState = widget.state;
+    _ctrl = AnimationController.unbounded(
+      vsync: this,
+      value: widget.state != null ? 1.0 : 0.0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant AnimatedLiveCallBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.state != null) {
+      _displayState = widget.state;
+      if (oldWidget.state == null) {
+        _ctrl.animateSpringTo(1.0, spring: EnsembleSprings.drawer);
+      }
+    } else if (oldWidget.state != null) {
+      _ctrl
+          .animateSpringTo(0.0, spring: EnsembleSprings.drawer)
+          .whenCompleteOrCancel(() {
+        if (mounted && widget.state == null && _ctrl.value <= 0.001) {
+          setState(() => _displayState = null);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = _displayState;
+    if (active == null) return const SizedBox.shrink();
+
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (context, child) {
+        final factor = _ctrl.value.clamp(0.0, 1.0);
+        if (factor <= 0.001 && widget.state == null) {
+          return const SizedBox.shrink();
+        }
+        return IgnorePointer(
+          ignoring: widget.state == null,
+          child: ClipRect(
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              heightFactor: factor,
+              child: Opacity(
+                opacity: factor,
+                child: Transform.translate(
+                  offset: Offset(0, 10.0 * (1.0 - factor)),
+                  child: Transform.scale(
+                    scale: 0.96 + 0.04 * factor,
+                    alignment: Alignment.bottomCenter,
+                    child: child,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      child: LiveCallBanner(
+        state: active,
+        audioRoute: widget.audioRoute,
+        onToggleSpeaker: widget.onToggleSpeaker,
+        onSelectAudioRoute: widget.onSelectAudioRoute,
+        onToggleMute: widget.onToggleMute,
+        onInterrupt: widget.onInterrupt,
+        onEndCall: widget.onEndCall,
+        animateEntrance: false,
       ),
     );
   }
