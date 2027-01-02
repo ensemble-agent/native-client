@@ -286,5 +286,109 @@ void main() {
         'My long draft prompt',
       );
     });
+
+    testWidgets(
+        'editing a visible user message never jumps under the prompt bar or scrolls when already in view',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final ctrl = await _makeController();
+      addTearDown(ctrl.dispose);
+
+      final msgs = List.generate(
+        20,
+        (i) => ChatMessage(
+          id: 'edit_m$i',
+          conversationId: 'edit_c1',
+          userId: 'u1',
+          role: i.isEven ? 'user' : 'assistant',
+          content: i == 18
+              ? 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6'
+              : 'Msg $i body text',
+          createdAt: 1700000000000 + i * 1000,
+        ),
+      );
+      ctrl.setSessionForTest(
+        user: _testUser,
+        activeConversationId: 'edit_c1',
+        messages: msgs,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildEnsembleTheme(dark: true),
+          scrollBehavior: const EnsembleScrollBehavior(),
+          home: SmoothWheelScrollScope(
+            child: WorkspaceScreen(controller: ctrl),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final listFinder = find.byKey(const ValueKey('chat_message_list'));
+      final scrollState = tester.state<ScrollableState>(
+        find.descendant(of: listFinder, matching: find.byType(Scrollable)),
+      );
+      final composerTop = tester.getRect(find.byType(ComposerBox)).top;
+
+      final m18 = find.byKey(const ValueKey('edit_m18'));
+      await tester.tap(
+        find.descendant(of: m18, matching: find.byTooltip('Edit message')),
+      );
+      await tester.pumpAndSettle();
+
+      final field = find.byKey(const ValueKey('message-edit-field'));
+      final box = find.byKey(const ValueKey('message-edit-box'));
+      // Edit box must stay strictly above the prompt bar.
+      expect(tester.getRect(field).bottom, lessThanOrEqualTo(composerTop));
+      expect(tester.getRect(box).bottom, lessThanOrEqualTo(composerTop));
+
+      // Scroll slightly so the edit box is fully in view, then type: must NOT scroll.
+      final inViewPixels = scrollState.position.pixels;
+      await tester.enterText(
+        field,
+        'Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6!',
+      );
+      await tester.pumpAndSettle();
+      expect(scrollState.position.pixels, closeTo(inViewPixels, 0.5));
+      expect(tester.getRect(field).bottom, lessThanOrEqualTo(composerTop));
+
+      // Now edit the bottom-most user message (n20): must also stay above composer.
+      final msgs2 = List.generate(
+        21,
+        (i) => ChatMessage(
+          id: 'edit_n$i',
+          conversationId: 'edit_c2',
+          userId: 'u1',
+          role: i.isEven ? 'user' : 'assistant',
+          content: i == 20 ? 'Bottom user message to edit' : 'Msg $i body text',
+          createdAt: 1700000000000 + i * 1000,
+        ),
+      );
+      ctrl.setSessionForTest(
+        user: _testUser,
+        activeConversationId: 'edit_c2',
+        messages: msgs2,
+      );
+      await tester.pumpAndSettle();
+
+      final n20 = find.byKey(const ValueKey('edit_n20'));
+      await tester.tap(
+        find.descendant(of: n20, matching: find.byTooltip('Edit message')),
+      );
+      await tester.pumpAndSettle();
+      final field2 = find.byKey(const ValueKey('message-edit-field'));
+      await tester.enterText(
+        field2,
+        'Bottom user message\nline 2\nline 3\nline 4',
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getRect(field2).bottom, lessThanOrEqualTo(composerTop));
+    });
   });
 }
