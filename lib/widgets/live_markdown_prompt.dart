@@ -173,6 +173,8 @@ class LiveMarkdownPrompt extends StatefulWidget {
     required this.onSubmit,
     this.hintColor,
     this.contentInsertionConfiguration,
+    this.maxHeight = 192.0,
+    this.expanded = false,
   });
 
   final TextEditingController controller;
@@ -183,6 +185,8 @@ class LiveMarkdownPrompt extends StatefulWidget {
   final VoidCallback onSubmit;
   final Color? hintColor;
   final ContentInsertionConfiguration? contentInsertionConfiguration;
+  final double maxHeight;
+  final bool expanded;
 
   @override
   State<LiveMarkdownPrompt> createState() => _LiveMarkdownPromptState();
@@ -191,6 +195,10 @@ class LiveMarkdownPrompt extends StatefulWidget {
 class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
   final TextEditingController _blockCtrl = TextEditingController();
   final SmoothScrollController _scrollCtrl = SmoothScrollController();
+  final SmoothScrollController _unifiedScrollCtrl = SmoothScrollController();
+  final GlobalKey _activeBlockKey = GlobalKey();
+  bool _scrollToCaretScheduled = false;
+  bool _scrollToCaretUseUnified = true;
 
   bool _focused = false;
   int _activeBlockIdx = 0;
@@ -234,7 +242,66 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
     widget.focusNode.removeListener(_onFocusChanged);
     _blockCtrl.dispose();
     _scrollCtrl.dispose();
+    _unifiedScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _scheduleScrollCaretIntoView({required bool useUnified}) {
+    _scrollToCaretUseUnified = useUnified;
+    if (_scrollToCaretScheduled) return;
+    _scrollToCaretScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollToCaretScheduled = false;
+      if (!mounted) return;
+      final useUni = _scrollToCaretUseUnified && !_isCurrentlySplit;
+      if (useUni) {
+        final ctrl = widget.controller;
+        final sel = ctrl.selection;
+        final len = ctrl.text.length;
+        if (_unifiedScrollCtrl.hasClients && (!sel.isValid || sel.extentOffset >= len - 1)) {
+          final pos = _unifiedScrollCtrl.position;
+          if (pos.maxScrollExtent > pos.pixels) {
+            _unifiedScrollCtrl.jumpTo(pos.maxScrollExtent);
+          }
+          return;
+        }
+        final ctx = widget.focusNode.context;
+        if (ctx != null && sel.isValid) {
+          final editable = ctx is StatefulElement && ctx.state is EditableTextState
+              ? ctx.state as EditableTextState
+              : ctx.findAncestorStateOfType<EditableTextState>();
+          editable?.bringIntoView(sel.extent);
+        }
+      } else {
+        final activeCtx = _activeBlockKey.currentContext;
+        if (activeCtx != null) {
+          final sel = _blockCtrl.selection;
+          final len = _blockCtrl.text.length;
+          if (_scrollCtrl.hasClients &&
+              _activeBlockIdx >= splitIntoMarkdownBlocks(widget.controller.text).length - 1 &&
+              (!sel.isValid || sel.extentOffset >= len - 1)) {
+            final pos = _scrollCtrl.position;
+            if (pos.maxScrollExtent > pos.pixels) {
+              _scrollCtrl.jumpTo(pos.maxScrollExtent);
+              return;
+            }
+          }
+          Scrollable.ensureVisible(
+            activeCtx,
+            alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+            duration: const Duration(milliseconds: 80),
+            curve: Curves.easeOut,
+          );
+        }
+        final ctx = widget.focusNode.context;
+        if (ctx != null && _blockCtrl.selection.isValid) {
+          final editable = ctx is StatefulElement && ctx.state is EditableTextState
+              ? ctx.state as EditableTextState
+              : ctx.findAncestorStateOfType<EditableTextState>();
+          editable?.bringIntoView(_blockCtrl.selection.extent);
+        }
+      }
+    });
   }
 
   void _guardRemountBlur() {
@@ -326,6 +393,9 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
               : TextSelection.collapsed(offset: value.length));
       _scheduleFocusAndSelection(targetSel, useUnified: !nextSplit);
     }
+    if (textChanged && _focused) {
+      _scheduleScrollCaretIntoView(useUnified: !nextSplit);
+    }
   }
 
   void _syncActiveBlockFromParent() {
@@ -397,6 +467,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
         }
       }
       editable?.requestKeyboard();
+      _scheduleScrollCaretIntoView(useUnified: useUnified);
     });
   }
 
@@ -462,6 +533,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
     } else if (nextIdx != _activeBlockIdx) {
       _activeBlockIdx = nextIdx;
     }
+    _scheduleScrollCaretIntoView(useUnified: !willSplit);
     widget.onChanged(nextValue);
   }
 
@@ -517,6 +589,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
     if (nextIdx != _activeBlockIdx || !willSplit) {
       setState(() => _activeBlockIdx = nextIdx);
     }
+    _scheduleScrollCaretIntoView(useUnified: !willSplit);
     widget.onChanged(nextFull);
   }
 
@@ -770,11 +843,15 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
     _isCurrentlySplit = useLiveBlocks;
 
     if (!useLiveBlocks) {
-      return TextField(
+      final field = TextField(
         controller: widget.controller,
         focusNode: widget.focusNode,
-        minLines: 1,
-        maxLines: 6,
+        scrollController: _unifiedScrollCtrl,
+        minLines: widget.expanded ? null : 1,
+        maxLines: null,
+        expands: widget.expanded,
+        textAlignVertical:
+            widget.expanded ? TextAlignVertical.top : TextAlignVertical.center,
         keyboardType: TextInputType.multiline,
         textCapitalization: TextCapitalization.sentences,
         textInputAction: TextInputAction.newline,
@@ -795,26 +872,33 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
         style: _editorTextStyle(t),
         decoration: _editorDecoration(t),
       );
+      if (widget.expanded) {
+        return field;
+      }
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: widget.maxHeight),
+        child: field,
+      );
     }
 
     final activeBlock = blocks[safeActiveIdx];
 
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 192),
-      child: SingleChildScrollView(
-        controller: _scrollCtrl,
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var idx = 0; idx < blocks.length; idx++)
-              if (_focused && idx == safeActiveIdx)
-                Focus(
-                  key: ValueKey('live-md-active-$idx-${activeBlock.startLine}'),
-                  skipTraversal: true,
-                  onKeyEvent: (node, event) =>
-                      _handleActiveBlockKeyEvent(node, event, blocks, idx),
+    final splitView = SingleChildScrollView(
+      controller: _scrollCtrl,
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var idx = 0; idx < blocks.length; idx++)
+            if (_focused && idx == safeActiveIdx)
+              Focus(
+                key: ValueKey('live-md-active-$idx-${activeBlock.startLine}'),
+                skipTraversal: true,
+                onKeyEvent: (node, event) =>
+                    _handleActiveBlockKeyEvent(node, event, blocks, idx),
+                child: KeyedSubtree(
+                  key: _activeBlockKey,
                   child: TextField(
                     controller: _blockCtrl,
                     focusNode: widget.focusNode,
@@ -839,19 +923,26 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
                       ),
                     ),
                   ),
-                )
-              else
-                _buildPreviewBlock(t, blocks[idx], idx),
-            if (!_focused)
-              // Keep focusNode attached while blurred so external requestFocus()
-              // immediately activates editing on the final block.
-              Focus(
-                focusNode: widget.focusNode,
-                child: const SizedBox.shrink(),
-              ),
-          ],
-        ),
+                ),
+              )
+            else
+              _buildPreviewBlock(t, blocks[idx], idx),
+          if (!_focused)
+            // Keep focusNode attached while blurred so external requestFocus()
+            // immediately activates editing on the final block.
+            Focus(
+              focusNode: widget.focusNode,
+              child: const SizedBox.shrink(),
+            ),
+        ],
       ),
+    );
+    if (widget.expanded) {
+      return splitView;
+    }
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: widget.maxHeight),
+      child: splitView,
     );
   }
 }

@@ -166,6 +166,8 @@ class ComposerBox extends StatefulWidget {
     this.markdownAutoFormatEnabled = true,
     this.contextIndicatorEnabled = true,
     this.maxUploadSizeMb,
+    this.isMaximized,
+    this.onToggleMaximize,
   });
 
   final String input;
@@ -228,6 +230,8 @@ class ComposerBox extends StatefulWidget {
   final bool markdownAutoFormatEnabled;
   final bool contextIndicatorEnabled;
   final int? maxUploadSizeMb;
+  final bool? isMaximized;
+  final VoidCallback? onToggleMaximize;
 
   @override
   State<ComposerBox> createState() => _ComposerBoxState();
@@ -254,6 +258,20 @@ class _ComposerBoxState extends State<ComposerBox> {
   bool _ctrlHeld = false;
   bool _sendLocked = false;
   bool _pasting = false;
+  bool _localMaximized = false;
+
+  bool get _isMaximized => widget.isMaximized ?? _localMaximized;
+
+  void _toggleMaximized() {
+    if (widget.onToggleMaximize != null) {
+      widget.onToggleMaximize!();
+    } else {
+      setState(() => _localMaximized = !_localMaximized);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode.requestFocus();
+    });
+  }
 
   @override
   void initState() {
@@ -589,6 +607,12 @@ class _ComposerBoxState extends State<ComposerBox> {
         widget.onEditLastUserMessage!();
         return KeyEventResult.handled;
       }
+
+      // Escape collapses the maximized prompt editor when slash menu is closed.
+      if (event.logicalKey == LogicalKeyboardKey.escape && _isMaximized) {
+        _toggleMaximized();
+        return KeyEventResult.handled;
+      }
     }
 
     return _prevOnKeyEvent?.call(node, event) ?? KeyEventResult.ignored;
@@ -691,8 +715,221 @@ class _ComposerBoxState extends State<ComposerBox> {
     setState(() {
       _sendLocked = true;
       _ctrlHeld = false;
+      if (widget.isMaximized == null && _localMaximized) {
+        _localMaximized = false;
+      }
     });
+    if (widget.isMaximized == true && widget.onToggleMaximize != null) {
+      widget.onToggleMaximize!();
+    }
     widget.onSend(text, deliveryMode: deliveryMode);
+  }
+
+  Widget _buildPromptEditorStack(
+    EnsembleTokens t,
+    bool Function(String text) computeCanSend,
+  ) {
+    final screenH = MediaQuery.sizeOf(context).height;
+    final promptMaxHeight = (screenH * 0.42).clamp(180.0, 420.0);
+    final maximized = _isMaximized;
+
+    return Stack(
+      fit: maximized ? StackFit.expand : StackFit.loose,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(right: 34),
+          child: CallbackShortcuts(
+            bindings: {
+              const SingleActivator(
+                LogicalKeyboardKey.enter,
+                shift: true,
+                includeRepeats: false,
+              ): () {
+                if (!Platform.isAndroid) {
+                  insertPromptNewlineInController(
+                    _textCtrl,
+                    markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
+                    onChanged: widget.onInputChanged,
+                  );
+                }
+              },
+              const SingleActivator(
+                LogicalKeyboardKey.numpadEnter,
+                shift: true,
+                includeRepeats: false,
+              ): () {
+                if (!Platform.isAndroid) {
+                  insertPromptNewlineInController(
+                    _textCtrl,
+                    markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
+                    onChanged: widget.onInputChanged,
+                  );
+                }
+              },
+              const SingleActivator(
+                LogicalKeyboardKey.enter,
+                includeRepeats: false,
+              ): () {
+                if (!Platform.isAndroid) {
+                  final sel = _textCtrl.selection;
+                  if (widget.markdownAutoFormatEnabled &&
+                      sel.isValid &&
+                      sel.isCollapsed &&
+                      isCursorInsideCodeFence(_textCtrl.text, sel.baseOffset)) {
+                    final cont = applyMarkdownEnterContinuation(
+                      _textCtrl.text,
+                      sel.baseOffset,
+                      sel.extentOffset,
+                    );
+                    final next = cont ??
+                        TextEditingValue(
+                          text: _textCtrl.text.replaceRange(
+                            sel.start,
+                            sel.end,
+                            '\n',
+                          ),
+                          selection: TextSelection.collapsed(
+                            offset: sel.start + 1,
+                          ),
+                        );
+                    _textCtrl.value = next;
+                    widget.onInputChanged(next.text);
+                    return;
+                  }
+                  final composing = _textCtrl.value.composing;
+                  if (composing.isValid && !composing.isCollapsed) {
+                    return;
+                  }
+                  if (_activeSlashSuggestions.isNotEmpty) {
+                    _applySlashSuggestion(
+                      _activeSlashSuggestions[
+                        _slashSelectedIndex.clamp(
+                          0,
+                          _activeSlashSuggestions.length - 1,
+                        )
+                      ],
+                    );
+                    return;
+                  }
+                  if (computeCanSend(_textCtrl.text)) {
+                    _submitText(_textCtrl.text, deliveryMode: 'steer');
+                  }
+                }
+              },
+              const SingleActivator(
+                LogicalKeyboardKey.enter,
+                control: true,
+                includeRepeats: false,
+              ): () {
+                if (computeCanSend(_textCtrl.text)) {
+                  _submitText(
+                    _textCtrl.text,
+                    deliveryMode: widget.isStreaming ? 'queue' : 'steer',
+                  );
+                }
+              },
+              const SingleActivator(
+                LogicalKeyboardKey.enter,
+                meta: true,
+                includeRepeats: false,
+              ): () {
+                if (computeCanSend(_textCtrl.text)) {
+                  _submitText(_textCtrl.text, deliveryMode: 'steer');
+                }
+              },
+            },
+            child: KeyboardListener(
+              focusNode: _keyboardListenerFocusNode,
+              onKeyEvent: (evt) {
+                final held = HardwareKeyboard.instance.isControlPressed;
+                if (held != _ctrlHeld) {
+                  setState(() => _ctrlHeld = held);
+                }
+              },
+              child: LiveMarkdownPrompt(
+                controller: _textCtrl,
+                focusNode: _focusNode,
+                markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
+                maxHeight: promptMaxHeight,
+                expanded: maximized,
+                placeholder: widget.isStreaming
+                    ? 'Steer active response (Enter) · Hold Ctrl to queue'
+                    : widget.isRecordingVoice
+                        ? 'Recording voice...'
+                        : 'Ask anything',
+                hintColor: widget.isRecordingVoice
+                    ? const Color(0xFFF43F5E)
+                    : t.textMuted,
+                onChanged: widget.onInputChanged,
+                onSubmit: () {
+                  if (computeCanSend(_textCtrl.text)) {
+                    _submitText(_textCtrl.text, deliveryMode: 'steer');
+                  }
+                },
+                contentInsertionConfiguration:
+                    Platform.isAndroid && widget.fileUploadsEnabled
+                        ? ContentInsertionConfiguration(
+                            allowedMimeTypes: const [
+                              'image/png',
+                              'image/jpeg',
+                              'image/gif',
+                              'image/webp',
+                              'image/*',
+                            ],
+                            onContentInserted: (content) {
+                              final data = content.data;
+                              if (data == null || data.isEmpty) return;
+                              final mime = content.mimeType.isNotEmpty
+                                  ? content.mimeType
+                                  : ClipboardAttachmentService
+                                          .detectImageFormatFromBytes(data)
+                                      .mimeType;
+                              final rawName = content.uri.split('/').last;
+                              final ext = ClipboardAttachmentService
+                                  .extensionFromMimeType(mime);
+                              final name = rawName.contains('.') &&
+                                      rawName.length <= 120
+                                  ? rawName
+                                  : 'pasted-image-${DateTime.now().millisecondsSinceEpoch}.$ext';
+                              unawaited(
+                                widget.onAttachBytes(
+                                  name: name,
+                                  bytes: data,
+                                  mimeType: mime,
+                                ),
+                              );
+                            },
+                          )
+                        : null,
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 2,
+          right: 0,
+          child: Tooltip(
+            message: maximized ? 'Restore prompt size (Esc)' : 'Maximize prompt',
+            child: InkWell(
+              key: const ValueKey('composer-maximize-button'),
+              mouseCursor: SystemMouseCursors.click,
+              onTap: _toggleMaximized,
+              borderRadius: BorderRadius.circular(8),
+              hoverColor: t.surfaceHover,
+              child: SizedBox(
+                width: 28,
+                height: 28,
+                child: Icon(
+                  maximized ? LucideIcons.minimize2 : LucideIcons.maximize2,
+                  size: 14.5,
+                  color: t.textMuted,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -871,7 +1108,7 @@ class _ComposerBoxState extends State<ComposerBox> {
         ],
       ),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: _isMaximized ? MainAxisSize.max : MainAxisSize.min,
         children: [
           SpringCollapse(
             visible: chatDragOver,
@@ -944,170 +1181,12 @@ class _ComposerBoxState extends State<ComposerBox> {
               ),
             ),
           ),
-          CallbackShortcuts(
-            bindings: {
-              const SingleActivator(
-                LogicalKeyboardKey.enter,
-                shift: true,
-                includeRepeats: false,
-              ): () {
-                if (!Platform.isAndroid) {
-                  insertPromptNewlineInController(
-                    _textCtrl,
-                    markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
-                    onChanged: widget.onInputChanged,
-                  );
-                }
-              },
-              const SingleActivator(
-                LogicalKeyboardKey.numpadEnter,
-                shift: true,
-                includeRepeats: false,
-              ): () {
-                if (!Platform.isAndroid) {
-                  insertPromptNewlineInController(
-                    _textCtrl,
-                    markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
-                    onChanged: widget.onInputChanged,
-                  );
-                }
-              },
-              const SingleActivator(
-                LogicalKeyboardKey.enter,
-                includeRepeats: false,
-              ): () {
-                if (!Platform.isAndroid) {
-                  final sel = _textCtrl.selection;
-                  if (widget.markdownAutoFormatEnabled &&
-                      sel.isValid &&
-                      sel.isCollapsed &&
-                      isCursorInsideCodeFence(_textCtrl.text, sel.baseOffset)) {
-                    final cont = applyMarkdownEnterContinuation(
-                      _textCtrl.text,
-                      sel.baseOffset,
-                      sel.extentOffset,
-                    );
-                    final next = cont ??
-                        TextEditingValue(
-                          text: _textCtrl.text.replaceRange(
-                            sel.start,
-                            sel.end,
-                            '\n',
-                          ),
-                          selection: TextSelection.collapsed(
-                            offset: sel.start + 1,
-                          ),
-                        );
-                    _textCtrl.value = next;
-                    widget.onInputChanged(next.text);
-                    return;
-                  }
-                  final composing = _textCtrl.value.composing;
-                  if (composing.isValid && !composing.isCollapsed) {
-                    return;
-                  }
-                  if (_activeSlashSuggestions.isNotEmpty) {
-                    _applySlashSuggestion(
-                      _activeSlashSuggestions[
-                        _slashSelectedIndex.clamp(
-                          0,
-                          _activeSlashSuggestions.length - 1,
-                        )
-                      ],
-                    );
-                    return;
-                  }
-                  if (computeCanSend(_textCtrl.text)) {
-                    _submitText(_textCtrl.text, deliveryMode: 'steer');
-                  }
-                }
-              },
-              const SingleActivator(
-                LogicalKeyboardKey.enter,
-                control: true,
-                includeRepeats: false,
-              ): () {
-                if (computeCanSend(_textCtrl.text)) {
-                  _submitText(
-                    _textCtrl.text,
-                    deliveryMode: widget.isStreaming ? 'queue' : 'steer',
-                  );
-                }
-              },
-              const SingleActivator(
-                LogicalKeyboardKey.enter,
-                meta: true,
-                includeRepeats: false,
-              ): () {
-                if (computeCanSend(_textCtrl.text)) {
-                  _submitText(_textCtrl.text, deliveryMode: 'steer');
-                }
-              },
-            },
-            child: KeyboardListener(
-              focusNode: _keyboardListenerFocusNode,
-              onKeyEvent: (evt) {
-                final held = HardwareKeyboard.instance.isControlPressed;
-                if (held != _ctrlHeld) {
-                  setState(() => _ctrlHeld = held);
-                }
-              },
-              child: LiveMarkdownPrompt(
-                controller: _textCtrl,
-                focusNode: _focusNode,
-                markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
-                placeholder: widget.isStreaming
-                    ? 'Steer active response (Enter) · Hold Ctrl to queue'
-                    : widget.isRecordingVoice
-                        ? 'Recording voice...'
-                        : 'Ask anything',
-                hintColor: widget.isRecordingVoice
-                    ? const Color(0xFFF43F5E)
-                    : t.textMuted,
-                onChanged: widget.onInputChanged,
-                onSubmit: () {
-                  if (computeCanSend(_textCtrl.text)) {
-                    _submitText(_textCtrl.text, deliveryMode: 'steer');
-                  }
-                },
-                contentInsertionConfiguration:
-                    Platform.isAndroid && widget.fileUploadsEnabled
-                        ? ContentInsertionConfiguration(
-                            allowedMimeTypes: const [
-                              'image/png',
-                              'image/jpeg',
-                              'image/gif',
-                              'image/webp',
-                              'image/*',
-                            ],
-                            onContentInserted: (content) {
-                              final data = content.data;
-                              if (data == null || data.isEmpty) return;
-                              final mime = content.mimeType.isNotEmpty
-                                  ? content.mimeType
-                                  : ClipboardAttachmentService
-                                          .detectImageFormatFromBytes(data)
-                                      .mimeType;
-                              final rawName = content.uri.split('/').last;
-                              final ext = ClipboardAttachmentService
-                                  .extensionFromMimeType(mime);
-                              final name = rawName.contains('.') &&
-                                      rawName.length <= 120
-                                  ? rawName
-                                  : 'pasted-image-${DateTime.now().millisecondsSinceEpoch}.$ext';
-                              unawaited(
-                                widget.onAttachBytes(
-                                  name: name,
-                                  bytes: data,
-                                  mimeType: mime,
-                                ),
-                              );
-                            },
-                          )
-                        : null,
-              ),
-            ),
-          ),
+          if (_isMaximized)
+            Expanded(
+              child: _buildPromptEditorStack(t, computeCanSend),
+            )
+          else
+            _buildPromptEditorStack(t, computeCanSend),
           const SizedBox(height: 4),
           LayoutBuilder(
             builder: (context, constraints) {

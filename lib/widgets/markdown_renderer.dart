@@ -55,12 +55,20 @@ class MarkdownParseCache {
 
 final RegExp _refLinkDefRe = RegExp(r'^ {0,3}\[[^\]]+\]:\s', multiLine: true);
 final RegExp _fenceLineRe = RegExp(r'^ {0,3}(`{3,}|~{3,})(.*)$');
+final RegExp _listMarkerRe = RegExp(r'^ {0,3}(?:[-*+]|\d+[.)])\s');
 final RegExp _listOrBlockPrefixRe =
-    RegExp(r'^(?: {0,3}(?:[-*+]|\d+[.)])\s| {0,3}>|\|| {4}|\t)');
+    RegExp(r'^(?: {0,3}(?:[-*+]|\d+[.)])\s| {0,3}>|\|| {2,}|\t)');
+final RegExp _setextUnderlineRe = RegExp(r'^ {0,3}(?:=+|-{2,})\s*$');
+final RegExp _htmlOpenTagRe =
+    RegExp(r'<(div|details|section|table|pre|script|style|article|aside|nav|ul|ol|blockquote)\b[^>]*>', caseSensitive: false);
+final RegExp _htmlCloseTagRe =
+    RegExp(r'</(div|details|section|table|pre|script|style|article|aside|nav|ul|ol|blockquote)\s*>', caseSensitive: false);
 
 /// Splits a streaming markdown buffer into a completed `stablePrefix` and an
-/// active `tail` at a safe top-level block boundary outside code fences, lists,
-/// blockquotes, tables, and reference-link documents.
+/// active `tail` at a safe top-level block boundary outside code fences,
+/// display math blocks (`$$`, `\[...\]`), lists (including loose lists and
+/// 2+ space continuations), blockquotes, tables, HTML blocks/comments, and
+/// reference-link documents.
 ({String stablePrefix, String tail}) splitStableMarkdownPrefix(String content) {
   if (content.length < 256 ||
       !content.contains('\n\n') ||
@@ -71,6 +79,11 @@ final RegExp _listOrBlockPrefixRe =
   var inFence = false;
   var fenceChar = '';
   var fenceLen = 0;
+  var inDollarMath = false;
+  var inBracketMath = false;
+  var inHtmlComment = false;
+  var htmlBlockDepth = 0;
+  var inList = false;
   var offset = 0;
   var lastSafeSplit = -1;
   var prevLineWasSafeBlockEnd = false;
@@ -83,7 +96,7 @@ final RegExp _listOrBlockPrefixRe =
 
     if (!inFence) {
       final fm = _fenceLineRe.firstMatch(line);
-      if (fm != null) {
+      if (fm != null && !inDollarMath && !inBracketMath && !inHtmlComment) {
         inFence = true;
         fenceChar = fm.group(1)![0];
         fenceLen = fm.group(1)!.length;
@@ -98,7 +111,7 @@ final RegExp _listOrBlockPrefixRe =
         inFence = false;
         fenceChar = '';
         fenceLen = 0;
-        prevLineWasSafeBlockEnd = true;
+        prevLineWasSafeBlockEnd = !inList && !inDollarMath && !inBracketMath && !inHtmlComment && htmlBlockDepth == 0;
         prevLineBlank = false;
         offset = nextOffset;
         continue;
@@ -107,22 +120,92 @@ final RegExp _listOrBlockPrefixRe =
       continue;
     }
 
+    // Track HTML comments across lines.
+    if (inHtmlComment) {
+      if (line.contains('-->')) {
+        inHtmlComment = false;
+      }
+      prevLineWasSafeBlockEnd = false;
+      prevLineBlank = false;
+      offset = nextOffset;
+      continue;
+    } else if (line.contains('<!--') && !line.contains('-->')) {
+      inHtmlComment = true;
+      prevLineWasSafeBlockEnd = false;
+      prevLineBlank = false;
+      offset = nextOffset;
+      continue;
+    }
+
+    // Track container HTML tags so we never split inside <div>/<details>/etc.
+    final opens = _htmlOpenTagRe.allMatches(line).where((m) => !m.group(0)!.endsWith('/>')).length;
+    final closes = _htmlCloseTagRe.allMatches(line).length;
+    if (opens != closes) {
+      htmlBlockDepth = (htmlBlockDepth + opens - closes).clamp(0, 1 << 20);
+    }
+
+    // Track display math blocks (`$$ ... $$` and `\[ ... \]`).
     final trimmed = line.trim();
+    if (!inBracketMath) {
+      final dollarCount = RegExp(r'(?<!\\)\$\$').allMatches(line).length;
+      if (dollarCount.isOdd) {
+        inDollarMath = !inDollarMath;
+        prevLineWasSafeBlockEnd = false;
+        prevLineBlank = false;
+        offset = nextOffset;
+        continue;
+      }
+    }
+    if (!inDollarMath) {
+      if (line.contains(r'\[') && !line.contains(r'\]')) {
+        inBracketMath = true;
+        prevLineWasSafeBlockEnd = false;
+        prevLineBlank = false;
+        offset = nextOffset;
+        continue;
+      }
+      if (inBracketMath && line.contains(r'\]')) {
+        inBracketMath = false;
+        prevLineWasSafeBlockEnd = !inList && htmlBlockDepth == 0;
+        prevLineBlank = false;
+        offset = nextOffset;
+        continue;
+      }
+    }
+
+    if (inDollarMath || inBracketMath || htmlBlockDepth > 0) {
+      prevLineWasSafeBlockEnd = false;
+      prevLineBlank = false;
+      offset = nextOffset;
+      continue;
+    }
+
     if (trimmed.isEmpty) {
       if (!prevLineBlank &&
           prevLineWasSafeBlockEnd &&
+          !inList &&
           offset >= 150 &&
           i + 1 < lines.length) {
         final nextLine = lines[i + 1];
         if (nextLine.trim().isNotEmpty &&
-            !_listOrBlockPrefixRe.hasMatch(nextLine)) {
+            !_listOrBlockPrefixRe.hasMatch(nextLine) &&
+            !_setextUnderlineRe.hasMatch(nextLine) &&
+            !_htmlCloseTagRe.hasMatch(nextLine)) {
           lastSafeSplit = nextOffset;
         }
       }
       prevLineBlank = true;
     } else {
+      final isListMarker = _listMarkerRe.hasMatch(line);
+      final isIndented = line.startsWith('  ') || line.startsWith('\t');
+      if (isListMarker) {
+        inList = true;
+      } else if (prevLineBlank && !isIndented) {
+        inList = false;
+      }
       prevLineBlank = false;
-      prevLineWasSafeBlockEnd = !_listOrBlockPrefixRe.hasMatch(line);
+      prevLineWasSafeBlockEnd =
+          !inList && !_listOrBlockPrefixRe.hasMatch(line);
     }
 
     offset = nextOffset;
