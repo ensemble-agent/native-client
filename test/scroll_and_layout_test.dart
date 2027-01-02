@@ -620,10 +620,14 @@ void main() {
       final scrollState = tester.state<ScrollableState>(
         find.descendant(of: listFinder, matching: find.byType(Scrollable)),
       );
-      expect(scrollState.position.pixels, closeTo(0.0, 0.5));
+      expect(
+        scrollState.position.maxScrollExtent - scrollState.position.pixels,
+        closeTo(0.0, 0.5),
+      );
 
       // Small mouse-wheel UP tick (-45 px): well below the 80 px button threshold,
-      // yet auto-scroll must yield immediately when streaming deltas arrive.
+      // yet auto-scroll must yield immediately AND visible messages must NOT shift
+      // as the streaming message grows below the viewport.
       await tester.sendEventToBinding(
         PointerScrollEvent(
           position: listCenter,
@@ -633,17 +637,26 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 16));
+      await tester.pumpAndSettle();
+
+      final pixelsAfterUnstick = scrollState.position.pixels;
+      final anchorMsgTopBefore =
+          tester.getRect(find.textContaining('StreamMsg 34')).top;
 
       ctrl.handleWsMessageForTest({
         'type': 'turn_delta',
         'conversationId': 'stream1',
         'messageId': 'stream1_live',
         'deltaType': 'text',
-        'delta': '\nMore streamed lines arriving mid-wheel!',
+        'delta': '\nMore streamed lines\nline 2\nline 3\nline 4\nline 5!',
       });
       await tester.pumpAndSettle();
 
-      expect(scrollState.position.pixels, closeTo(45.0, 3.0));
+      expect(scrollState.position.pixels, closeTo(pixelsAfterUnstick, 1.0));
+      expect(
+        tester.getRect(find.textContaining('StreamMsg 34')).top,
+        closeTo(anchorMsgTopBefore, 0.5),
+      );
     });
   });
 }
