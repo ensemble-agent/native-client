@@ -3127,18 +3127,25 @@ class _UpdatesCard extends StatelessWidget {
     final ver = s.currentVersion.isNotEmpty ? 'v${s.currentVersion}' : 'Current';
     final checked = _formatLastChecked(s.lastCheckedAt);
     final relTag = s.release?.tagName;
+    final prefix = s.isRollback ? 'Rollback ' : 'Update ';
     return switch (s.stage) {
-      UpdateStage.checking => '$ver · Checking GitHub Releases…',
+      UpdateStage.checking => s.isRollback
+          ? '$ver · Finding latest stable release…'
+          : '$ver · Checking GitHub Releases…',
       UpdateStage.upToDate => '$ver · Up to date · $checked',
-      UpdateStage.available => '$ver · Update $relTag available',
+      UpdateStage.available => '$ver · $prefix$relTag available',
       UpdateStage.downloading => s.totalBytes > 0
           ? 'Downloading $relTag… ${(s.progress * 100).round()}%'
           : 'Downloading $relTag…',
       UpdateStage.verifying => 'Verifying $relTag checksum…',
-      UpdateStage.readyToInstall => '$relTag verified and ready to install',
+      UpdateStage.readyToInstall => s.isRollback
+          ? 'Stable $relTag verified and ready to roll back'
+          : '$relTag verified and ready to install',
       UpdateStage.needsPermission =>
         'Allow "Install unknown apps" to install $relTag',
-      UpdateStage.installing => 'Installing $relTag…',
+      UpdateStage.installing => s.isRollback
+          ? 'Rolling back to $relTag…'
+          : 'Installing $relTag…',
       UpdateStage.error => s.errorMessage ?? 'Update check failed',
       UpdateStage.idle => '$ver · $checked',
     };
@@ -3160,6 +3167,11 @@ class _UpdatesCard extends StatelessWidget {
         final needsPerm = s.stage == UpdateStage.needsPermission;
         final hasAvailableAsset =
             s.stage == UpdateStage.available && s.asset != null;
+        final showRollback = s.isOnPrerelease || s.testUpdatesEnabled;
+
+        final btnShape = RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+        );
 
         return _SettingsCard(
           children: [
@@ -3176,18 +3188,44 @@ class _UpdatesCard extends StatelessWidget {
               ),
             ),
             Divider(height: 18, color: t.border),
-            Text(
-              _statusText(s),
-              style: TextStyle(
-                fontSize: 12,
-                color: s.stage == UpdateStage.error
-                    ? const Color(0xFFFB7185)
-                    : isReady
-                        ? EnsembleTokens.mint
-                        : needsPerm
-                            ? const Color(0xFFF59E0B)
-                            : t.textSecondary,
+            _ResponsiveSettingsRow(
+              icon: LucideIcons.flaskConical,
+              title: 'Test releases',
+              subtitle:
+                  'Include prerelease test builds published on GitHub Releases.',
+              trailing: _EnsembleSwitch(
+                key: const ValueKey('test-updates-switch'),
+                value: s.testUpdatesEnabled,
+                onChanged: (next) =>
+                    unawaited(updater.setTestUpdatesEnabled(next)),
               ),
+            ),
+            Divider(height: 18, color: t.border),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _statusText(s),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: s.stage == UpdateStage.error
+                          ? const Color(0xFFFB7185)
+                          : isReady
+                              ? EnsembleTokens.mint
+                              : needsPerm
+                                  ? const Color(0xFFF59E0B)
+                                  : t.textSecondary,
+                    ),
+                  ),
+                ),
+                if (s.isOnPrerelease) ...[
+                  const SizedBox(width: 8),
+                  const _SettingsShareBadge(
+                    label: 'Test build',
+                    tint: Color(0xFFF59E0B),
+                  ),
+                ],
+              ],
             ),
             if (s.stage == UpdateStage.downloading ||
                 s.stage == UpdateStage.verifying ||
@@ -3211,62 +3249,150 @@ class _UpdatesCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton(
-                  onPressed: isBusy
-                      ? null
-                      : () => unawaited(updater.checkForUpdates(manual: true)),
-                  child: Text(
-                    s.stage == UpdateStage.checking ? 'Checking…' : 'Check now',
-                    style: TextStyle(color: t.text),
+                SizedBox(
+                  height: 32,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      shape: btnShape,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      minimumSize: Size.zero,
+                    ),
+                    onPressed: isBusy
+                        ? null
+                        : () =>
+                            unawaited(updater.checkForUpdates(manual: true)),
+                    child: Text(
+                      s.stage == UpdateStage.checking
+                          ? 'Checking…'
+                          : 'Check now',
+                      style: TextStyle(fontSize: 12.5, color: t.text),
+                    ),
                   ),
                 ),
-                if (isReady)
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: EnsembleTokens.mint,
-                      foregroundColor: EnsembleTokens.ink,
+                if (showRollback)
+                  SizedBox(
+                    height: 32,
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('rollback-stable-button'),
+                      style: OutlinedButton.styleFrom(
+                        shape: btnShape,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: Size.zero,
+                        side: const BorderSide(color: Color(0x4DF59E0B)),
+                      ),
+                      onPressed: isBusy
+                          ? null
+                          : () => unawaited(updater.rollbackToStable()),
+                      icon: const Icon(
+                        LucideIcons.rotateCcw,
+                        size: 13.5,
+                        color: Color(0xFFF59E0B),
+                      ),
+                      label: Text(
+                        'Roll back to stable',
+                        style: TextStyle(fontSize: 12.5, color: t.text),
+                      ),
                     ),
-                    onPressed: () =>
-                        unawaited(updater.installDownloadedUpdate()),
-                    child: const Text('Install & Restart'),
+                  ),
+                if (isReady)
+                  SizedBox(
+                    height: 32,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: EnsembleTokens.mint,
+                        foregroundColor: EnsembleTokens.ink,
+                        shape: btnShape,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: Size.zero,
+                      ),
+                      onPressed: () =>
+                          unawaited(updater.installDownloadedUpdate()),
+                      child: const Text(
+                        'Install & Restart',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
+                    ),
                   )
                 else if (needsPerm) ...[
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFF59E0B),
-                      foregroundColor: EnsembleTokens.ink,
+                  SizedBox(
+                    height: 32,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFFF59E0B),
+                        foregroundColor: EnsembleTokens.ink,
+                        shape: btnShape,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: Size.zero,
+                      ),
+                      onPressed: () =>
+                          unawaited(updater.openInstallPermissionSettings()),
+                      child: const Text(
+                        'Allow installs',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
                     ),
-                    onPressed: () =>
-                        unawaited(updater.openInstallPermissionSettings()),
-                    child: const Text('Allow installs'),
                   ),
-                  OutlinedButton(
-                    onPressed: () =>
-                        unawaited(updater.installDownloadedUpdate()),
-                    child: Text('Retry install', style: TextStyle(color: t.text)),
+                  SizedBox(
+                    height: 32,
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        shape: btnShape,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: Size.zero,
+                      ),
+                      onPressed: () =>
+                          unawaited(updater.installDownloadedUpdate()),
+                      child: Text(
+                        'Retry install',
+                        style: TextStyle(fontSize: 12.5, color: t.text),
+                      ),
+                    ),
                   ),
                 ] else if (hasAvailableAsset)
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: EnsembleTokens.cyan,
-                      foregroundColor: EnsembleTokens.ink,
+                  SizedBox(
+                    height: 32,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: EnsembleTokens.cyan,
+                        foregroundColor: EnsembleTokens.ink,
+                        shape: btnShape,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: Size.zero,
+                      ),
+                      onPressed: () => unawaited(
+                        updater.downloadUpdate(autoInstallAfter: true),
+                      ),
+                      child: const Text(
+                        'Download & Install',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
                     ),
-                    onPressed: () => unawaited(
-                      updater.downloadUpdate(autoInstallAfter: true),
-                    ),
-                    child: const Text('Download & Install'),
                   ),
                 if (release != null)
-                  OutlinedButton(
-                    onPressed: () {
-                      final uri = Uri.tryParse(release.htmlUrl);
-                      if (uri != null) {
-                        unawaited(
-                          launchUrl(uri, mode: LaunchMode.externalApplication),
-                        );
-                      }
-                    },
-                    child: Text('Release notes', style: TextStyle(color: t.text)),
+                  SizedBox(
+                    height: 32,
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        shape: btnShape,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: Size.zero,
+                      ),
+                      onPressed: () {
+                        final uri = Uri.tryParse(release.htmlUrl);
+                        if (uri != null) {
+                          unawaited(
+                            launchUrl(
+                              uri,
+                              mode: LaunchMode.externalApplication,
+                            ),
+                          );
+                        }
+                      },
+                      child: Text(
+                        'Release notes',
+                        style: TextStyle(fontSize: 12.5, color: t.text),
+                      ),
+                    ),
                   ),
               ],
             ),
