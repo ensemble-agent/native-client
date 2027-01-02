@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import '../device_executor.dart';
@@ -109,7 +110,71 @@ class LinuxWaylandBackend {
       }
     }
 
+    final hyprctl = await findExecutable('hyprctl');
+    _throwIfCancelled(cancel);
+    if (hyprctl != null) {
+      final res = await runProcess(
+        hyprctl,
+        const ['monitors', '-j'],
+        timeout: const Duration(seconds: 3),
+        cancel: cancel,
+      );
+      if (res.exitCode == 0) {
+        final parsed = _parseOutputsJson(utf8.decode(res.stdoutBytes));
+        if (parsed.isNotEmpty) return parsed;
+      }
+    }
+
+    final kscreenDoctor = await findExecutable('kscreen-doctor');
+    _throwIfCancelled(cancel);
+    if (kscreenDoctor != null) {
+      final res = await runProcess(
+        kscreenDoctor,
+        const ['-j'],
+        timeout: const Duration(seconds: 3),
+        cancel: cancel,
+      );
+      if (res.exitCode == 0) {
+        final parsed = _parseKScreenOutputsJson(utf8.decode(res.stdoutBytes));
+        if (parsed.isNotEmpty) return parsed;
+      }
+    }
+
     return const [];
+  }
+
+  List<WaylandOutputInfo> _parseKScreenOutputsJson(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const [];
+      final rawOutputs = decoded['outputs'];
+      if (rawOutputs is! List) return const [];
+      final outputs = <WaylandOutputInfo>[];
+      for (final item in rawOutputs) {
+        if (item is! Map) continue;
+        if (item['enabled'] != true) continue;
+        final name = item['name']?.toString();
+        if (name == null || name.isEmpty) continue;
+        final pos = item['pos'];
+        final size = item['size'];
+        if (size is! Map) continue;
+        final x = pos is Map ? (pos['x'] as num?)?.toDouble() ?? 0 : 0.0;
+        final y = pos is Map ? (pos['y'] as num?)?.toDouble() ?? 0 : 0.0;
+        final scale = (item['scale'] as num?)?.toDouble() ?? 1.0;
+        final rawW = (size['width'] as num?)?.toDouble() ?? 0;
+        final rawH = (size['height'] as num?)?.toDouble() ?? 0;
+        final w = scale > 0 ? rawW / scale : rawW;
+        final h = scale > 0 ? rawH / scale : rawH;
+        if (w > 0 && h > 0) {
+          outputs.add(
+            WaylandOutputInfo(name: name, x: x, y: y, width: w, height: h),
+          );
+        }
+      }
+      return outputs;
+    } catch (_) {
+      return const [];
+    }
   }
 
   List<WaylandOutputInfo> _parseOutputsJson(String raw) {
@@ -119,7 +184,11 @@ class LinuxWaylandBackend {
       final outputs = <WaylandOutputInfo>[];
       for (final item in decoded) {
         if (item is! Map) continue;
-        if (item['enabled'] == false || item['active'] == false) continue;
+        if (item['enabled'] == false ||
+            item['active'] == false ||
+            item['disabled'] == true) {
+          continue;
+        }
         final name = item['name']?.toString();
         if (name == null || name.isEmpty) continue;
 
@@ -134,6 +203,15 @@ class LinuxWaylandBackend {
           y = (rect['y'] as num?)?.toDouble() ?? 0;
           w = (rect['width'] as num?)?.toDouble() ?? 0;
           h = (rect['height'] as num?)?.toDouble() ?? 0;
+        } else if (item['width'] is num && item['height'] is num) {
+          // Hyprland `hyprctl monitors -j` format.
+          x = (item['x'] as num?)?.toDouble() ?? 0;
+          y = (item['y'] as num?)?.toDouble() ?? 0;
+          final scale = (item['scale'] as num?)?.toDouble() ?? 1.0;
+          final rawW = (item['width'] as num).toDouble();
+          final rawH = (item['height'] as num).toDouble();
+          w = scale > 0 ? rawW / scale : rawW;
+          h = scale > 0 ? rawH / scale : rawH;
         } else {
           final pos = item['position'];
           if (pos is Map) {
@@ -175,14 +253,6 @@ class LinuxWaylandBackend {
     void Function()? onNativeInvoke,
   }) async {
     _throwIfCancelled(cancel);
-    final grim = await findExecutable('grim');
-    _throwIfCancelled(cancel);
-    if (grim == null) {
-      throw StateError(
-        'grim is not installed. Install grim for Wayland screen capture.',
-      );
-    }
-
     final outputs = await listOutputs(cancel: cancel);
     WaylandOutputInfo? selectedOutput;
     if (outputs.isNotEmpty) {
@@ -198,6 +268,63 @@ class LinuxWaylandBackend {
       );
     }
 
+    final failures = <String>[];
+
+    // 1. Prefer grim (wlroots compositors: Sway, Hyprland, river, labwc).
+    final grim = await findExecutable('grim');
+    _throwIfCancelled(cancel);
+    if (grim != null) {
+      try {
+        return await _captureWithGrim(
+          grim: grim,
+          selectedOutput: selectedOutput,
+          display: display,
+          maxWidth: maxWidth,
+          maxBytes: maxBytes,
+          cancel: cancel,
+          opId: opId,
+          onNativeInvoke: onNativeInvoke,
+        );
+      } on DesktopCancelledException {
+        rethrow;
+      } catch (e) {
+        failures.add('$e');
+      }
+    }
+
+    // 2. Fallback for non-wlroots Wayland compositors (KDE Plasma / KWin,
+    //    GNOME / Mutter, COSMIC, etc.) where grim fails with
+    //    "compositor doesn't support the screen capture protocol".
+    final fallback = await _captureWithDesktopFallback(
+      selectedOutput: selectedOutput,
+      display: display,
+      maxWidth: maxWidth,
+      maxBytes: maxBytes,
+      failures: failures,
+      cancel: cancel,
+      opId: opId,
+      onNativeInvoke: onNativeInvoke,
+    );
+    if (fallback != null) return fallback;
+
+    final detail = failures.isEmpty ? '' : ' (${failures.join('; ')})';
+    throw StateError(
+      grim == null
+          ? 'No supported Wayland screenshot tool found. Install grim (wlroots), spectacle (KDE), or gnome-screenshot (GNOME).$detail'
+          : 'Wayland screen capture failed$detail. On non-wlroots compositors (KDE/GNOME), install spectacle or gnome-screenshot.',
+    );
+  }
+
+  Future<WaylandCaptureResult> _captureWithGrim({
+    required String grim,
+    required WaylandOutputInfo? selectedOutput,
+    required int display,
+    required int maxWidth,
+    required int maxBytes,
+    CancellationToken? cancel,
+    String? opId,
+    void Function()? onNativeInvoke,
+  }) async {
     final args = <String>['-t', 'jpeg', '-q', '85'];
     if (selectedOutput != null) {
       args.addAll(['-o', selectedOutput.name]);
@@ -303,6 +430,262 @@ class LinuxWaylandBackend {
       display: display,
     );
   }
+
+  Future<WaylandCaptureResult?> _captureWithDesktopFallback({
+    required WaylandOutputInfo? selectedOutput,
+    required int display,
+    required int maxWidth,
+    required int maxBytes,
+    required List<String> failures,
+    CancellationToken? cancel,
+    String? opId,
+    void Function()? onNativeInvoke,
+  }) async {
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final tmpPath =
+        '${Directory.systemTemp.path}/ensemble-wayland-capture-$stamp.png';
+    final tmpFile = File(tmpPath);
+
+    final strategies = <({String label, String exeName, List<String> args})>[
+      (
+        label: 'spectacle',
+        exeName: 'spectacle',
+        args: ['-b', '-n', '-f', '-o', tmpPath],
+      ),
+      (
+        label: 'gnome-screenshot',
+        exeName: 'gnome-screenshot',
+        args: ['-f', tmpPath],
+      ),
+      (
+        label: 'gnome-shell-dbus',
+        exeName: 'gdbus',
+        args: [
+          'call',
+          '--session',
+          '--dest',
+          'org.gnome.Shell.Screenshot',
+          '--object-path',
+          '/org/gnome/Shell/Screenshot',
+          '--method',
+          'org.gnome.Shell.Screenshot.Screenshot',
+          'false',
+          'false',
+          tmpPath,
+        ],
+      ),
+      (
+        label: 'xdg-portal',
+        exeName: 'python3',
+        args: [
+          '-c',
+          _xdgPortalScreenshotPython,
+          tmpPath,
+        ],
+      ),
+    ];
+
+    try {
+      for (final strat in strategies) {
+        _throwIfCancelled(cancel);
+        final exe = await findExecutable(strat.exeName);
+        _throwIfCancelled(cancel);
+        if (exe == null) continue;
+
+        try {
+          if (await tmpFile.exists()) {
+            await tmpFile.delete();
+          }
+        } catch (_) {}
+
+        final res = await runProcess(
+          exe,
+          strat.args,
+          timeout: const Duration(seconds: 20),
+          cancel: cancel,
+        );
+        if (res.exitCode != 0) {
+          final stderr = res.stderr.trim();
+          failures.add(
+            '${strat.label} failed (exit ${res.exitCode})${stderr.isNotEmpty ? ': $stderr' : ''}',
+          );
+          continue;
+        }
+
+        Uint8List rawBytes;
+        try {
+          if (!await tmpFile.exists()) {
+            failures.add('${strat.label} produced no output file');
+            continue;
+          }
+          rawBytes = await tmpFile.readAsBytes();
+        } catch (e) {
+          failures.add('${strat.label} output read failed: $e');
+          continue;
+        }
+
+        if (rawBytes.isEmpty) {
+          failures.add('${strat.label} produced an empty image');
+          continue;
+        }
+
+        final converted = await _convertCapturedBytesToJpeg(
+          rawBytes,
+          srcPath: tmpPath,
+          maxWidth: maxWidth,
+          maxBytes: maxBytes,
+          cancel: cancel,
+          opId: opId,
+          onNativeInvoke: onNativeInvoke,
+        );
+        if (converted == null) {
+          failures.add('${strat.label} output could not be converted to JPEG');
+          continue;
+        }
+        if (converted.bytes.length > maxBytes) {
+          failures.add(
+            '${strat.label} JPEG (${converted.bytes.length} bytes) exceeds $maxBytes byte limit',
+          );
+          continue;
+        }
+
+        final nativeW = selectedOutput?.width ?? converted.width.toDouble();
+        final nativeH = selectedOutput?.height ?? converted.height.toDouble();
+        return WaylandCaptureResult(
+          bytes: converted.bytes,
+          width: converted.width,
+          height: converted.height,
+          nativeWidth: nativeW,
+          nativeHeight: nativeH,
+          originX: selectedOutput?.x ?? 0.0,
+          originY: selectedOutput?.y ?? 0.0,
+          display: display,
+        );
+      }
+      return null;
+    } finally {
+      try {
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<({Uint8List bytes, int width, int height})?>
+      _convertCapturedBytesToJpeg(
+    Uint8List rawBytes, {
+    required String srcPath,
+    required int maxWidth,
+    required int maxBytes,
+    CancellationToken? cancel,
+    String? opId,
+    void Function()? onNativeInvoke,
+  }) async {
+    final reencoded = await _tryReencodeJpeg(
+      rawBytes,
+      maxWidth: maxWidth,
+      maxBytes: maxBytes,
+      opId: opId,
+      onNativeInvoke: onNativeInvoke,
+    );
+    _throwIfCancelled(cancel);
+    if (reencoded != null) return reencoded;
+
+    final directDims = readJpegDimensions(rawBytes);
+    if (directDims != null) {
+      return (bytes: rawBytes, width: directDims.width, height: directDims.height);
+    }
+
+    for (final tool in const ['magick', 'convert']) {
+      final exe = await findExecutable(tool);
+      _throwIfCancelled(cancel);
+      if (exe == null) continue;
+      final res = await runProcess(
+        exe,
+        [srcPath, '-resize', '${maxWidth}x>', '-quality', '85', 'jpg:-'],
+        timeout: const Duration(seconds: 10),
+        cancel: cancel,
+      );
+      if (res.exitCode == 0) {
+        final dims = readJpegDimensions(res.stdoutBytes);
+        if (dims != null) {
+          return (bytes: res.stdoutBytes, width: dims.width, height: dims.height);
+        }
+      }
+    }
+
+    return null;
+  }
+
+  static const String _xdgPortalScreenshotPython = r'''
+import os, shutil, sys, urllib.parse
+out_path = sys.argv[1]
+try:
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+except Exception as e:
+    sys.stderr.write(f"PyGObject/Gio unavailable: {e}\n")
+    sys.exit(2)
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+loop = GLib.MainLoop()
+result = {"code": 1, "uri": None, "err": "timed out waiting for portal response"}
+
+def on_timeout():
+    loop.quit()
+    return False
+
+def on_response(conn, sender, path, iface, signal, params, _data):
+    code, details = params.unpack()
+    result["code"] = code
+    result["uri"] = details.get("uri") if isinstance(details, dict) else None
+    result["err"] = f"portal response code {code}"
+    loop.quit()
+
+sender_name = bus.get_unique_name().lstrip(":").replace(".", "_")
+token = f"ensemble_{os.getpid()}"
+req_path = f"/org/freedesktop/portal/desktop/request/{sender_name}/{token}"
+sub_id = bus.signal_subscribe(
+    "org.freedesktop.portal.Desktop",
+    "org.freedesktop.portal.Request",
+    "Response",
+    req_path,
+    None,
+    Gio.DBusSignalFlags.NONE,
+    on_response,
+    None,
+)
+try:
+    bus.call_sync(
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Screenshot",
+        "Screenshot",
+        GLib.Variant("(sa{sv})", ("", {"handle_token": GLib.Variant("s", token), "interactive": GLib.Variant("b", False)})),
+        None,
+        Gio.DBusCallFlags.NONE,
+        -1,
+        None,
+    )
+    GLib.timeout_add_seconds(15, on_timeout)
+    loop.run()
+finally:
+    bus.signal_unsubscribe(sub_id)
+
+if result["code"] != 0 or not result["uri"]:
+    sys.stderr.write(result["err"] + "\n")
+    sys.exit(1)
+
+parsed = urllib.parse.urlparse(result["uri"])
+src = urllib.parse.unquote(parsed.path)
+shutil.copyfile(src, out_path)
+try:
+    os.remove(src)
+except OSError:
+    pass
+''';
 
   Future<({Uint8List bytes, int width, int height})?> _tryReencodeJpeg(
     Uint8List jpegBytes, {
@@ -465,16 +848,25 @@ class LinuxWaylandBackend {
     CancellationToken? cancel,
   }) async {
     _throwIfCancelled(cancel);
+    Object? wtypeError;
     final wtype = await findExecutable('wtype');
     _throwIfCancelled(cancel);
     if (wtype != null) {
-      await _runChecked(
-        wtype,
-        const ['-'],
-        stdinBytes: utf8.encode(text),
-        cancel: cancel,
-      );
-      return;
+      try {
+        await _runChecked(
+          wtype,
+          const ['-'],
+          stdinBytes: utf8.encode(text),
+          cancel: cancel,
+        );
+        return;
+      } on DesktopCancelledException {
+        rethrow;
+      } catch (e) {
+        // Non-wlroots compositors (KDE/GNOME) lack zwp_virtual_keyboard_v1;
+        // fall back to ydotool when available.
+        wtypeError = e;
+      }
     }
 
     final ydotool = await findExecutable('ydotool');
@@ -489,6 +881,12 @@ class LinuxWaylandBackend {
       return;
     }
 
+    if (wtypeError != null) {
+      throw StateError(
+        '$wtypeError. On KDE/GNOME Wayland, install ydotool (and start ydotoold).',
+      );
+    }
+
     throw StateError(
       'Text input on Wayland requires ydotool or wtype.',
     );
@@ -499,6 +897,7 @@ class LinuxWaylandBackend {
     CancellationToken? cancel,
   }) async {
     _throwIfCancelled(cancel);
+    Object? wtypeError;
     final wtype = await findExecutable('wtype');
     _throwIfCancelled(cancel);
     if (wtype != null) {
@@ -510,8 +909,14 @@ class LinuxWaylandBackend {
       for (final mod in chord.modifiers.reversed) {
         args.addAll(['-m', _wtypeModifier(mod)]);
       }
-      await _runChecked(wtype, args, cancel: cancel);
-      return;
+      try {
+        await _runChecked(wtype, args, cancel: cancel);
+        return;
+      } on DesktopCancelledException {
+        rethrow;
+      } catch (e) {
+        wtypeError = e;
+      }
     }
 
     final ydotool = await findExecutable('ydotool');
@@ -534,6 +939,12 @@ class LinuxWaylandBackend {
       ];
       await _runChecked(ydotool, ['key', ...seq], cancel: cancel);
       return;
+    }
+
+    if (wtypeError != null) {
+      throw StateError(
+        '$wtypeError. On KDE/GNOME Wayland, install ydotool (and start ydotoold).',
+      );
     }
 
     throw StateError(
@@ -577,8 +988,16 @@ class LinuxWaylandBackend {
       cancel: cancel,
     );
     if (res.exitCode != 0) {
+      final stderr = res.stderr.trim();
+      final isYdotooldError = exe.endsWith('ydotool') &&
+          (stderr.contains('ydotoold') ||
+              stderr.contains('socket') ||
+              stderr.contains('connect'));
+      final hint = isYdotooldError
+          ? ' Ensure the ydotoold daemon is running and accessible.'
+          : '';
       throw StateError(
-        '$exe ${args.join(' ')} failed (exit ${res.exitCode}): ${res.stderr.trim()}',
+        '$exe ${args.join(' ')} failed (exit ${res.exitCode}): $stderr$hint',
       );
     }
   }
@@ -797,7 +1216,12 @@ class LinuxWaylandBackend {
     'end': (code: 107, shift: false),
     'down': (code: 108, shift: false),
     'pagedown': (code: 109, shift: false),
+    'insert': (code: 110, shift: false),
     'delete': (code: 111, shift: false),
+    'capslock': (code: 58, shift: false),
+    'numlock': (code: 69, shift: false),
+    'printscreen': (code: 99, shift: false),
+    'pause': (code: 119, shift: false),
   };
 
   static ({int code, bool shift})? _evdevKey(String key) => _evdevKeyMap[key];

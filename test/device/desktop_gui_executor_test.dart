@@ -1144,5 +1144,256 @@ void main() {
       },
       skip: Platform.isWindows,
     );
+
+    test(
+        'Wayland screen_capture falls back to spectacle when grim fails with unsupported protocol',
+        () async {
+      final fakePng = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+      final fakeJpeg = _buildMinimalJpeg(width: 1280, height: 720);
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, args) async {
+          if (method == 'reencodeJpeg') {
+            return <Object?, Object?>{
+              'bytes': fakeJpeg,
+              'width': 1280,
+              'height': 720,
+            };
+          }
+          return null;
+        };
+
+      final calls = <List<String>>[];
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        channelClient: channel,
+        environmentLookup: () => const {
+          'XDG_SESSION_TYPE': 'wayland',
+          'WAYLAND_DISPLAY': 'wayland-0',
+        },
+        executableLookup: (exe) async =>
+            (exe == 'grim' || exe == 'spectacle') ? '/usr/bin/$exe' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          calls.add([exe, ...args]);
+          if (exe == '/usr/bin/grim') {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: "compositor doesn't support the screen capture protocol",
+            );
+          }
+          if (exe == '/usr/bin/spectacle') {
+            final outIdx = args.indexOf('-o');
+            expect(outIdx, isNonNegative);
+            await File(args[outIdx + 1]).writeAsBytes(fakePng);
+            return ProcessRunResult(
+              exitCode: 0,
+              stdoutBytes: Uint8List(0),
+              stderr: '',
+            );
+          }
+          return ProcessRunResult(
+            exitCode: 1,
+            stdoutBytes: Uint8List(0),
+            stderr: 'unexpected call',
+          );
+        },
+      );
+
+      final res = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wayland-grim-fallback',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+          args: {'display': 0, 'maxWidth': 1600},
+        ),
+        _testContext(),
+      );
+      expect(res.ok, isTrue, reason: res.error?.message);
+      expect(calls.any((c) => c[0] == '/usr/bin/grim'), isTrue);
+      expect(calls.any((c) => c[0] == '/usr/bin/spectacle'), isTrue);
+      expect(res.meta?['width'], 1280);
+      expect(res.meta?['height'], 720);
+    });
+
+    test(
+        'Wayland screen_capture falls back to gnome-screenshot when grim and spectacle are unavailable',
+        () async {
+      final fakeJpeg = _buildMinimalJpeg(width: 800, height: 600);
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, args) async {
+          if (method == 'reencodeJpeg') {
+            return <Object?, Object?>{
+              'bytes': fakeJpeg,
+              'width': 800,
+              'height': 600,
+            };
+          }
+          return null;
+        };
+      final calls = <String>[];
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        channelClient: channel,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            exe == 'gnome-screenshot' ? '/usr/bin/gnome-screenshot' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          calls.add(exe);
+          final outIdx = args.indexOf('-f');
+          await File(args[outIdx + 1]).writeAsBytes(fakeJpeg);
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final capStatus = await exec.capabilityStatus(DeviceCapability.screen);
+      expect(capStatus.state, CapabilityState.granted);
+
+      final res = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wayland-gnome-fallback',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+          args: {},
+        ),
+        _testContext(),
+      );
+      expect(res.ok, isTrue, reason: res.error?.message);
+      expect(calls, ['/usr/bin/gnome-screenshot']);
+    });
+
+    test(
+        'Wayland input_type and input_key fall back from wtype to ydotool on unsupported virtual keyboard protocol',
+        () async {
+      final calls = <List<String>>[];
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            (exe == 'wtype' || exe == 'ydotool') ? '/usr/bin/$exe' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          calls.add([exe, ...args]);
+          if (exe == '/usr/bin/wtype') {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: 'Compositor does not support the virtual keyboard protocol',
+            );
+          }
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final typeRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wtype-fallback-type',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_type',
+          args: {'text': 'hello'},
+        ),
+        _testContext(),
+      );
+      expect(typeRes.ok, isTrue, reason: typeRes.error?.message);
+      expect(calls, [
+        ['/usr/bin/wtype', '-'],
+        ['/usr/bin/ydotool', 'type', '--file', '-'],
+      ]);
+
+      calls.clear();
+      final keyRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wtype-fallback-key',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_key',
+          args: {'keys': 'Ctrl+C'},
+        ),
+        _testContext(),
+      );
+      expect(keyRes.ok, isTrue, reason: keyRes.error?.message);
+      expect(calls.first[0], '/usr/bin/wtype');
+      expect(calls.last, ['/usr/bin/ydotool', 'key', '29:1', '46:1', '46:0', '29:0']);
+    });
+
+    test('LinuxWaylandBackend.listOutputs parses hyprctl and kscreen-doctor JSON',
+        () async {
+      final hypr = LinuxWaylandBackend(
+        findExecutable: (exe) async =>
+            exe == 'hyprctl' ? '/usr/bin/hyprctl' : null,
+        runProcess: (exe, args, {stdinBytes, timeout, cancel}) async =>
+            ProcessRunResult(
+          exitCode: 0,
+          stdoutBytes: utf8.encode(jsonEncode([
+            {
+              'name': 'DP-1',
+              'x': 0,
+              'y': 0,
+              'width': 3840,
+              'height': 2160,
+              'scale': 2.0,
+              'disabled': false,
+            },
+            {
+              'name': 'HDMI-A-1',
+              'x': 1920,
+              'y': 0,
+              'width': 1920,
+              'height': 1080,
+              'scale': 1.0,
+              'disabled': true,
+            },
+          ])),
+          stderr: '',
+        ),
+      );
+      final hyprOutputs = await hypr.listOutputs();
+      expect(hyprOutputs.length, 1);
+      expect(hyprOutputs.first.name, 'DP-1');
+      expect(hyprOutputs.first.width, 1920);
+      expect(hyprOutputs.first.height, 1080);
+
+      final kde = LinuxWaylandBackend(
+        findExecutable: (exe) async =>
+            exe == 'kscreen-doctor' ? '/usr/bin/kscreen-doctor' : null,
+        runProcess: (exe, args, {stdinBytes, timeout, cancel}) async =>
+            ProcessRunResult(
+          exitCode: 0,
+          stdoutBytes: utf8.encode(jsonEncode({
+            'outputs': [
+              {
+                'name': 'eDP-1',
+                'enabled': true,
+                'pos': {'x': 0, 'y': 0},
+                'size': {'width': 2560, 'height': 1600},
+                'scale': 1.25,
+              },
+              {
+                'name': 'DP-2',
+                'enabled': false,
+                'pos': {'x': 2048, 'y': 0},
+                'size': {'width': 1920, 'height': 1080},
+                'scale': 1.0,
+              },
+            ],
+          })),
+          stderr: '',
+        ),
+      );
+      final kdeOutputs = await kde.listOutputs();
+      expect(kdeOutputs.length, 1);
+      expect(kdeOutputs.first.name, 'eDP-1');
+      expect(kdeOutputs.first.width, closeTo(2048.0, 0.1));
+      expect(kdeOutputs.first.height, closeTo(1280.0, 0.1));
+    });
   });
 }

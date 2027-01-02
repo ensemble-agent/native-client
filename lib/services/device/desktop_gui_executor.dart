@@ -340,9 +340,21 @@ class DesktopGuiExecutor implements DeviceExecutor {
         if (grim != null) {
           return const CapabilityStatus(CapabilityState.granted);
         }
+        final spectacle = await _findExecutable('spectacle');
+        if (spectacle != null) {
+          return const CapabilityStatus(CapabilityState.granted);
+        }
+        final gnomeScreenshot = await _findExecutable('gnome-screenshot');
+        if (gnomeScreenshot != null) {
+          return const CapabilityStatus(CapabilityState.granted);
+        }
+        final gdbus = await _findExecutable('gdbus');
+        if (gdbus != null) {
+          return const CapabilityStatus(CapabilityState.granted);
+        }
         return const CapabilityStatus(
           CapabilityState.missing,
-          'Install "grim" for Wayland screen capture (e.g. sudo apt install grim / sudo dnf install grim).',
+          'Install "grim" (wlroots), "spectacle" (KDE), or "gnome-screenshot" (GNOME) for Wayland screen capture.',
         );
       } else {
         final ydotool = await _findExecutable('ydotool');
@@ -353,12 +365,12 @@ class DesktopGuiExecutor implements DeviceExecutor {
         if (wtype != null) {
           return const CapabilityStatus(
             CapabilityState.granted,
-            'Found "wtype" (keyboard only). Install "ydotool" for pointer/scroll/drag input.',
+            'Found "wtype" (wlroots keyboard only). Install "ydotool" for pointer/scroll/drag input and KDE/GNOME keyboard support.',
           );
         }
         return const CapabilityStatus(
           CapabilityState.missing,
-          'Install "ydotool" (mouse + keyboard, with ydotoold) or "wtype" (keyboard) for Wayland input.',
+          'Install "ydotool" (mouse + keyboard, with ydotoold) or "wtype" (wlroots keyboard) for Wayland input.',
         );
       }
     }
