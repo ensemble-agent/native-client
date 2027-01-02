@@ -65,13 +65,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   WorkspaceFileRequest? _workspaceFileRequest;
   int _workspaceFileNonce = 0;
 
+  static const ValueKey<String> _kChatAnchorKey =
+      ValueKey<String>('chat_scroll_anchor');
   final Set<String> _playedEntranceIds = <String>{};
   String _lastAutoScrollConvId = '';
   int _lastAutoScrollMsgCount = 0;
   ChatMessage? _lastAutoScrollLastMsg;
+  int _chatAnchorIndex = 0;
   bool _autoScrollScheduled = false;
   bool _lastIsEmpty = true;
   double _lastScrollPixels = 0.0;
+  double? _lastAutoScrollTarget;
+  bool _programmaticScrollInFlight = false;
   bool _approvalDialogOpen = false;
   bool _approvalDialogScheduled = false;
   bool _approvalDialogPopping = false;
@@ -90,6 +95,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _lastAutoScrollConvId = ctrl.activeConversationId;
     _lastAutoScrollMsgCount = ctrl.messages.length;
     _lastAutoScrollLastMsg = ctrl.messages.isEmpty ? null : ctrl.messages.last;
+    _chatAnchorIndex = ctrl.messages.isNotEmpty && ctrl.messages.last.isStreaming
+        ? ctrl.messages.length - 1
+        : ctrl.messages.length;
+    if (ctrl.messages.isNotEmpty && ctrl.messages.last.isStreaming) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scrollCtrl.hasClients || !_shouldAutoScroll) return;
+        final pos = _scrollCtrl.position;
+        if (pos.pixels != pos.maxScrollExtent) {
+          _scrollCtrl.jumpTo(pos.maxScrollExtent);
+          _lastScrollPixels = _scrollCtrl.position.pixels;
+        }
+      });
+    }
     _assistantRevealCtrl = AnimationController.unbounded(
       vsync: this,
       value: 1.0,
@@ -278,16 +296,30 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }
 
     if ((convChanged || becameNonEmpty) && !nowEmpty) {
-      // Bottom-anchored ListView (reverse: true): offset 0.0 is the bottom.
-      // Reset synchronously before the new history lays out so Frame 1 paints
-      // from the bottom with the entrance reveal starting at 0.0 (no flash/jump).
+      // Anchor static history above the bottom edge (before sliver, reversed)
+      // and place any live streaming message in the forward-growing after sliver
+      // so growth never shifts the viewport when the user unsticks and scrolls up.
+      _chatAnchorIndex =
+          msgs.isNotEmpty && msgs.last.isStreaming ? msgs.length - 1 : msgs.length;
       if (_scrollCtrl.hasClients && _scrollCtrl.offset != 0.0) {
         _scrollCtrl.jumpTo(0.0);
       }
       _lastScrollPixels = 0.0;
+      _lastAutoScrollTarget = null;
+      _programmaticScrollInFlight = false;
       _shouldAutoScroll = true;
       if (_showScrollToBottom) {
         setState(() => _showScrollToBottom = false);
+      }
+      if (msgs.isNotEmpty && msgs.last.isStreaming) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scrollCtrl.hasClients || !_shouldAutoScroll) return;
+          final pos = _scrollCtrl.position;
+          if (pos.pixels != pos.maxScrollExtent) {
+            _scrollCtrl.jumpTo(pos.maxScrollExtent);
+            _lastScrollPixels = _scrollCtrl.position.pixels;
+          }
+        });
       }
       _messageRevealCtrl.stop();
       _messageRevealCtrl.value = 0.0;
@@ -314,16 +346,34 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         if (!mounted || !_scrollCtrl.hasClients || !_shouldAutoScroll) return;
         if (_scrollCtrl.isWheelScrolling) return;
         final pos = _scrollCtrl.position;
-        if (pos.pixels > 0.0 && _scrollCtrl.effectivePixels <= 80.0) {
-          if (appendedNew) {
-            _scrollCtrl.animateTo(
-              0.0,
-              duration: const Duration(milliseconds: 220),
-              curve: EnsembleSprings.appleEase,
-            );
-          } else {
-            _scrollCtrl.jumpTo(0.0);
+        final distanceFromBottom =
+            (pos.maxScrollExtent - pos.pixels).clamp(0.0, double.infinity);
+        final effectiveDist =
+            (pos.maxScrollExtent - _scrollCtrl.effectivePixels)
+                .clamp(0.0, double.infinity);
+        if (distanceFromBottom > 0.5 && effectiveDist <= 120.0) {
+          final target = pos.maxScrollExtent;
+          if (_lastAutoScrollTarget != null &&
+              (_lastAutoScrollTarget! - target).abs() < 1.0 &&
+              _programmaticScrollInFlight) {
+            return;
           }
+          _lastAutoScrollTarget = target;
+          _programmaticScrollInFlight = true;
+          final dur = appendedNew
+              ? const Duration(milliseconds: 220)
+              : const Duration(milliseconds: 140);
+          _scrollCtrl
+              .animateTo(
+                target,
+                duration: dur,
+                curve: EnsembleSprings.appleEase,
+              )
+              .whenComplete(() {
+            if (_lastAutoScrollTarget == target) {
+              _programmaticScrollInFlight = false;
+            }
+          });
         }
       });
     }
@@ -333,22 +383,29 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (!_scrollCtrl.hasClients) return;
     final pos = _scrollCtrl.position;
     final wheelTarget = _scrollCtrl.activeWheelTarget;
-    final movingAwayFromBottom =
-        pos.userScrollDirection == ScrollDirection.reverse ||
-        (wheelTarget != null && wheelTarget > _lastScrollPixels + 0.5) ||
-        pos.pixels > _lastScrollPixels + 0.5;
+    final distanceFromBottom =
+        (pos.maxScrollExtent - pos.pixels).clamp(0.0, double.infinity);
+    final effectiveDist = (pos.maxScrollExtent - _scrollCtrl.effectivePixels)
+        .clamp(0.0, double.infinity);
+    final movingUpAwayFromBottom =
+        pos.userScrollDirection == ScrollDirection.forward ||
+            (wheelTarget != null && wheelTarget < _lastScrollPixels - 0.5) ||
+            pos.pixels < _lastScrollPixels - 0.5;
     _lastScrollPixels = pos.pixels;
 
-    if (movingAwayFromBottom) {
+    if (movingUpAwayFromBottom) {
       _shouldAutoScroll = false;
-    } else if (pos.pixels <= 2.0) {
+      _programmaticScrollInFlight = false;
+      _lastAutoScrollTarget = null;
+    } else if (distanceFromBottom <= 2.0) {
       _shouldAutoScroll = true;
-    } else if (pos.userScrollDirection == ScrollDirection.forward &&
-        _scrollCtrl.effectivePixels <= 80.0) {
+    } else if (pos.userScrollDirection == ScrollDirection.reverse &&
+        effectiveDist <= 80.0) {
       _shouldAutoScroll = true;
     }
 
-    final show = pos.pixels > 80 && pos.maxScrollExtent > 120;
+    final totalExtent = pos.maxScrollExtent - pos.minScrollExtent;
+    final show = distanceFromBottom > 80.0 && totalExtent > 120.0;
     if (show != _showScrollToBottom) {
       setState(() => _showScrollToBottom = show);
     }
@@ -358,11 +415,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (!_scrollCtrl.hasClients) return;
     _shouldAutoScroll = true;
     setState(() => _showScrollToBottom = false);
-    _scrollCtrl.animateTo(
-      0.0,
-      duration: const Duration(milliseconds: 280),
-      curve: EnsembleSprings.appleEase,
-    );
+    final target = _scrollCtrl.position.maxScrollExtent;
+    _lastAutoScrollTarget = target;
+    _programmaticScrollInFlight = true;
+    _scrollCtrl
+        .animateTo(
+          target,
+          duration: const Duration(milliseconds: 280),
+          curve: EnsembleSprings.appleEase,
+        )
+        .whenComplete(() {
+      if (_lastAutoScrollTarget == target) {
+        _programmaticScrollInFlight = false;
+      }
+    });
   }
 
   void _openWorkspaceFile(String path, {int? line}) {
@@ -1817,122 +1883,181 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                     final modelIcons = {
                                       for (final m in ctrl.models) m.id: m.iconKey,
                                     };
+                                    final anchorIdx =
+                                        _chatAnchorIndex.clamp(0, msgs.length);
+                                    final beforeCount = anchorIdx;
+                                    final afterCount = msgs.length - anchorIdx;
+
+                                    Widget buildMsgItem(ChatMessage msg,
+                                        {double topPad = 0,
+                                        double bottomPad = 0}) {
+                                      final shouldAnimate =
+                                          ctrl.shouldAnimateMessageEntrance(
+                                                  msg.id) &&
+                                              _playedEntranceIds.add(msg.id);
+                                      if (shouldAnimate) {
+                                        ctrl.markMessageEntrancePlayed(msg.id);
+                                      }
+                                      return Padding(
+                                        padding: EdgeInsets.fromLTRB(
+                                            16, topPad, 16, bottomPad),
+                                        child: Center(
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                                maxWidth: 768),
+                                            child: MessageItemView(
+                                              key: ValueKey(msg.id),
+                                              message: msg,
+                                              editRequestNonce:
+                                                  msg.id == _pendingEditMessageId
+                                                      ? _editRequestNonce
+                                                      : 0,
+                                              animateEntrance: shouldAnimate,
+                                              isStreaming: ctrl.isStreaming,
+                                              fileUploadsEnabled: ctrl
+                                                      .authStatus
+                                                      ?.fileUploadsEnabled ??
+                                                  true,
+                                              modelIcon: modelIcons[
+                                                      msg.modelEntryId ??
+                                                          ctrl.selectedModelId] ??
+                                                  ModelIconKey.spark,
+                                              artifacts: ctrl.artifacts,
+                                              activeArtifactId:
+                                                  ctrl.activeArtifactId,
+                                              tasksEnabled: ctrl.authStatus
+                                                      ?.tasksEnabled ??
+                                                  true,
+                                              resolveDownloadUrl: (cid, p) =>
+                                                  ctrl.workspaceDownloadUrl(
+                                                cid,
+                                                p,
+                                                inline: true,
+                                              ),
+                                              fetchBytes: ctrl
+                                                  .downloadAuthenticatedBytes,
+                                              downloadToFile:
+                                                  ctrl.downloadToFile,
+                                              onOpenArtifact: ctrl.openArtifact,
+                                              onOpenWorkspaceFile:
+                                                  _openWorkspaceFile,
+                                              onResolvePermission: (reqId,
+                                                      {optionId,
+                                                      cancelled = false}) =>
+                                                  ctrl.resolvePermission(
+                                                reqId,
+                                                optionId: optionId,
+                                                cancelled: cancelled,
+                                              ),
+                                              onRegenerate: msg.role ==
+                                                      'assistant'
+                                                  ? () => ctrl
+                                                      .regenerateMessage(msg)
+                                                  : null,
+                                              onEditUserMessageWithAttachments:
+                                                  msg.role == 'user'
+                                                      ? (newText,
+                                                              attachments) =>
+                                                          ctrl.editUserMessage(
+                                                            msg,
+                                                            newText,
+                                                            attachments:
+                                                                attachments,
+                                                          )
+                                                      : null,
+                                              onSwitchVersion:
+                                                  msg.role == 'user'
+                                                      ? (targetId) => ctrl
+                                                          .switchMessageVersion(
+                                                              targetId)
+                                                      : null,
+                                              onUploadAttachment: ({
+                                                required conversationId,
+                                                required filename,
+                                                required mimeType,
+                                                required bytes,
+                                              }) =>
+                                                  ctrl.apiClient
+                                                      .uploadAttachment(
+                                                conversationId: conversationId,
+                                                filename: filename,
+                                                mimeType: mimeType,
+                                                bytes: bytes,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    }
+
                                     return Stack(
                                       children: [
                                         SelectionArea(
-                                          child: ListView.separated(
+                                          child: CustomScrollView(
                                             key: const ValueKey(
                                                 'chat_message_list'),
-                                          controller: _scrollCtrl,
-                                          reverse: true,
-                                          padding: const EdgeInsets.fromLTRB(
-                                              16, 12, 16, 20),
-                                          itemCount: msgs.length,
-                                          separatorBuilder: (_, _) =>
-                                              const SizedBox(height: 22),
-                                          itemBuilder: (_, idx) {
-                                            final msg =
-                                                msgs[msgs.length - 1 - idx];
-                                          final shouldAnimate =
-                                              ctrl.shouldAnimateMessageEntrance(
-                                                      msg.id) &&
-                                                  _playedEntranceIds.add(msg.id);
-                                          if (shouldAnimate) {
-                                            ctrl.markMessageEntrancePlayed(
-                                                msg.id);
-                                          }
-                                          return Center(
-                                            child: ConstrainedBox(
-                                              constraints: const BoxConstraints(
-                                                  maxWidth: 768),
-                                              child: MessageItemView(
-                                                key: ValueKey(msg.id),
-                                                message: msg,
-                                                editRequestNonce:
-                                                    msg.id ==
-                                                            _pendingEditMessageId
-                                                        ? _editRequestNonce
-                                                        : 0,
-                                                animateEntrance: shouldAnimate,
-                                                isStreaming: ctrl.isStreaming,
-                                                fileUploadsEnabled: ctrl
-                                                        .authStatus
-                                                        ?.fileUploadsEnabled ??
-                                                    true,
-                                                modelIcon: modelIcons[
-                                                        msg.modelEntryId ??
-                                                            ctrl.selectedModelId] ??
-                                                    ModelIconKey.spark,
-                                                artifacts: ctrl.artifacts,
-                                                activeArtifactId:
-                                                    ctrl.activeArtifactId,
-                                                tasksEnabled: ctrl.authStatus
-                                                        ?.tasksEnabled ??
-                                                    true,
-                                                resolveDownloadUrl: (cid, p) =>
-                                                    ctrl.workspaceDownloadUrl(
-                                                      cid,
-                                                      p,
-                                                      inline: true,
-                                                    ),
-                                                fetchBytes: ctrl
-                                                    .downloadAuthenticatedBytes,
-                                                downloadToFile:
-                                                    ctrl.downloadToFile,
-                                                onOpenArtifact:
-                                                    ctrl.openArtifact,
-                                                onOpenWorkspaceFile:
-                                                    _openWorkspaceFile,
-                                                onResolvePermission: (reqId,
-                                                        {optionId,
-                                                        cancelled = false}) =>
-                                                    ctrl.resolvePermission(
-                                                  reqId,
-                                                  optionId: optionId,
-                                                  cancelled: cancelled,
+                                            controller: _scrollCtrl,
+                                            anchor: 1.0,
+                                            center: _kChatAnchorKey,
+                                            slivers: [
+                                              if (beforeCount > 0)
+                                                SliverList(
+                                                  delegate:
+                                                      SliverChildBuilderDelegate(
+                                                    (_, idx) {
+                                                      final msgIdx =
+                                                          beforeCount - 1 - idx;
+                                                      final msg = msgs[msgIdx];
+                                                      final isVeryTop =
+                                                          msgIdx == 0;
+                                                      final isLastOverall =
+                                                          msgIdx ==
+                                                              msgs.length - 1;
+                                                      return buildMsgItem(
+                                                        msg,
+                                                        topPad: isVeryTop
+                                                            ? 12
+                                                            : 22,
+                                                        bottomPad: isLastOverall
+                                                            ? 20
+                                                            : 0,
+                                                      );
+                                                    },
+                                                    childCount: beforeCount,
+                                                  ),
                                                 ),
-                                                onRegenerate: msg.role ==
-                                                        'assistant'
-                                                    ? () =>
-                                                        ctrl.regenerateMessage(
-                                                            msg)
-                                                    : null,
-                                                onEditUserMessageWithAttachments:
-                                                    msg.role == 'user'
-                                                        ? (newText,
-                                                                attachments) =>
-                                                            ctrl.editUserMessage(
-                                                              msg,
-                                                              newText,
-                                                              attachments:
-                                                                  attachments,
-                                                            )
-                                                        : null,
-                                                onSwitchVersion: msg.role ==
-                                                        'user'
-                                                    ? (targetId) => ctrl
-                                                        .switchMessageVersion(
-                                                            targetId)
-                                                    : null,
-                                                onUploadAttachment: ({
-                                                  required conversationId,
-                                                  required filename,
-                                                  required mimeType,
-                                                  required bytes,
-                                                }) =>
-                                                    ctrl.apiClient
-                                                        .uploadAttachment(
-                                                  conversationId:
-                                                      conversationId,
-                                                  filename: filename,
-                                                  mimeType: mimeType,
-                                                  bytes: bytes,
-                                                ),
+                                              const SliverToBoxAdapter(
+                                                key: _kChatAnchorKey,
+                                                child: SizedBox.shrink(),
                                               ),
-                                            ),
-                                          );
-                                        },
-                                      ),
+                                              if (afterCount > 0)
+                                                SliverList(
+                                                  delegate:
+                                                      SliverChildBuilderDelegate(
+                                                    (_, idx) {
+                                                      final msgIdx =
+                                                          anchorIdx + idx;
+                                                      final msg = msgs[msgIdx];
+                                                      final isVeryTop =
+                                                          msgIdx == 0;
+                                                      final isLastOverall =
+                                                          msgIdx ==
+                                                              msgs.length - 1;
+                                                      return buildMsgItem(
+                                                        msg,
+                                                        topPad: isVeryTop
+                                                            ? 12
+                                                            : 22,
+                                                        bottomPad: isLastOverall
+                                                            ? 20
+                                                            : 0,
+                                                      );
+                                                    },
+                                                    childCount: afterCount,
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
                                         ),
                                       if (_showScrollToBottom)
                                         Positioned(
