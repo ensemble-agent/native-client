@@ -62,43 +62,29 @@ class UpdateBanner extends StatelessWidget {
             ? const Color(0xFFF59E0B)
             : EnsembleTokens.cyan;
 
-    final title = state.isRollback
-        ? switch (state.stage) {
-            UpdateStage.downloading => 'Downloading stable $tag',
-            UpdateStage.verifying => 'Verifying stable $tag',
-            UpdateStage.readyToInstall => 'Rollback $tag ready',
-            UpdateStage.needsPermission => 'Permission needed for $tag',
-            UpdateStage.installing => 'Rolling back to $tag…',
-            _ => 'Roll back to stable $tag',
-          }
-        : switch (state.stage) {
-            UpdateStage.downloading => 'Downloading Ensemble $tag',
-            UpdateStage.verifying => 'Verifying Ensemble $tag',
-            UpdateStage.readyToInstall => 'Update $tag ready',
-            UpdateStage.needsPermission => 'Permission needed for $tag',
-            UpdateStage.installing => 'Installing $tag…',
-            _ => 'Update $tag available',
-          };
+    final title = switch (state.stage) {
+      UpdateStage.downloading => 'Downloading Ensemble $tag',
+      UpdateStage.verifying => 'Verifying Ensemble $tag',
+      UpdateStage.readyToInstall => 'Update $tag ready',
+      UpdateStage.needsPermission => 'Permission needed for $tag',
+      UpdateStage.installing => 'Installing $tag…',
+      _ => 'Update $tag available',
+    };
 
     final subtitle = switch (state.stage) {
       UpdateStage.downloading => state.totalBytes > 0
           ? '${(state.progress * 100).round()}% · ${_formatBytes(state.downloadedBytes)} / ${_formatBytes(state.totalBytes)}'
           : '${_formatBytes(state.downloadedBytes)} downloaded',
       UpdateStage.verifying => 'Checking SHA-256 signature…',
-      UpdateStage.readyToInstall => state.isRollback
-          ? 'Stable release verified. Restart to roll back.'
-          : 'Verified from GitHub Releases. Restart to apply.',
+      UpdateStage.readyToInstall =>
+        'Verified from GitHub Releases. Restart to apply.',
       UpdateStage.needsPermission =>
         'Allow "Install unknown apps" for Ensemble to continue.',
-      UpdateStage.installing => state.isRollback
-          ? 'Applying stable release package…'
-          : 'Applying update package…',
+      UpdateStage.installing => 'Applying update package…',
       _ => hasAsset
-          ? (state.isRollback
-              ? 'Ready to download stable release from GitHub Releases.'
-              : release.prerelease
-                  ? 'A test release is available on GitHub Releases.'
-                  : 'A newer version is available on GitHub Releases.')
+          ? (release.prerelease
+              ? 'A test release is available on GitHub Releases.'
+              : 'A newer version is available on GitHub Releases.')
           : 'Open GitHub Releases to download this version.',
     };
 

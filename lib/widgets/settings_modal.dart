@@ -3277,25 +3277,18 @@ class _UpdatesCard extends StatelessWidget {
     final ver = s.currentVersion.isNotEmpty ? 'v${s.currentVersion}' : 'Current';
     final checked = _formatLastChecked(s.lastCheckedAt);
     final relTag = s.release?.tagName;
-    final prefix = s.isRollback ? 'Rollback ' : 'Update ';
     return switch (s.stage) {
-      UpdateStage.checking => s.isRollback
-          ? '$ver · Finding latest stable release…'
-          : '$ver · Checking GitHub Releases…',
+      UpdateStage.checking => '$ver · Checking GitHub Releases…',
       UpdateStage.upToDate => '$ver · Up to date · $checked',
-      UpdateStage.available => '$ver · $prefix$relTag available',
+      UpdateStage.available => '$ver · Update $relTag available',
       UpdateStage.downloading => s.totalBytes > 0
           ? 'Downloading $relTag… ${(s.progress * 100).round()}%'
           : 'Downloading $relTag…',
       UpdateStage.verifying => 'Verifying $relTag checksum…',
-      UpdateStage.readyToInstall => s.isRollback
-          ? 'Stable $relTag verified and ready to roll back'
-          : '$relTag verified and ready to install',
+      UpdateStage.readyToInstall => '$relTag verified and ready to install',
       UpdateStage.needsPermission =>
         'Allow "Install unknown apps" to install $relTag',
-      UpdateStage.installing => s.isRollback
-          ? 'Rolling back to $relTag…'
-          : 'Installing $relTag…',
+      UpdateStage.installing => 'Installing $relTag…',
       UpdateStage.error => s.errorMessage ?? 'Update check failed',
       UpdateStage.idle => '$ver · $checked',
     };
@@ -3317,7 +3310,6 @@ class _UpdatesCard extends StatelessWidget {
         final needsPerm = s.stage == UpdateStage.needsPermission;
         final hasAvailableAsset =
             s.stage == UpdateStage.available && s.asset != null;
-        final showRollback = s.isOnPrerelease || s.testUpdatesEnabled;
 
         final btnShape = RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8),
@@ -3419,31 +3411,6 @@ class _UpdatesCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (showRollback)
-                  SizedBox(
-                    height: 32,
-                    child: OutlinedButton.icon(
-                      key: const ValueKey('rollback-stable-button'),
-                      style: OutlinedButton.styleFrom(
-                        shape: btnShape,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        minimumSize: Size.zero,
-                        side: const BorderSide(color: Color(0x4DF59E0B)),
-                      ),
-                      onPressed: isBusy
-                          ? null
-                          : () => unawaited(updater.rollbackToStable()),
-                      icon: const Icon(
-                        LucideIcons.rotateCcw,
-                        size: 13.5,
-                        color: Color(0xFFF59E0B),
-                      ),
-                      label: Text(
-                        'Roll back to stable',
-                        style: TextStyle(fontSize: 12.5, color: t.text),
-                      ),
-                    ),
-                  ),
                 if (isReady)
                   SizedBox(
                     height: 32,

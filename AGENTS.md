@@ -10,8 +10,7 @@
   1. Ask the user **which platforms** to build (e.g., Android ARM64, Linux x86_64/arm64, Windows, macOS).
   2. Build the release artifacts **locally on the machine** (do not wait on GitHub Actions CI to build test releases).
   3. Push the `test` branch manually and publish a **GitHub prerelease** (e.g., `vX.Y.Z-test.N` with `--prerelease`) including the selected platform artifacts and `SHA256SUMS.txt`, so the app can update directly to it via Settings → Updates → Test releases.
-  4. Users can return to the latest stable version via the **Roll back to stable** button in Settings → Updates (note: Android blocks in-place `versionCode` downgrades, so rollback there directs users to uninstall the test build before installing the stable APK).
-  5. Keep `release` and non-prerelease `vX.Y.Z` tags strictly for verified stable releases.
+  4. Keep `release` and non-prerelease `vX.Y.Z` tags strictly for verified stable releases.
 
 ## Unified Design System & Web Parity
 

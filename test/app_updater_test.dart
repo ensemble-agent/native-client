@@ -378,7 +378,7 @@ void main() {
     expect(dismissed, 1);
   });
 
-  group('test releases and rollback', () {
+  group('test releases', () {
     test('discovers prerelease test builds only when testUpdatesEnabled is true', () async {
       final storage = await makeStorage();
       final testRel = GitHubRelease(
@@ -417,81 +417,6 @@ void main() {
       expect(storage.getTestUpdatesEnabled(), isTrue);
       expect(updater.state.stage, UpdateStage.available);
       expect(updater.state.release?.tagName, 'v1.3.28-test.1');
-    });
-
-    test('rollbackToStable downloads older stable release and marks isRollback', () async {
-      final storage = await makeStorage();
-      final tempDir = await Directory.systemTemp.createTemp('ensemble_rollback_');
-      addTearDown(() => tempDir.delete(recursive: true));
-
-      final payload = utf8.encode('stable-bytes');
-      final hash = sha256.convert(payload).toString();
-      final stableRel = makeRelease(tag: 'v1.3.27', sizeBytes: payload.length);
-      var applied = false;
-
-      final updater = AppUpdater(
-        storage: storage,
-        currentVersionProvider: () async => '1.3.28-test.2',
-        fetchLatestStableRelease: (_) async => stableRel,
-        platformSpecProvider: () async => const UpdatePlatformSpec(
-          kind: UpdateInstallKind.linuxAppImage,
-          assetName: 'Ensemble-x86_64.AppImage',
-          arch: 'x86_64',
-        ),
-        stagingDirProvider: (_) async => tempDir,
-        downloadFile: (url, dest, {onProgress}) async {
-          await dest.writeAsBytes(payload);
-        },
-        fetchText: (_) async => '$hash  Ensemble-x86_64.AppImage\n',
-        applyUpdate: (spec, file) async {
-          applied = true;
-          return const UpdateInstallResult(started: true);
-        },
-        exitProcess: (_) {},
-      );
-      addTearDown(updater.dispose);
-
-      await updater.start();
-      expect(updater.state.isOnPrerelease, isTrue);
-
-      await updater.rollbackToStable();
-      expect(applied, isTrue);
-      expect(updater.state.isRollback, isTrue);
-      expect(updater.state.release?.tagName, 'v1.3.27');
-    });
-
-    testWidgets('UpdateBanner renders rollback copy when isRollback is true', (tester) async {
-      final state = AppUpdateState(
-        stage: UpdateStage.readyToInstall,
-        currentVersion: '1.3.28-test.1',
-        isRollback: true,
-        release: makeRelease(tag: 'v1.3.27'),
-        asset: const ReleaseAsset(
-          name: 'Ensemble-x86_64.AppImage',
-          downloadUrl: 'https://github.com/ensemble-agent/native-client/releases/download/v1.3.27/Ensemble-x86_64.AppImage',
-          sizeBytes: 1024,
-        ),
-        downloadedFilePath: '/tmp/Ensemble-x86_64.AppImage',
-      );
-
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildEnsembleTheme(dark: true),
-          home: Scaffold(
-            body: UpdateBanner(
-              state: state,
-              onDownload: () {},
-              onInstall: () {},
-              onOpenPermissionSettings: () {},
-              onDismiss: () {},
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Rollback v1.3.27 ready'), findsOneWidget);
-      expect(find.text('Stable release verified. Restart to roll back.'), findsOneWidget);
     });
   });
 }
