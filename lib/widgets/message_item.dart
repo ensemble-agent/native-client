@@ -2152,7 +2152,12 @@ class _WorkSectionCardState extends State<_WorkSectionCard>
               ),
             ),
             Container(height: 1, color: t.border),
-            body,
+            ClipRect(
+              child: Material(
+                type: MaterialType.transparency,
+                child: body,
+              ),
+            ),
           ],
         ),
       ),

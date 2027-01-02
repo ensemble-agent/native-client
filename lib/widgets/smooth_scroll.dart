@@ -195,14 +195,24 @@ class SmoothWheelScrollScope extends StatelessWidget {
 }
 
 /// A [ScrollController] whose [ScrollPosition] eases stepped mouse-wheel
-/// [PointerScrollEvent]s with a single persistent critically damped exponential
-/// glide per spin (`τ = 55 ms`), leaving trackpad / touch scrolling untouched.
+/// [PointerScrollEvent]s with a critically damped mass-spring-damper (MSD)
+/// glide modeled after Zen Browser / Firefox Gecko smooth scrolling, leaving
+/// trackpad / touch scrolling untouched.
 class SmoothScrollController extends ScrollController {
   SmoothScrollController({
     super.initialScrollOffset = 0.0,
     super.keepScrollOffset = true,
     super.debugLabel,
+    this.beforeSliverKey,
+    this.afterSliverKey,
   });
+
+  /// Optional sliver keys for an `anchor: 1.0` bidirectional chat scroll view.
+  /// When provided, `minScrollExtent` is clamped to the exact top of the
+  /// first message (or locked to `maxScrollExtent` when content fits in the
+  /// viewport) so users cannot scroll upward into empty space above the chat.
+  final GlobalKey? beforeSliverKey;
+  final GlobalKey? afterSliverKey;
 
   /// Target offset of an in-flight mouse-wheel glide, or `null` when idle.
   double? get activeWheelTarget {
@@ -258,6 +268,8 @@ class SmoothScrollController extends ScrollController {
       keepScrollOffset: keepScrollOffset,
       oldPosition: oldPosition,
       debugLabel: debugLabel,
+      beforeSliverKey: beforeSliverKey,
+      afterSliverKey: afterSliverKey,
     );
   }
 }
@@ -270,7 +282,36 @@ class _SmoothScrollPosition extends ScrollPositionWithSingleContext {
     super.keepScrollOffset,
     super.oldPosition,
     super.debugLabel,
+    this.beforeSliverKey,
+    this.afterSliverKey,
   });
+
+  final GlobalKey? beforeSliverKey;
+  final GlobalKey? afterSliverKey;
+
+  @override
+  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    if ((beforeSliverKey != null || afterSliverKey != null) &&
+        hasViewportDimension) {
+      final beforeSliver = beforeSliverKey?.currentContext?.findRenderObject();
+      final afterSliver = afterSliverKey?.currentContext?.findRenderObject();
+      final beforeExtent =
+          beforeSliver is RenderSliver ? (beforeSliver.geometry?.scrollExtent ?? 0.0) : 0.0;
+      final afterExtent =
+          afterSliver is RenderSliver ? (afterSliver.geometry?.scrollExtent ?? 0.0) : 0.0;
+      final totalExtent = beforeExtent + afterExtent;
+      final vp = viewportDimension;
+      final double clampedMin;
+      if (totalExtent <= vp) {
+        clampedMin = maxScrollExtent;
+      } else {
+        final exactMin = vp - beforeExtent;
+        clampedMin = math.max(minScrollExtent, math.min(exactMin, maxScrollExtent));
+      }
+      return super.applyContentDimensions(clampedMin, maxScrollExtent);
+    }
+    return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+  }
 
   bool get isWheelScrolling => activity is _SmoothWheelScrollActivity;
 
@@ -338,10 +379,14 @@ class _SmoothWheelScrollActivity extends ScrollActivity {
     _ticker = vsync.createTicker(_onTick)..start();
   }
 
-  /// Exponential smoothing time constant (`τ ≈ 28 ms`): frame-rate independent,
-  /// snappy response with zero overshoot, settles cleanly regardless of Hz.
-  static const double _tauSeconds = 0.028;
-  static const double _settleTolerancePx = 0.5;
+  /// Critically damped mass-spring-damper (MSD) physics modeled after
+  /// Zen Browser / Firefox Gecko (`general.smoothScroll.msdPhysics`):
+  /// zero overshoot, responsive first frame, continuous velocity blending across
+  /// rapid wheel spins, and a silky ~260 ms settle independent of refresh rate.
+  static const double _omega = 18.0; // natural angular frequency (rad/s)
+  static const double _maxSubStepSeconds = 0.004;
+  static const double _settlePositionTolPx = 0.35;
+  static const double _settleVelocityTolPxPerSec = 4.0;
 
   late final Ticker _ticker;
   late double _targetPixels;
@@ -393,21 +438,29 @@ class _SmoothWheelScrollActivity extends ScrollActivity {
     final dt = ((elapsed - prevElapsed).inMicroseconds / 1e6).clamp(0.0, 0.05);
     if (dt <= 0.0) return;
 
-    final current = _pos.pixels;
-    final diff = _targetPixels - current;
-    if (diff.abs() <= _settleTolerancePx) {
-      _pos.setPixels(_targetPixels);
+    var pos = _pos.pixels;
+    var vel = _velocity;
+    final target = _targetPixels;
+    var remaining = dt;
+    while (remaining > 0.0) {
+      final h = remaining > _maxSubStepSeconds ? _maxSubStepSeconds : remaining;
+      remaining -= h;
+      // Critically damped spring: a = ω² * (target - x) - 2ω * v
+      final accel = (_omega * _omega) * (target - pos) - (2.0 * _omega) * vel;
+      vel += accel * h;
+      pos += vel * h;
+    }
+    _velocity = vel;
+
+    if ((target - pos).abs() <= _settlePositionTolPx &&
+        vel.abs() <= _settleVelocityTolPxPerSec) {
+      _pos.setPixels(target);
       _velocity = 0.0;
       _finish();
       return;
     }
 
-    final alpha = 1.0 - math.exp(-dt / _tauSeconds);
-    final step = diff * alpha;
-    final nextPixels = current + step;
-    _velocity = step / dt;
-
-    final overscroll = _pos.setPixels(nextPixels);
+    final overscroll = _pos.setPixels(pos);
     if (overscroll.abs() > precisionErrorTolerance) {
       // minScrollExtent (0.0) is always exact.
       if (overscroll < 0.0 && _pos.pixels <= _pos.minScrollExtent) {

@@ -43,7 +43,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _didInitLayout = false;
   bool _showScrollToBottom = false;
   bool _shouldAutoScroll = true;
-  final SmoothScrollController _scrollCtrl = SmoothScrollController();
+  final GlobalKey _chatBeforeSliverKey = GlobalKey();
+  final GlobalKey _chatAfterSliverKey = GlobalKey();
+  late final SmoothScrollController _scrollCtrl = SmoothScrollController(
+    beforeSliverKey: _chatBeforeSliverKey,
+    afterSliverKey: _chatAfterSliverKey,
+  );
   final FocusNode _composerFocusNode = FocusNode();
   final GlobalKey<ModelPickerTriggerState> _modelPickerKey =
       GlobalKey<ModelPickerTriggerState>();
@@ -969,10 +974,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         );
       },
     );
-
-    final screenW = MediaQuery.sizeOf(context).width;
-    final chatMaxWidth =
-        screenW >= 1200 ? (screenW * 0.68).clamp(768.0, 1040.0) : 768.0;
 
     final composerArea = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1907,8 +1908,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                             16, topPad, 16, bottomPad),
                                         child: Center(
                                           child: ConstrainedBox(
-                                            constraints: BoxConstraints(
-                                                maxWidth: chatMaxWidth),
+                                            constraints: const BoxConstraints(
+                                                maxWidth: 768),
                                             child: MessageItemView(
                                               key: ValueKey(msg.id),
                                               message: msg,
@@ -2006,6 +2007,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                             slivers: [
                                               if (beforeCount > 0)
                                                 SliverList(
+                                                  key: _chatBeforeSliverKey,
                                                   delegate:
                                                       SliverChildBuilderDelegate(
                                                     (_, idx) {
@@ -2036,6 +2038,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                               ),
                                               if (afterCount > 0)
                                                 SliverList(
+                                                  key: _chatAfterSliverKey,
                                                   delegate:
                                                       SliverChildBuilderDelegate(
                                                     (_, idx) {
@@ -2832,13 +2835,10 @@ class _StarterChipsRow extends StatelessWidget {
       );
     }
 
-    final screenW = MediaQuery.sizeOf(context).width;
-    final maxW =
-        screenW >= 1200 ? (screenW * 0.68).clamp(768.0, 1040.0) : 768.0;
     return Center(
       heightFactor: 1.0,
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxW),
+        constraints: const BoxConstraints(maxWidth: 768),
         child: Wrap(
           alignment: WrapAlignment.center,
           spacing: 8,

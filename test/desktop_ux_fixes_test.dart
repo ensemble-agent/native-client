@@ -404,4 +404,99 @@ void main() {
     expect(find.byType(BottomSheet), findsNothing);
     expect(tester.takeException(), isNull);
   }, variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.linux}));
+
+  testWidgets(
+      'SmoothScrollController clamps anchor: 1.0 chat so user cannot scroll above message 0',
+      (tester) async {
+    final beforeKey = GlobalKey();
+    final afterKey = GlobalKey();
+    const anchorKey = ValueKey<String>('test_anchor');
+    final ctrl = SmoothScrollController(
+      beforeSliverKey: beforeKey,
+      afterSliverKey: afterKey,
+    );
+    addTearDown(ctrl.dispose);
+
+    // Short chat (total 350 < viewport 600): scroll range must be 0.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: Scaffold(
+          body: SizedBox(
+            width: 600,
+            height: 600,
+            child: CustomScrollView(
+              controller: ctrl,
+              anchor: 1.0,
+              center: anchorKey,
+              slivers: [
+                SliverList(
+                  key: beforeKey,
+                  delegate: SliverChildListDelegate([
+                    const SizedBox(height: 150),
+                  ]),
+                ),
+                const SliverToBoxAdapter(
+                  key: anchorKey,
+                  child: SizedBox.shrink(),
+                ),
+                SliverList(
+                  key: afterKey,
+                  delegate: SliverChildListDelegate([
+                    const SizedBox(height: 200),
+                  ]),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(ctrl.position.minScrollExtent, closeTo(200.0, 0.5));
+    expect(ctrl.position.maxScrollExtent, closeTo(200.0, 0.5));
+    expect(ctrl.offset, closeTo(200.0, 0.5));
+
+    // Overflowing chat (before 300 + after 500 = 800 > viewport 600):
+    // top clamps cleanly at viewport - before = 300 (zero blank space above).
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildEnsembleTheme(dark: true),
+        home: Scaffold(
+          body: SizedBox(
+            width: 600,
+            height: 600,
+            child: CustomScrollView(
+              controller: ctrl,
+              anchor: 1.0,
+              center: anchorKey,
+              slivers: [
+                SliverList(
+                  key: beforeKey,
+                  delegate: SliverChildListDelegate([
+                    const SizedBox(height: 300),
+                  ]),
+                ),
+                const SliverToBoxAdapter(
+                  key: anchorKey,
+                  child: SizedBox.shrink(),
+                ),
+                SliverList(
+                  key: afterKey,
+                  delegate: SliverChildListDelegate([
+                    const SizedBox(height: 500),
+                  ]),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(ctrl.position.minScrollExtent, closeTo(300.0, 0.5));
+    expect(ctrl.position.maxScrollExtent, closeTo(500.0, 0.5));
+  });
 }
