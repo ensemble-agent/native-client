@@ -233,7 +233,7 @@ class ComposerBox extends StatefulWidget {
   State<ComposerBox> createState() => _ComposerBoxState();
 }
 
-enum _AttachChoice { photoGallery, takePhoto, pickFile }
+enum _AttachChoice { photoGallery, takePhoto, chooseVideo, recordVideo, pickFile }
 
 class _ComposerBoxState extends State<ComposerBox> {
   late final TextEditingController _textCtrl;
@@ -738,6 +738,40 @@ class _ComposerBoxState extends State<ComposerBox> {
           );
         }
         return;
+      case _AttachChoice.chooseVideo:
+        final x = await _imagePicker.pickVideo(source: ImageSource.gallery);
+        if (x != null) {
+          final bytes = await x.readAsBytes();
+          final detected = detectMimeType(x.name);
+          await widget.onAttachBytes(
+            name: x.name.isNotEmpty
+                ? x.name
+                : 'video-${DateTime.now().millisecondsSinceEpoch}.mp4',
+            bytes: bytes,
+            mimeType: (x.mimeType != null && x.mimeType!.isNotEmpty)
+                ? x.mimeType!
+                : (detected.startsWith('video/') ? detected : 'video/mp4'),
+            filePath: x.path,
+          );
+        }
+        return;
+      case _AttachChoice.recordVideo:
+        final x = await _imagePicker.pickVideo(source: ImageSource.camera);
+        if (x != null) {
+          final bytes = await x.readAsBytes();
+          final detected = detectMimeType(x.name);
+          await widget.onAttachBytes(
+            name: x.name.isNotEmpty
+                ? x.name
+                : 'video-${DateTime.now().millisecondsSinceEpoch}.mp4',
+            bytes: bytes,
+            mimeType: (x.mimeType != null && x.mimeType!.isNotEmpty)
+                ? x.mimeType!
+                : (detected.startsWith('video/') ? detected : 'video/mp4'),
+            filePath: x.path,
+          );
+        }
+        return;
       case _AttachChoice.pickFile:
         final files = await openFiles();
         for (final f in files) {
@@ -1182,16 +1216,29 @@ class _ComposerBoxState extends State<ComposerBox> {
                                 description: 'Capture with camera',
                                 icon: LucideIcons.camera,
                               ),
+                            const ThemedSelectOption(
+                              value: _AttachChoice.chooseVideo,
+                              label: 'Choose Video',
+                              description: 'Pick a video from your library',
+                              icon: LucideIcons.film,
+                            ),
+                            if (Platform.isAndroid)
+                              const ThemedSelectOption(
+                                value: _AttachChoice.recordVideo,
+                                label: 'Record Video',
+                                description: 'Capture video with camera',
+                                icon: LucideIcons.video,
+                              ),
                           ],
                           const ThemedSelectOption(
                             value: _AttachChoice.pickFile,
                             label: 'Choose File',
-                            description: 'Attach code, documents, or PDFs',
+                            description: 'Attach videos, code, documents, or PDFs',
                             icon: LucideIcons.filePlus,
                           ),
                         ],
                         triggerBuilder: (_, toggle, isOpen) => Tooltip(
-                          message: 'Attach photo or file',
+                          message: 'Attach photo, video, or file',
                           child: InkWell(
                             key: const ValueKey('composer-attach-toggle'),
                             mouseCursor: SystemMouseCursors.click,
@@ -1612,7 +1659,10 @@ class _PendingAttachmentChip extends StatelessWidget {
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(
-                LucideIcons.fileText,
+                item.mimeType.startsWith('video/') ||
+                        item.attachment?.category == 'video'
+                    ? LucideIcons.film
+                    : LucideIcons.fileText,
                 size: 15,
                 color: t.textSecondary,
               ),
