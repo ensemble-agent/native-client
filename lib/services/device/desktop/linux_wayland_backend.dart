@@ -446,16 +446,27 @@ class LinuxWaylandBackend {
         '${Directory.systemTemp.path}/ensemble-wayland-capture-$stamp.png';
     final tmpFile = File(tmpPath);
 
-    final strategies = <({String label, String exeName, List<String> args})>[
+    final strategies = <({
+      String label,
+      String exeName,
+      List<String> args,
+      Duration timeout,
+    })>[
       (
         label: 'spectacle',
         exeName: 'spectacle',
         args: ['-b', '-n', '-f', '-o', tmpPath],
+        timeout: const Duration(seconds: 8),
       ),
       (
-        label: 'gnome-screenshot',
-        exeName: 'gnome-screenshot',
-        args: ['-f', tmpPath],
+        label: 'xdg-portal',
+        exeName: 'python3',
+        args: [
+          '-c',
+          _xdgPortalScreenshotPython,
+          tmpPath,
+        ],
+        timeout: const Duration(seconds: 20),
       ),
       (
         label: 'gnome-shell-dbus',
@@ -473,15 +484,13 @@ class LinuxWaylandBackend {
           'false',
           tmpPath,
         ],
+        timeout: const Duration(seconds: 5),
       ),
       (
-        label: 'xdg-portal',
-        exeName: 'python3',
-        args: [
-          '-c',
-          _xdgPortalScreenshotPython,
-          tmpPath,
-        ],
+        label: 'gnome-screenshot',
+        exeName: 'gnome-screenshot',
+        args: ['-f', tmpPath],
+        timeout: const Duration(seconds: 5),
       ),
     ];
 
@@ -498,12 +507,20 @@ class LinuxWaylandBackend {
           }
         } catch (_) {}
 
-        final res = await runProcess(
-          exe,
-          strat.args,
-          timeout: const Duration(seconds: 20),
-          cancel: cancel,
-        );
+        ProcessRunResult res;
+        try {
+          res = await runProcess(
+            exe,
+            strat.args,
+            timeout: strat.timeout,
+            cancel: cancel,
+          );
+        } on DesktopCancelledException {
+          rethrow;
+        } catch (e) {
+          failures.add('${strat.label} failed: $e');
+          continue;
+        }
         if (res.exitCode != 0) {
           final stderr = res.stderr.trim();
           failures.add(

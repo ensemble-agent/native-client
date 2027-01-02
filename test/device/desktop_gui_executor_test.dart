@@ -1268,6 +1268,77 @@ void main() {
     });
 
     test(
+        'Wayland screen_capture prefers xdg-portal over gnome-screenshot and survives strategy timeouts',
+        () async {
+      final fakeJpeg = _buildMinimalJpeg(width: 1024, height: 768);
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, args) async {
+          if (method == 'reencodeJpeg') {
+            return <Object?, Object?>{
+              'bytes': fakeJpeg,
+              'width': 1024,
+              'height': 768,
+            };
+          }
+          return null;
+        };
+      final calls = <String>[];
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        channelClient: channel,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            (exe == 'grim' || exe == 'python3' || exe == 'gnome-screenshot')
+                ? '/usr/bin/$exe'
+                : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          calls.add(exe);
+          if (exe == '/usr/bin/grim') {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: "compositor doesn't support the screen capture protocol",
+            );
+          }
+          if (exe == '/usr/bin/python3') {
+            throw TimeoutException('xdg-portal timed out');
+          }
+          if (exe == '/usr/bin/gnome-screenshot') {
+            final outIdx = args.indexOf('-f');
+            await File(args[outIdx + 1]).writeAsBytes(fakeJpeg);
+            return ProcessRunResult(
+              exitCode: 0,
+              stdoutBytes: Uint8List(0),
+              stderr: '',
+            );
+          }
+          return ProcessRunResult(
+            exitCode: 1,
+            stdoutBytes: Uint8List(0),
+            stderr: 'unexpected',
+          );
+        },
+      );
+
+      final res = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wayland-timeout-fallback',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+          args: {},
+        ),
+        _testContext(),
+      );
+      expect(res.ok, isTrue, reason: res.error?.message);
+      expect(calls, [
+        '/usr/bin/grim',
+        '/usr/bin/python3',
+        '/usr/bin/gnome-screenshot',
+      ]);
+    });
+
+    test(
         'Wayland input_type and input_key fall back from wtype to ydotool on unsupported virtual keyboard protocol',
         () async {
       final calls = <List<String>>[];
