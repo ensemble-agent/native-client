@@ -23,8 +23,11 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
 import dev.ensemble.ensemble_client.device.AppManager
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.LinkedBlockingQueue
@@ -44,6 +47,8 @@ class MainActivity : FlutterActivity() {
     private var hookedSurfaceView: SurfaceView? = null
     private var requestedRefreshRate: Float = 0f
     private var roleRequestStartedAtMs: Long = 0L
+    private val insetSyncHandler = Handler(Looper.getMainLooper())
+    private val insetSyncRunnable = Runnable { syncWindowInsets() }
 
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
@@ -249,11 +254,76 @@ class MainActivity : FlutterActivity() {
         EnsembleApplication.deviceChannelHandler(applicationContext).onActivityResumed(this)
         enableHighRefreshRate()
         hookFlutterSurfaceView()
+        scheduleWindowInsetsSync()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            scheduleWindowInsetsSync()
+        }
     }
 
     override fun onPause() {
+        insetSyncHandler.removeCallbacks(insetSyncRunnable)
+        if (isFinishing) {
+            clearStaleKeyboardIfFinishing()
+        }
         EnsembleApplication.deviceChannelHandler(applicationContext).onActivityPaused(this)
         super.onPause()
+    }
+
+    private fun scheduleWindowInsetsSync() {
+        insetSyncHandler.removeCallbacks(insetSyncRunnable)
+        syncWindowInsets()
+        insetSyncHandler.postDelayed(insetSyncRunnable, 150L)
+    }
+
+    private fun syncWindowInsets() {
+        val decor = window?.decorView ?: return
+        try {
+            decor.requestApplyInsets()
+            val rootInsets = decor.rootWindowInsets ?: return
+            val imeVisible = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                rootInsets.isVisible(WindowInsets.Type.ime())
+            } else {
+                false
+            }
+            val flutterView = findFlutterView(decor)
+            if (flutterView != null) {
+                flutterView.requestApplyInsets()
+                if (!imeVisible) {
+                    flutterView.dispatchApplyWindowInsets(rootInsets)
+                }
+            } else if (!imeVisible) {
+                decor.dispatchApplyWindowInsets(rootInsets)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun clearStaleKeyboardIfFinishing() {
+        val decor = window?.decorView ?: return
+        try {
+            val imm = getSystemService(InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(decor.windowToken, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                decor.windowInsetsController?.hide(WindowInsets.Type.ime())
+            }
+            decor.rootWindowInsets?.let { insets ->
+                findFlutterView(decor)?.dispatchApplyWindowInsets(insets)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun findFlutterView(view: View): FlutterView? {
+        if (view is FlutterView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                val found = findFlutterView(view.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
     }
 
     private fun resolveActiveDisplay(): Display? {
@@ -573,6 +643,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        insetSyncHandler.removeCallbacks(insetSyncRunnable)
         EnsembleApplication.deviceChannelHandler(applicationContext).clearActivity(this)
         val dm = getSystemService(DisplayManager::class.java)
         val listener = displayListener
