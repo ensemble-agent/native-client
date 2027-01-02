@@ -195,6 +195,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
   bool _focused = false;
   int _activeBlockIdx = 0;
   bool _isCurrentlySplit = false;
+  String _lastText = '';
   bool _selectAllExpanded = false;
   bool _syncing = false;
   int _ignoreBlurUntilMs = 0;
@@ -206,6 +207,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
   void initState() {
     super.initState();
     _focused = widget.focusNode.hasFocus;
+    _lastText = widget.controller.text;
     widget.controller.addListener(_onParentControllerChanged);
     widget.focusNode.addListener(_onFocusChanged);
     _syncActiveBlockFromParent();
@@ -279,8 +281,17 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
   void _onParentControllerChanged() {
     if (_syncing || !mounted) return;
     final value = widget.controller.text;
-    final blocks = splitIntoMarkdownBlocks(value);
+    final textChanged = value != _lastText;
+    _lastText = value;
     final sel = widget.controller.selection;
+
+    // Pure selection changes (e.g., Ctrl+A, Shift+Arrow, drag selection) must
+    // never split blocks or collapse the user's active selection.
+    if (!textChanged && sel.isValid && !sel.isCollapsed) {
+      return;
+    }
+
+    final blocks = splitIntoMarkdownBlocks(value);
     final prevIdx = _activeBlockIdx;
     final nextIdx = sel.isValid
         ? blockIndexForOffset(blocks, sel.baseOffset)
@@ -420,6 +431,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
   }
 
   void _handleUnifiedChanged(String nextValue) {
+    _lastText = nextValue;
     if (_selectAllExpanded) {
       _selectAllExpanded = false;
     }
@@ -474,6 +486,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
 
     _syncing = true;
     try {
+      _lastText = nextFull;
       widget.controller.value = TextEditingValue(
         text: nextFull,
         selection: TextSelection.collapsed(offset: fullCursor),
@@ -510,6 +523,12 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
   void _expandSelectAll() {
     final len = widget.controller.text.length;
     _guardRemountBlur();
+    _syncing = true;
+    try {
+      widget.controller.selection = TextSelection(baseOffset: 0, extentOffset: len);
+    } finally {
+      _syncing = false;
+    }
     setState(() {
       _selectAllExpanded = true;
       _focused = true;
@@ -537,6 +556,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
     _guardRemountBlur();
     _syncing = true;
     try {
+      _lastText = nextFull;
       widget.controller.value = TextEditingValue(
         text: nextFull,
         selection: TextSelection.collapsed(offset: mergeOffset),

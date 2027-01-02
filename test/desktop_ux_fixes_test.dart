@@ -217,8 +217,67 @@ void main() {
       splitEditable.textEditingValue.selection,
       const TextSelection.collapsed(offset: 0),
     );
+
+    // Ctrl+A right after Shift+Enter selects the entire prompt without collapsing.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+
+    final selectedEditable =
+        tester.state<EditableTextState>(find.byType(EditableText));
+    expect(selectedEditable.textEditingValue.text, '**hello\n world**');
+    expect(selectedEditable.textEditingValue.selection.start, 0);
+    expect(selectedEditable.textEditingValue.selection.end, '**hello\n world**'.length);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'Ctrl+A keeps full selection in unified multi-line markdown (plain line + bold line)',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final focusNode = FocusNode();
+    addTearDown(focusNode.dispose);
+    String latestInput = '';
+
+    await tester.pumpWidget(
+      _wrapComposer(
+        input: latestInput,
+        focusNode: focusNode,
+        onInputChanged: (v) => latestInput = v,
+        onSend: (_, {String deliveryMode = 'steer'}) {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+
+    const text = 'hello\n**world**';
+    final editable = tester.state<EditableTextState>(find.byType(EditableText));
+    editable.updateEditingValue(
+      TextEditingValue(
+        text: text,
+        selection: const TextSelection.collapsed(offset: text.length),
+      ),
+    );
+    await tester.pump();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+
+    final after = tester.state<EditableTextState>(find.byType(EditableText));
+    expect(after.textEditingValue.text, text);
+    expect(after.textEditingValue.selection.start, 0);
+    expect(after.textEditingValue.selection.end, text.length);
+    expect(tester.takeException(), isNull);
+  }, variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.linux}));
 
   testWidgets(
       'SettingsModal scales up on desktop and hides tab bar scrollbar on narrow desktop',
