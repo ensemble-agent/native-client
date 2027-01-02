@@ -7,6 +7,7 @@ import 'package:ensemble_client/services/device/desktop/coordinate_mapper.dart';
 import 'package:ensemble_client/services/device/desktop/desktop_platform_channel.dart';
 import 'package:ensemble_client/services/device/desktop/jpeg_utils.dart';
 import 'package:ensemble_client/services/device/desktop/key_parser.dart';
+import 'package:ensemble_client/services/device/desktop/linux_portal_backend.dart';
 import 'package:ensemble_client/services/device/desktop/linux_wayland_backend.dart';
 import 'package:ensemble_client/services/device/desktop_gui_executor.dart';
 import 'package:ensemble_client/services/device/device_executor.dart';
@@ -1144,5 +1145,810 @@ void main() {
       },
       skip: Platform.isWindows,
     );
+
+    test(
+        'Wayland screen_capture falls back to spectacle when grim fails with unsupported protocol',
+        () async {
+      final fakePng = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+      final fakeJpeg = _buildMinimalJpeg(width: 1280, height: 720);
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, args) async {
+          if (method == 'reencodeJpeg') {
+            return <Object?, Object?>{
+              'bytes': fakeJpeg,
+              'width': 1280,
+              'height': 720,
+            };
+          }
+          return null;
+        };
+
+      final calls = <List<String>>[];
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        channelClient: channel,
+        environmentLookup: () => const {
+          'XDG_SESSION_TYPE': 'wayland',
+          'WAYLAND_DISPLAY': 'wayland-0',
+        },
+        executableLookup: (exe) async =>
+            (exe == 'grim' || exe == 'spectacle') ? '/usr/bin/$exe' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          calls.add([exe, ...args]);
+          if (exe == '/usr/bin/grim') {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: "compositor doesn't support the screen capture protocol",
+            );
+          }
+          if (exe == '/usr/bin/spectacle') {
+            final outIdx = args.indexOf('-o');
+            expect(outIdx, isNonNegative);
+            await File(args[outIdx + 1]).writeAsBytes(fakePng);
+            return ProcessRunResult(
+              exitCode: 0,
+              stdoutBytes: Uint8List(0),
+              stderr: '',
+            );
+          }
+          return ProcessRunResult(
+            exitCode: 1,
+            stdoutBytes: Uint8List(0),
+            stderr: 'unexpected call',
+          );
+        },
+      );
+
+      final res = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wayland-grim-fallback',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+          args: {'display': 0, 'maxWidth': 1600},
+        ),
+        _testContext(),
+      );
+      expect(res.ok, isTrue, reason: res.error?.message);
+      expect(calls.any((c) => c[0] == '/usr/bin/grim'), isTrue);
+      expect(calls.any((c) => c[0] == '/usr/bin/spectacle'), isTrue);
+      expect(res.meta?['width'], 1280);
+      expect(res.meta?['height'], 720);
+    });
+
+    test(
+        'Wayland screen_capture falls back to gnome-screenshot when grim and spectacle are unavailable',
+        () async {
+      final fakeJpeg = _buildMinimalJpeg(width: 800, height: 600);
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, args) async {
+          if (method == 'reencodeJpeg') {
+            return <Object?, Object?>{
+              'bytes': fakeJpeg,
+              'width': 800,
+              'height': 600,
+            };
+          }
+          return null;
+        };
+      final calls = <String>[];
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        channelClient: channel,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            exe == 'gnome-screenshot' ? '/usr/bin/gnome-screenshot' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          if (exe == '/usr/bin/python3' &&
+              args.contains(LinuxWaylandBackend.gnomeDisplayConfigPython)) {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: 'not gnome',
+            );
+          }
+          calls.add(exe);
+          final outIdx = args.indexOf('-f');
+          await File(args[outIdx + 1]).writeAsBytes(fakeJpeg);
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final capStatus = await exec.capabilityStatus(DeviceCapability.screen);
+      expect(capStatus.state, CapabilityState.granted);
+
+      final res = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wayland-gnome-fallback',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+          args: {},
+        ),
+        _testContext(),
+      );
+      expect(res.ok, isTrue, reason: res.error?.message);
+      expect(calls, ['/usr/bin/gnome-screenshot']);
+    });
+
+    test(
+        'Wayland screen_capture prefers xdg-portal over gnome-screenshot and survives strategy timeouts',
+        () async {
+      final fakeJpeg = _buildMinimalJpeg(width: 1024, height: 768);
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, args) async {
+          if (method == 'reencodeJpeg') {
+            return <Object?, Object?>{
+              'bytes': fakeJpeg,
+              'width': 1024,
+              'height': 768,
+            };
+          }
+          return null;
+        };
+      final calls = <String>[];
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        channelClient: channel,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            (exe == 'grim' || exe == 'python3' || exe == 'gnome-screenshot')
+                ? '/usr/bin/$exe'
+                : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          if (exe == '/usr/bin/python3' &&
+              args.contains(LinuxWaylandBackend.gnomeDisplayConfigPython)) {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: 'not gnome',
+            );
+          }
+          calls.add(exe);
+          if (exe == '/usr/bin/grim') {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: "compositor doesn't support the screen capture protocol",
+            );
+          }
+          if (exe == '/usr/bin/python3') {
+            throw TimeoutException('xdg-portal timed out');
+          }
+          if (exe == '/usr/bin/gnome-screenshot') {
+            final outIdx = args.indexOf('-f');
+            await File(args[outIdx + 1]).writeAsBytes(fakeJpeg);
+            return ProcessRunResult(
+              exitCode: 0,
+              stdoutBytes: Uint8List(0),
+              stderr: '',
+            );
+          }
+          return ProcessRunResult(
+            exitCode: 1,
+            stdoutBytes: Uint8List(0),
+            stderr: 'unexpected',
+          );
+        },
+      );
+
+      final res = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wayland-timeout-fallback',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+          args: {},
+        ),
+        _testContext(),
+      );
+      expect(res.ok, isTrue, reason: res.error?.message);
+      expect(calls, [
+        '/usr/bin/grim',
+        '/usr/bin/python3',
+        '/usr/bin/gnome-screenshot',
+      ]);
+    });
+
+    test(
+        'Wayland input_type and input_key fall back from wtype to ydotool on unsupported virtual keyboard protocol',
+        () async {
+      final calls = <List<String>>[];
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        environmentLookup: () => const {'WAYLAND_DISPLAY': 'wayland-0'},
+        executableLookup: (exe) async =>
+            (exe == 'wtype' || exe == 'ydotool') ? '/usr/bin/$exe' : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          calls.add([exe, ...args]);
+          if (exe == '/usr/bin/wtype') {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: 'Compositor does not support the virtual keyboard protocol',
+            );
+          }
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final typeRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wtype-fallback-type',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_type',
+          args: {'text': 'hello'},
+        ),
+        _testContext(),
+      );
+      expect(typeRes.ok, isTrue, reason: typeRes.error?.message);
+      expect(calls, [
+        ['/usr/bin/wtype', '-'],
+        ['/usr/bin/ydotool', 'type', '--file', '-'],
+      ]);
+
+      calls.clear();
+      final keyRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'wtype-fallback-key',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_key',
+          args: {'keys': 'Ctrl+C'},
+        ),
+        _testContext(),
+      );
+      expect(keyRes.ok, isTrue, reason: keyRes.error?.message);
+      expect(calls.first[0], '/usr/bin/wtype');
+      expect(calls.last, ['/usr/bin/ydotool', 'key', '29:1', '46:1', '46:0', '29:0']);
+    });
+
+    test('LinuxWaylandBackend.listOutputs parses hyprctl and kscreen-doctor JSON',
+        () async {
+      final hypr = LinuxWaylandBackend(
+        findExecutable: (exe) async =>
+            exe == 'hyprctl' ? '/usr/bin/hyprctl' : null,
+        runProcess: (exe, args, {stdinBytes, timeout, cancel}) async =>
+            ProcessRunResult(
+          exitCode: 0,
+          stdoutBytes: utf8.encode(jsonEncode([
+            {
+              'name': 'DP-1',
+              'x': 0,
+              'y': 0,
+              'width': 3840,
+              'height': 2160,
+              'scale': 2.0,
+              'disabled': false,
+            },
+            {
+              'name': 'HDMI-A-1',
+              'x': 1920,
+              'y': 0,
+              'width': 1920,
+              'height': 1080,
+              'scale': 1.0,
+              'disabled': true,
+            },
+          ])),
+          stderr: '',
+        ),
+      );
+      final hyprOutputs = await hypr.listOutputs();
+      expect(hyprOutputs.length, 1);
+      expect(hyprOutputs.first.name, 'DP-1');
+      expect(hyprOutputs.first.width, 1920);
+      expect(hyprOutputs.first.height, 1080);
+
+      final kde = LinuxWaylandBackend(
+        findExecutable: (exe) async =>
+            exe == 'kscreen-doctor' ? '/usr/bin/kscreen-doctor' : null,
+        runProcess: (exe, args, {stdinBytes, timeout, cancel}) async =>
+            ProcessRunResult(
+          exitCode: 0,
+          stdoutBytes: utf8.encode(jsonEncode({
+            'outputs': [
+              {
+                'name': 'eDP-1',
+                'enabled': true,
+                'pos': {'x': 0, 'y': 0},
+                'size': {'width': 2560, 'height': 1600},
+                'scale': 1.25,
+              },
+              {
+                'name': 'DP-2',
+                'enabled': false,
+                'pos': {'x': 2048, 'y': 0},
+                'size': {'width': 1920, 'height': 1080},
+                'scale': 1.0,
+              },
+            ],
+          })),
+          stderr: '',
+        ),
+      );
+      final kdeOutputs = await kde.listOutputs();
+      expect(kdeOutputs.length, 1);
+      expect(kdeOutputs.first.name, 'eDP-1');
+      expect(kdeOutputs.first.width, closeTo(2048.0, 0.1));
+      expect(kdeOutputs.first.height, closeTo(1280.0, 0.1));
+    });
+
+    test('LinuxWaylandBackend.listOutputs parses GNOME DisplayConfig JSON',
+        () async {
+      final gnome = LinuxWaylandBackend(
+        findExecutable: (exe) async =>
+            exe == 'python3' ? '/usr/bin/python3' : null,
+        runProcess: (exe, args, {stdinBytes, timeout, cancel}) async {
+          expect(args, contains(LinuxWaylandBackend.gnomeDisplayConfigPython));
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: utf8.encode(jsonEncode([
+              {
+                'name': 'eDP-1',
+                'x': 0,
+                'y': 0,
+                'width': 1920,
+                'height': 1080,
+                'primary': true,
+              },
+              {
+                'name': 'DP-1',
+                'x': 1920,
+                'y': 0,
+                'width': 1080,
+                'height': 1920,
+                'primary': false,
+              },
+            ])),
+            stderr: '',
+          );
+        },
+      );
+      final outputs = await gnome.listOutputs();
+      expect(outputs.length, 2);
+      expect(outputs.first.name, 'eDP-1');
+      expect(outputs.first.width, 1920);
+      expect(outputs.first.height, 1080);
+      expect(outputs.last.name, 'DP-1');
+      expect(outputs.last.x, 1920);
+    });
+
+    test('GNOME Wayland prefers LinuxPortalBackend and scales capture coords to logical stream size',
+        () async {
+      final fakePortal = _FakePortalBackend(
+        stream: const PortalStreamInfo(
+          nodeId: 42,
+          width: 1920,
+          height: 1080,
+          x: 0,
+          y: 0,
+          devices: 3,
+        ),
+        captureResult: WaylandCaptureResult(
+          bytes: _buildMinimalJpeg(width: 1600, height: 900),
+          width: 1600,
+          height: 900,
+          nativeWidth: 1920,
+          nativeHeight: 1080,
+          originX: 0,
+          originY: 0,
+          display: 0,
+        ),
+      );
+      var waylandFallbackCalled = false;
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        portalBackend: fakePortal,
+        environmentLookup: () => const {
+          'XDG_SESSION_TYPE': 'wayland',
+          'WAYLAND_DISPLAY': 'wayland-0',
+          'XDG_CURRENT_DESKTOP': 'ubuntu:GNOME',
+        },
+        executableLookup: (exe) async => '/usr/bin/$exe',
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          waylandFallbackCalled = true;
+          return ProcessRunResult(
+            exitCode: 1,
+            stdoutBytes: Uint8List(0),
+            stderr: 'should not be called',
+          );
+        },
+      );
+
+      final capRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'portal-cap',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+          args: {'maxWidth': 1600},
+        ),
+        _testContext(),
+      );
+      expect(capRes.ok, isTrue, reason: capRes.error?.message);
+      expect(capRes.meta?['width'], 1600);
+      expect(capRes.meta?['height'], 900);
+      expect(capRes.meta?['scale'], closeTo(1.2, 0.001));
+      expect(waylandFallbackCalled, isFalse);
+
+      final clickRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'portal-click',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_click',
+          args: {'x': 800, 'y': 450, 'button': 'left', 'count': 1},
+        ),
+        _testContext(),
+      );
+      expect(clickRes.ok, isTrue, reason: clickRes.error?.message);
+      expect(fakePortal.lastClick, (
+        x: 960.0,
+        y: 540.0,
+        button: 'left',
+        count: 1,
+      ));
+      expect(waylandFallbackCalled, isFalse);
+
+      final typeRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'portal-type',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_type',
+          args: {'text': 'hello'},
+        ),
+        _testContext(),
+      );
+      expect(typeRes.ok, isTrue);
+      expect(fakePortal.lastTyped, 'hello');
+
+      final keyRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'portal-key',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_key',
+          args: {'keys': 'ctrl+s'},
+        ),
+        _testContext(),
+      );
+      expect(keyRes.ok, isTrue);
+      expect(fakePortal.lastKey?.key, 's');
+      expect(fakePortal.lastKey?.modifiers, [DesktopKeyModifier.ctrl]);
+
+      final scrollRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'portal-scroll',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_scroll',
+          args: {'x': 800, 'y': 450, 'dx': 0, 'dy': 120},
+        ),
+        _testContext(),
+      );
+      expect(scrollRes.ok, isTrue);
+      expect(fakePortal.lastScroll?.x, closeTo(960.0, 0.01));
+      expect(fakePortal.lastScroll?.y, closeTo(540.0, 0.01));
+
+      final dragRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'portal-drag',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_drag',
+          args: {'x1': 100, 'y1': 200, 'x2': 500, 'y2': 600, 'durationMs': 250},
+        ),
+        _testContext(),
+      );
+      expect(dragRes.ok, isTrue);
+      expect(fakePortal.lastDrag?.x1, closeTo(120.0, 0.01));
+      expect(fakePortal.lastDrag?.y1, closeTo(240.0, 0.01));
+      expect(fakePortal.lastDrag?.x2, closeTo(600.0, 0.01));
+      expect(fakePortal.lastDrag?.y2, closeTo(720.0, 0.01));
+    });
+
+    test('GNOME Wayland surfaces portal user cancel without triggering fallback dialogs',
+        () async {
+      final fakePortal = _FakePortalBackend(
+        captureError: const PortalUserCancelledException(),
+      );
+      var fallbackRan = false;
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        portalBackend: fakePortal,
+        environmentLookup: () => const {
+          'XDG_SESSION_TYPE': 'wayland',
+          'WAYLAND_DISPLAY': 'wayland-0',
+          'XDG_CURRENT_DESKTOP': 'GNOME',
+        },
+        executableLookup: (exe) async => '/usr/bin/$exe',
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          fallbackRan = true;
+          return ProcessRunResult(
+            exitCode: 0,
+            stdoutBytes: Uint8List(0),
+            stderr: '',
+          );
+        },
+      );
+
+      final res = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'portal-cancel',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+        ),
+        _testContext(),
+      );
+      expect(res.ok, isFalse);
+      expect(res.error?.message, contains('cancelled'));
+      expect(fallbackRan, isFalse);
+    });
+
+    test('GNOME Wayland falls back to DisplayConfig-scaled ydotool when portal is unavailable',
+        () async {
+      final fakePortal = _FakePortalBackend(
+        captureError: const PortalUnavailableException('no RemoteDesktop'),
+        inputError: const PortalUnavailableException('no RemoteDesktop'),
+      );
+      final fakeJpeg = _buildMinimalJpeg(width: 1600, height: 900);
+      final channel = _FakeDesktopChannel()
+        ..handler = (method, args) async {
+          if (method == 'reencodeJpeg') {
+            return <Object?, Object?>{
+              'bytes': fakeJpeg,
+              'width': 1600,
+              'height': 900,
+            };
+          }
+          return null;
+        };
+      final ydotoolCalls = <List<String>>[];
+      final exec = DesktopGuiExecutor(
+        platformOverride: DesktopHostPlatform.linux,
+        channelClient: channel,
+        portalBackend: fakePortal,
+        environmentLookup: () => const {
+          'XDG_SESSION_TYPE': 'wayland',
+          'WAYLAND_DISPLAY': 'wayland-0',
+          'XDG_CURRENT_DESKTOP': 'GNOME',
+        },
+        executableLookup: (exe) async =>
+            (exe == 'python3' || exe == 'gnome-screenshot' || exe == 'ydotool')
+                ? '/usr/bin/$exe'
+                : null,
+        processRunner: (exe, args, {stdinBytes, timeout, cancel}) async {
+          if (exe == '/usr/bin/python3' &&
+              args.contains(LinuxWaylandBackend.gnomeDisplayConfigPython)) {
+            return ProcessRunResult(
+              exitCode: 0,
+              stdoutBytes: utf8.encode(jsonEncode([
+                {
+                  'name': 'eDP-1',
+                  'x': 0,
+                  'y': 0,
+                  'width': 1920,
+                  'height': 1080,
+                  'primary': true,
+                },
+              ])),
+              stderr: '',
+            );
+          }
+          if (exe == '/usr/bin/python3') {
+            return ProcessRunResult(
+              exitCode: 1,
+              stdoutBytes: Uint8List(0),
+              stderr: 'portal unavailable',
+            );
+          }
+          if (exe == '/usr/bin/gnome-screenshot') {
+            final idx = args.indexOf('-f');
+            await File(args[idx + 1]).writeAsBytes(fakeJpeg);
+            return ProcessRunResult(
+              exitCode: 0,
+              stdoutBytes: Uint8List(0),
+              stderr: '',
+            );
+          }
+          if (exe == '/usr/bin/ydotool') {
+            ydotoolCalls.add(args);
+            return ProcessRunResult(
+              exitCode: 0,
+              stdoutBytes: Uint8List(0),
+              stderr: '',
+            );
+          }
+          return ProcessRunResult(
+            exitCode: 1,
+            stdoutBytes: Uint8List(0),
+            stderr: 'unexpected $exe',
+          );
+        },
+      );
+
+      final capRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'fb-cap',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'screen_capture',
+          args: {'maxWidth': 1600},
+        ),
+        _testContext(),
+      );
+      expect(capRes.ok, isTrue, reason: capRes.error?.message);
+      expect(capRes.meta?['scale'], closeTo(1.2, 0.001));
+
+      final clickRes = await exec.execute(
+        const DeviceToolCall(
+          requestId: 'fb-click',
+          deviceId: 'd1',
+          conversationId: 'c1',
+          tool: 'input_click',
+          args: {'x': 800, 'y': 450},
+        ),
+        _testContext(),
+      );
+      expect(clickRes.ok, isTrue, reason: clickRes.error?.message);
+      expect(
+        ydotoolCalls.first,
+        ['mousemove', '--absolute', '-x', '960', '-y', '540'],
+      );
+    });
+
+    test('Embedded Python portal and DisplayConfig helpers parse cleanly', () {
+      for (final script in [
+        LinuxPortalBackend.portalHelperPython,
+        LinuxWaylandBackend.gnomeDisplayConfigPython,
+      ]) {
+        final tmp = File(
+          '${Directory.systemTemp.path}/ensemble_ast_${DateTime.now().microsecondsSinceEpoch}.py',
+        )..writeAsStringSync(script);
+        try {
+          final check = Process.runSync(
+            'python3',
+            [
+              '-c',
+              'import ast, sys; ast.parse(open(sys.argv[1]).read())',
+              tmp.path,
+            ],
+            stdoutEncoding: utf8,
+            stderrEncoding: utf8,
+          );
+          expect(check.exitCode, 0, reason: '${check.stderr}');
+        } finally {
+          if (tmp.existsSync()) tmp.deleteSync();
+        }
+      }
+    });
   });
+}
+
+class _FakePortalBackend extends LinuxPortalBackend {
+  _FakePortalBackend({
+    this.stream,
+    this.captureResult,
+    this.captureError,
+    this.inputError,
+  }) : super(findExecutable: (_) async => '/usr/bin/python3');
+
+  final PortalStreamInfo? stream;
+  final WaylandCaptureResult? captureResult;
+  final Object? captureError;
+  final Object? inputError;
+
+  bool _active = false;
+  bool _unavailable = false;
+
+  ({double x, double y, String button, int count})? lastClick;
+  ({double x, double y, double dx, double dy})? lastScroll;
+  ({double x1, double y1, double x2, double y2, int durationMs})? lastDrag;
+  String? lastTyped;
+  ParsedKeyChord? lastKey;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  bool get isUnavailable => _unavailable;
+
+  @override
+  PortalStreamInfo? get activeStream => stream;
+
+  @override
+  Future<WaylandCaptureResult?> captureScreen({
+    required int display,
+    required int maxWidth,
+    required int maxBytes,
+    CancellationToken? cancel,
+    String? opId,
+    void Function()? onNativeInvoke,
+  }) async {
+    final err = captureError;
+    if (err != null) {
+      if (err is PortalUnavailableException) _unavailable = true;
+      throw err;
+    }
+    _active = true;
+    return captureResult;
+  }
+
+  @override
+  Future<void> inputClick({
+    required double x,
+    required double y,
+    required String button,
+    required int count,
+    CancellationToken? cancel,
+  }) async {
+    final err = inputError;
+    if (err != null) {
+      if (err is PortalUnavailableException) _unavailable = true;
+      throw err;
+    }
+    _active = true;
+    lastClick = (x: x, y: y, button: button, count: count);
+  }
+
+  @override
+  Future<void> inputScroll({
+    required double x,
+    required double y,
+    required double dx,
+    required double dy,
+    CancellationToken? cancel,
+  }) async {
+    final err = inputError;
+    if (err != null) throw err;
+    _active = true;
+    lastScroll = (x: x, y: y, dx: dx, dy: dy);
+  }
+
+  @override
+  Future<void> inputDrag({
+    required double x1,
+    required double y1,
+    required double x2,
+    required double y2,
+    required int durationMs,
+    CancellationToken? cancel,
+  }) async {
+    final err = inputError;
+    if (err != null) throw err;
+    _active = true;
+    lastDrag = (x1: x1, y1: y1, x2: x2, y2: y2, durationMs: durationMs);
+  }
+
+  @override
+  Future<void> inputType(String text, {CancellationToken? cancel}) async {
+    final err = inputError;
+    if (err != null) throw err;
+    _active = true;
+    lastTyped = text;
+  }
+
+  @override
+  Future<void> inputKey(
+    ParsedKeyChord chord, {
+    CancellationToken? cancel,
+  }) async {
+    final err = inputError;
+    if (err != null) throw err;
+    _active = true;
+    lastKey = chord;
+  }
 }
