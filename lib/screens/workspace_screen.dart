@@ -970,12 +970,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       },
     );
 
+    final screenW = MediaQuery.sizeOf(context).width;
+    final chatMaxWidth =
+        screenW >= 1200 ? (screenW * 0.68).clamp(768.0, 1040.0) : 768.0;
+
     final composerArea = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Center(
         heightFactor: 1.0,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 768),
+          constraints: BoxConstraints(maxWidth: chatMaxWidth),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1903,8 +1907,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                             16, topPad, 16, bottomPad),
                                         child: Center(
                                           child: ConstrainedBox(
-                                            constraints: const BoxConstraints(
-                                                maxWidth: 768),
+                                            constraints: BoxConstraints(
+                                                maxWidth: chatMaxWidth),
                                             child: MessageItemView(
                                               key: ValueKey(msg.id),
                                               message: msg,
@@ -2828,10 +2832,13 @@ class _StarterChipsRow extends StatelessWidget {
       );
     }
 
+    final screenW = MediaQuery.sizeOf(context).width;
+    final maxW =
+        screenW >= 1200 ? (screenW * 0.68).clamp(768.0, 1040.0) : 768.0;
     return Center(
       heightFactor: 1.0,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 768),
+        constraints: BoxConstraints(maxWidth: maxW),
         child: Wrap(
           alignment: WrapAlignment.center,
           spacing: 8,

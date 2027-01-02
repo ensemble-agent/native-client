@@ -948,6 +948,32 @@ class _ComposerBoxState extends State<ComposerBox> {
             bindings: {
               const SingleActivator(
                 LogicalKeyboardKey.enter,
+                shift: true,
+                includeRepeats: false,
+              ): () {
+                if (!Platform.isAndroid) {
+                  insertPromptNewlineInController(
+                    _textCtrl,
+                    markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
+                    onChanged: widget.onInputChanged,
+                  );
+                }
+              },
+              const SingleActivator(
+                LogicalKeyboardKey.numpadEnter,
+                shift: true,
+                includeRepeats: false,
+              ): () {
+                if (!Platform.isAndroid) {
+                  insertPromptNewlineInController(
+                    _textCtrl,
+                    markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
+                    onChanged: widget.onInputChanged,
+                  );
+                }
+              },
+              const SingleActivator(
+                LogicalKeyboardKey.enter,
                 includeRepeats: false,
               ): () {
                 if (!Platform.isAndroid) {
@@ -3024,8 +3050,39 @@ class _ChatMcpButton extends StatelessWidget {
     required VoidCallback onReset,
   }) async {
     final t = context.tokens;
-    final localSet = Set<String>.of(effectiveSet);
-    var localCustom = overrideIds != null;
+    final screen = MediaQuery.sizeOf(context);
+    final isMobile = screen.width < 640;
+
+    if (!isMobile) {
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.45),
+        builder: (ctx) => Dialog(
+          backgroundColor: t.popover,
+          insetPadding: const EdgeInsets.all(24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: t.border),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 420,
+              maxHeight: (MediaQuery.sizeOf(ctx).height * 0.7).clamp(260.0, 560.0),
+            ),
+            child: _ChatMcpPanelContent(
+              servers: servers,
+              overrideIds: overrideIds,
+              effectiveSet: effectiveSet,
+              onToggle: onToggle,
+              onReset: onReset,
+              onClose: () => Navigator.of(ctx).pop(),
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -3033,172 +3090,25 @@ class _ChatMcpButton extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 10, 6),
-                  child: Row(
-                    children: [
-                      Icon(LucideIcons.plug, size: 16, color: t.textSecondary),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Chat MCP Servers (${localSet.length}/${servers.length})',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: t.text,
-                          ),
-                        ),
-                      ),
-                      if (localCustom)
-                        TextButton(
-                          onPressed: () {
-                            onReset();
-                            Navigator.of(ctx).pop();
-                          },
-                          child: const Text(
-                            'Reset',
-                            style: TextStyle(fontSize: 12),
-                          ),
-                        ),
-                      IconButton(
-                        onPressed: () => Navigator.of(ctx).pop(),
-                        icon: Icon(
-                          LucideIcons.x,
-                          size: 18,
-                          color: t.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          localCustom
-                              ? 'Custom MCP servers for this chat'
-                              : 'Using default MCP settings',
-                          style: TextStyle(fontSize: 11.5, color: t.textMuted),
-                        ),
-                      ),
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          minimumSize: Size.zero,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                        ),
-                        onPressed: () {
-                          for (final srv in servers) {
-                            if (!localSet.contains(srv.id)) {
-                              localSet.add(srv.id);
-                              onToggle(srv.id);
-                            }
-                          }
-                          setSheetState(() => localCustom = true);
-                        },
-                        child: const Text(
-                          'Enable all',
-                          style: TextStyle(fontSize: 11.5),
-                        ),
-                      ),
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          minimumSize: Size.zero,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                        ),
-                        onPressed: () {
-                          for (final srv in servers) {
-                            if (localSet.contains(srv.id)) {
-                              localSet.remove(srv.id);
-                              onToggle(srv.id);
-                            }
-                          }
-                          setSheetState(() => localCustom = true);
-                        },
-                        child: const Text(
-                          'Disable all',
-                          style: TextStyle(fontSize: 11.5),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Divider(height: 1, color: t.border),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: servers.length,
-                    itemBuilder: (_, idx) {
-                      final srv = servers[idx];
-                      final enabled = localSet.contains(srv.id);
-                      void toggleServer() {
-                        setSheetState(() {
-                          localCustom = true;
-                          if (localSet.contains(srv.id)) {
-                            localSet.remove(srv.id);
-                          } else {
-                            localSet.add(srv.id);
-                          }
-                        });
-                        onToggle(srv.id);
-                      }
-
-                      return ListTile(
-                        dense: true,
-                        onTap: toggleServer,
-                        trailing: SpringSwitch(
-                          value: enabled,
-                          onChanged: (_) => toggleServer(),
-                        ),
-                        title: Text(
-                          srv.name,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                            color: t.text,
-                          ),
-                        ),
-                        subtitle: srv.description.isNotEmpty
-                            ? Text(
-                                srv.description,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: t.textMuted,
-                                ),
-                              )
-                            : null,
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.65,
+          ),
+          child: _ChatMcpPanelContent(
+            servers: servers,
+            overrideIds: overrideIds,
+            effectiveSet: effectiveSet,
+            onToggle: onToggle,
+            onReset: onReset,
+            onClose: () => Navigator.of(ctx).pop(),
           ),
         ),
       ),
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildPill(BuildContext context, {VoidCallback? onTap}) {
     final t = context.tokens;
     final isCustom = overrideIds != null;
     final accentFg = t.isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1);
@@ -3213,16 +3123,7 @@ class _ChatMcpButton extends StatelessWidget {
         child: InkWell(
           key: const ValueKey('composer-mcp-toggle'),
           mouseCursor: SystemMouseCursors.click,
-          onTap: () => unawaited(
-            openSheet(
-              context,
-              servers: servers,
-              overrideIds: overrideIds,
-              effectiveSet: effectiveSet,
-              onToggle: onToggle,
-              onReset: onReset,
-            ),
-          ),
+          onTap: onTap,
           borderRadius: BorderRadius.circular(8),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
@@ -3277,6 +3178,262 @@ class _ChatMcpButton extends StatelessWidget {
       ),
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final screen = MediaQuery.sizeOf(context);
+    final isMobile = screen.width < 640;
+
+    if (isMobile) {
+      return _buildPill(
+        context,
+        onTap: () => unawaited(
+          openSheet(
+            context,
+            servers: servers,
+            overrideIds: overrideIds,
+            effectiveSet: effectiveSet,
+            onToggle: onToggle,
+            onReset: onReset,
+          ),
+        ),
+      );
+    }
+
+    final popW = min(360.0, screen.width - 24.0);
+    return AnchoredPopoverButton(
+      popoverWidth: popW,
+      targetAnchor: Alignment.topLeft,
+      followerAnchor: Alignment.bottomLeft,
+      offset: const Offset(0, -10),
+      popoverBuilder: (ctx, close) {
+        final popT = ctx.tokens;
+        final maxH = min(460.0, MediaQuery.sizeOf(ctx).height * 0.6);
+        return Container(
+          width: popW,
+          constraints: BoxConstraints(maxHeight: maxH),
+          decoration: BoxDecoration(
+            color: popT.popover,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: popT.border),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x4D000000),
+                blurRadius: 28,
+                offset: Offset(0, 10),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Material(
+            type: MaterialType.transparency,
+            child: _ChatMcpPanelContent(
+              servers: servers,
+              overrideIds: overrideIds,
+              effectiveSet: effectiveSet,
+              onToggle: onToggle,
+              onReset: onReset,
+              onClose: close,
+            ),
+          ),
+        );
+      },
+      builder: (ctx, toggle, _) => _buildPill(ctx, onTap: toggle),
+    );
+  }
+}
+
+class _ChatMcpPanelContent extends StatefulWidget {
+  const _ChatMcpPanelContent({
+    required this.servers,
+    required this.overrideIds,
+    required this.effectiveSet,
+    required this.onToggle,
+    required this.onReset,
+    required this.onClose,
+  });
+
+  final List<UserMcpServerView> servers;
+  final List<String>? overrideIds;
+  final Set<String> effectiveSet;
+  final ValueChanged<String> onToggle;
+  final VoidCallback onReset;
+  final VoidCallback onClose;
+
+  @override
+  State<_ChatMcpPanelContent> createState() => _ChatMcpPanelContentState();
+}
+
+class _ChatMcpPanelContentState extends State<_ChatMcpPanelContent> {
+  late final Set<String> _localSet = Set<String>.of(widget.effectiveSet);
+  late bool _localCustom = widget.overrideIds != null;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    final servers = widget.servers;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 10, 6),
+          child: Row(
+            children: [
+              Icon(LucideIcons.plug, size: 16, color: t.textSecondary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Chat MCP Servers (${_localSet.length}/${servers.length})',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: t.text,
+                  ),
+                ),
+              ),
+              if (_localCustom)
+                TextButton(
+                  onPressed: () {
+                    widget.onReset();
+                    widget.onClose();
+                  },
+                  child: const Text(
+                    'Reset',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+              Tooltip(
+                message: 'Close',
+                child: InkWell(
+                  onTap: widget.onClose,
+                  borderRadius: BorderRadius.circular(8),
+                  child: SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: Icon(
+                      LucideIcons.x,
+                      size: 16,
+                      color: t.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _localCustom
+                      ? 'Custom MCP servers for this chat'
+                      : 'Using default MCP settings',
+                  style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: Size.zero,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                ),
+                onPressed: () {
+                  for (final srv in servers) {
+                    if (!_localSet.contains(srv.id)) {
+                      _localSet.add(srv.id);
+                      widget.onToggle(srv.id);
+                    }
+                  }
+                  setState(() => _localCustom = true);
+                },
+                child: const Text(
+                  'Enable all',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: Size.zero,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                ),
+                onPressed: () {
+                  for (final srv in servers) {
+                    if (_localSet.contains(srv.id)) {
+                      _localSet.remove(srv.id);
+                      widget.onToggle(srv.id);
+                    }
+                  }
+                  setState(() => _localCustom = true);
+                },
+                child: const Text(
+                  'Disable all',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Divider(height: 1, color: t.border),
+        Flexible(
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: servers.length,
+            itemBuilder: (_, idx) {
+              final srv = servers[idx];
+              final enabled = _localSet.contains(srv.id);
+              void toggleServer() {
+                setState(() {
+                  _localCustom = true;
+                  if (_localSet.contains(srv.id)) {
+                    _localSet.remove(srv.id);
+                  } else {
+                    _localSet.add(srv.id);
+                  }
+                });
+                widget.onToggle(srv.id);
+              }
+
+              return ListTile(
+                dense: true,
+                onTap: toggleServer,
+                trailing: SpringSwitch(
+                  value: enabled,
+                  onChanged: (_) => toggleServer(),
+                ),
+                title: Text(
+                  srv.name,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    color: t.text,
+                  ),
+                ),
+                subtitle: srv.description.isNotEmpty
+                    ? Text(
+                        srv.description,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: t.textMuted,
+                        ),
+                      )
+                    : null,
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _PromptsSkillsButton extends StatelessWidget {
@@ -3305,8 +3462,38 @@ class _PromptsSkillsButton extends StatelessWidget {
     VoidCallback? onOpenSkillsSettings,
   }) async {
     final t = context.tokens;
-    var query = '';
-    final showSearch = (prompts.length + skills.length) > 4;
+    final screen = MediaQuery.sizeOf(context);
+    final isMobile = screen.width < 640;
+
+    if (!isMobile) {
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.45),
+        builder: (ctx) => Dialog(
+          backgroundColor: t.popover,
+          insetPadding: const EdgeInsets.all(24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: t.border),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 460,
+              maxHeight: (MediaQuery.sizeOf(ctx).height * 0.75).clamp(280.0, 620.0),
+            ),
+            child: _PromptsSkillsPanelContent(
+              prompts: prompts,
+              skills: skills,
+              onInsertSnippet: onInsertSnippet,
+              onOpenPromptsSettings: onOpenPromptsSettings,
+              onOpenSkillsSettings: onOpenSkillsSettings,
+              onClose: () => Navigator.of(ctx).pop(),
+            ),
+          ),
+        ),
+      );
+      return;
+    }
 
     await showModalBottomSheet<void>(
       context: context,
@@ -3315,220 +3502,30 @@ class _PromptsSkillsButton extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final sheetT = ctx.tokens;
-          final q = query.trim().toLowerCase();
-          final filteredPrompts = q.isEmpty
-              ? prompts
-              : prompts
-                  .where(
-                    (p) =>
-                        p.name.toLowerCase().contains(q) ||
-                        p.slug.toLowerCase().contains(q) ||
-                        p.description.toLowerCase().contains(q),
-                  )
-                  .toList();
-          final filteredSkills = q.isEmpty
-              ? skills
-              : skills
-                  .where(
-                    (s) =>
-                        s.name.toLowerCase().contains(q) ||
-                        s.slug.toLowerCase().contains(q) ||
-                        s.description.toLowerCase().contains(q),
-                  )
-                  .toList();
-
-          return SafeArea(
-            child: Padding(
-              padding: EdgeInsets.only(
-                bottom: MediaQuery.viewInsetsOf(ctx).bottom,
-              ),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
-                      child: Row(
-                        children: [
-                          Icon(
-                            LucideIcons.wandSparkles,
-                            size: 16,
-                            color: sheetT.textSecondary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Prompts & Skills',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: sheetT.text,
-                              ),
-                            ),
-                          ),
-                          Tooltip(
-                            message: 'Close',
-                            child: InkWell(
-                              onTap: () => Navigator.of(ctx).pop(),
-                              borderRadius: BorderRadius.circular(8),
-                              child: Container(
-                                width: 32,
-                                height: 32,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Icon(
-                                  LucideIcons.x,
-                                  size: 16,
-                                  color: sheetT.textSecondary,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (showSearch)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                        child: SizedBox(
-                          height: 36,
-                          child: TextField(
-                            onChanged: (v) => setSheetState(() => query = v),
-                            style: TextStyle(fontSize: 13, color: sheetT.text),
-                            decoration: InputDecoration(
-                              hintText: 'Search prompts and skills...',
-                              hintStyle: TextStyle(
-                                fontSize: 12.5,
-                                color: sheetT.textMuted,
-                              ),
-                              prefixIcon: Icon(
-                                LucideIcons.search,
-                                size: 14,
-                                color: sheetT.textMuted,
-                              ),
-                              filled: true,
-                              fillColor: sheetT.bg,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 0,
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(8),
-                                borderSide: BorderSide(color: sheetT.border),
-                              ),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(8),
-                                borderSide: BorderSide(color: sheetT.border),
-                              ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(8),
-                                borderSide:
-                                    BorderSide(color: sheetT.textMuted),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    Divider(height: 1, color: sheetT.border),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _PromptsSkillsSectionHeader(
-                              label: 'Prompts',
-                              count: filteredPrompts.length,
-                              onManage: onOpenPromptsSettings == null
-                                  ? null
-                                  : () {
-                                      Navigator.of(ctx).pop();
-                                      onOpenPromptsSettings();
-                                    },
-                            ),
-                            const SizedBox(height: 6),
-                            if (filteredPrompts.isEmpty)
-                              _PromptsSkillsEmptyRow(
-                                message: prompts.isEmpty
-                                    ? 'No enabled prompts yet. Type /slug in the composer once added.'
-                                    : 'No prompts match "$query".',
-                              )
-                            else
-                              for (final p in filteredPrompts) ...[
-                                _PromptsSkillsItemRow(
-                                  key: ValueKey('picker-prompt-${p.id}'),
-                                  icon: LucideIcons.fileText,
-                                  iconColor: sheetT.textSecondary,
-                                  title: p.name,
-                                  slug: p.slug,
-                                  badge: p.isGlobal ? 'Server Prompt' : 'My Prompt',
-                                  description: p.description,
-                                  onTap: () {
-                                    Navigator.of(ctx).pop();
-                                    onInsertSnippet(formatPromptForComposer(p));
-                                  },
-                                ),
-                                const SizedBox(height: 4),
-                              ],
-                            const SizedBox(height: 12),
-                            _PromptsSkillsSectionHeader(
-                              label: 'Skills',
-                              count: filteredSkills.length,
-                              onManage: onOpenSkillsSettings == null
-                                  ? null
-                                  : () {
-                                      Navigator.of(ctx).pop();
-                                      onOpenSkillsSettings();
-                                    },
-                            ),
-                            const SizedBox(height: 6),
-                            if (filteredSkills.isEmpty)
-                              _PromptsSkillsEmptyRow(
-                                message: skills.isEmpty
-                                    ? 'No enabled skills yet. Add or enable skills in Settings.'
-                                    : 'No skills match "$query".',
-                              )
-                            else
-                              for (final s in filteredSkills) ...[
-                                _PromptsSkillsItemRow(
-                                  key: ValueKey('picker-skill-${s.id}'),
-                                  icon: LucideIcons.zap,
-                                  iconColor: EnsembleTokens.mint,
-                                  title: s.name,
-                                  slug: s.slug,
-                                  badge: s.isGlobal ? 'Server Skill' : 'My Skill',
-                                  description: s.description,
-                                  onTap: () {
-                                    Navigator.of(ctx).pop();
-                                    onInsertSnippet(formatSkillForComposer(s));
-                                  },
-                                ),
-                                const SizedBox(height: 4),
-                              ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
             ),
-          );
-        },
+            child: _PromptsSkillsPanelContent(
+              prompts: prompts,
+              skills: skills,
+              onInsertSnippet: onInsertSnippet,
+              onOpenPromptsSettings: onOpenPromptsSettings,
+              onOpenSkillsSettings: onOpenSkillsSettings,
+              onClose: () => Navigator.of(ctx).pop(),
+            ),
+          ),
+        ),
       ),
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildPill(BuildContext context, {VoidCallback? onTap}) {
     final t = context.tokens;
     final total = prompts.length + skills.length;
 
@@ -3540,16 +3537,7 @@ class _PromptsSkillsButton extends StatelessWidget {
         child: InkWell(
           key: const ValueKey('composer-prompts-skills-toggle'),
           mouseCursor: SystemMouseCursors.click,
-          onTap: () => unawaited(
-            openSheet(
-              context,
-              prompts: prompts,
-              skills: skills,
-              onInsertSnippet: onInsertSnippet,
-              onOpenPromptsSettings: onOpenPromptsSettings,
-              onOpenSkillsSettings: onOpenSkillsSettings,
-            ),
-          ),
+          onTap: onTap,
           borderRadius: BorderRadius.circular(8),
           child: Container(
             width: compact ? 32 : null,
@@ -3594,6 +3582,292 @@ class _PromptsSkillsButton extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screen = MediaQuery.sizeOf(context);
+    final isMobile = screen.width < 640;
+
+    if (isMobile) {
+      return _buildPill(
+        context,
+        onTap: () => unawaited(
+          openSheet(
+            context,
+            prompts: prompts,
+            skills: skills,
+            onInsertSnippet: onInsertSnippet,
+            onOpenPromptsSettings: onOpenPromptsSettings,
+            onOpenSkillsSettings: onOpenSkillsSettings,
+          ),
+        ),
+      );
+    }
+
+    final popW = min(400.0, screen.width - 24.0);
+    return AnchoredPopoverButton(
+      popoverWidth: popW,
+      targetAnchor: Alignment.topLeft,
+      followerAnchor: Alignment.bottomLeft,
+      offset: const Offset(0, -10),
+      popoverBuilder: (ctx, close) {
+        final popT = ctx.tokens;
+        final maxH = min(500.0, MediaQuery.sizeOf(ctx).height * 0.65);
+        return Container(
+          width: popW,
+          constraints: BoxConstraints(maxHeight: maxH),
+          decoration: BoxDecoration(
+            color: popT.popover,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: popT.border),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x4D000000),
+                blurRadius: 28,
+                offset: Offset(0, 10),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Material(
+            type: MaterialType.transparency,
+            child: _PromptsSkillsPanelContent(
+              prompts: prompts,
+              skills: skills,
+              onInsertSnippet: onInsertSnippet,
+              onOpenPromptsSettings: onOpenPromptsSettings,
+              onOpenSkillsSettings: onOpenSkillsSettings,
+              onClose: close,
+            ),
+          ),
+        );
+      },
+      builder: (ctx, toggle, _) => _buildPill(ctx, onTap: toggle),
+    );
+  }
+}
+
+class _PromptsSkillsPanelContent extends StatefulWidget {
+  const _PromptsSkillsPanelContent({
+    required this.prompts,
+    required this.skills,
+    required this.onInsertSnippet,
+    required this.onClose,
+    this.onOpenPromptsSettings,
+    this.onOpenSkillsSettings,
+  });
+
+  final List<CustomPrompt> prompts;
+  final List<CustomSkill> skills;
+  final ValueChanged<String> onInsertSnippet;
+  final VoidCallback onClose;
+  final VoidCallback? onOpenPromptsSettings;
+  final VoidCallback? onOpenSkillsSettings;
+
+  @override
+  State<_PromptsSkillsPanelContent> createState() =>
+      _PromptsSkillsPanelContentState();
+}
+
+class _PromptsSkillsPanelContentState
+    extends State<_PromptsSkillsPanelContent> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final sheetT = context.tokens;
+    final prompts = widget.prompts;
+    final skills = widget.skills;
+    final showSearch = (prompts.length + skills.length) > 4;
+    final q = _query.trim().toLowerCase();
+    final filteredPrompts = q.isEmpty
+        ? prompts
+        : prompts
+            .where(
+              (p) =>
+                  p.name.toLowerCase().contains(q) ||
+                  p.slug.toLowerCase().contains(q) ||
+                  p.description.toLowerCase().contains(q),
+            )
+            .toList();
+    final filteredSkills = q.isEmpty
+        ? skills
+        : skills
+            .where(
+              (s) =>
+                  s.name.toLowerCase().contains(q) ||
+                  s.slug.toLowerCase().contains(q) ||
+                  s.description.toLowerCase().contains(q),
+            )
+            .toList();
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+          child: Row(
+            children: [
+              Icon(
+                LucideIcons.wandSparkles,
+                size: 16,
+                color: sheetT.textSecondary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Prompts & Skills',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: sheetT.text,
+                  ),
+                ),
+              ),
+              Tooltip(
+                message: 'Close',
+                child: InkWell(
+                  onTap: widget.onClose,
+                  borderRadius: BorderRadius.circular(8),
+                  child: SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: Icon(
+                      LucideIcons.x,
+                      size: 16,
+                      color: sheetT.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (showSearch)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: SizedBox(
+              height: 36,
+              child: TextField(
+                onChanged: (v) => setState(() => _query = v),
+                style: TextStyle(fontSize: 13, color: sheetT.text),
+                decoration: InputDecoration(
+                  hintText: 'Search prompts and skills...',
+                  hintStyle: TextStyle(
+                    fontSize: 12.5,
+                    color: sheetT.textMuted,
+                  ),
+                  prefixIcon: Icon(
+                    LucideIcons.search,
+                    size: 14,
+                    color: sheetT.textMuted,
+                  ),
+                  filled: true,
+                  fillColor: sheetT.bg,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 0,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(color: sheetT.border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(color: sheetT.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(color: sheetT.textMuted),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Divider(height: 1, color: sheetT.border),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _PromptsSkillsSectionHeader(
+                  label: 'Prompts',
+                  count: filteredPrompts.length,
+                  onManage: widget.onOpenPromptsSettings == null
+                      ? null
+                      : () {
+                          widget.onClose();
+                          widget.onOpenPromptsSettings!();
+                        },
+                ),
+                const SizedBox(height: 6),
+                if (filteredPrompts.isEmpty)
+                  _PromptsSkillsEmptyRow(
+                    message: prompts.isEmpty
+                        ? 'No enabled prompts yet. Type /slug in the composer once added.'
+                        : 'No prompts match "$_query".',
+                  )
+                else
+                  for (final p in filteredPrompts) ...[
+                    _PromptsSkillsItemRow(
+                      key: ValueKey('picker-prompt-${p.id}'),
+                      icon: LucideIcons.fileText,
+                      iconColor: sheetT.textSecondary,
+                      title: p.name,
+                      slug: p.slug,
+                      badge: p.isGlobal ? 'Server Prompt' : 'My Prompt',
+                      description: p.description,
+                      onTap: () {
+                        widget.onClose();
+                        widget.onInsertSnippet(formatPromptForComposer(p));
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                  ],
+                const SizedBox(height: 12),
+                _PromptsSkillsSectionHeader(
+                  label: 'Skills',
+                  count: filteredSkills.length,
+                  onManage: widget.onOpenSkillsSettings == null
+                      ? null
+                      : () {
+                          widget.onClose();
+                          widget.onOpenSkillsSettings!();
+                        },
+                ),
+                const SizedBox(height: 6),
+                if (filteredSkills.isEmpty)
+                  _PromptsSkillsEmptyRow(
+                    message: skills.isEmpty
+                        ? 'No enabled skills yet. Add or enable skills in Settings.'
+                        : 'No skills match "$_query".',
+                  )
+                else
+                  for (final s in filteredSkills) ...[
+                    _PromptsSkillsItemRow(
+                      key: ValueKey('picker-skill-${s.id}'),
+                      icon: LucideIcons.zap,
+                      iconColor: EnsembleTokens.mint,
+                      title: s.name,
+                      slug: s.slug,
+                      badge: s.isGlobal ? 'Server Skill' : 'My Skill',
+                      description: s.description,
+                      onTap: () {
+                        widget.onClose();
+                        widget.onInsertSnippet(formatSkillForComposer(s));
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                  ],
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

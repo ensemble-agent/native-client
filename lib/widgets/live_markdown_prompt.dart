@@ -120,6 +120,38 @@ int blockIndexForOffset(List<LiveMarkdownBlock> blocks, int offset) {
 /// previewing live in the prompt composer.
 bool hasMarkdownSyntax(String text) => _markdownSyntaxRe.hasMatch(text);
 
+/// Inserts a newline at the current selection in [controller] on desktop
+/// `Shift+Enter`, preserving Markdown list/quote/fence continuations when
+/// [markdownAutoFormatEnabled] is enabled.
+void insertPromptNewlineInController(
+  TextEditingController controller, {
+  required bool markdownAutoFormatEnabled,
+  ValueChanged<String>? onChanged,
+}) {
+  final value = controller.value;
+  final text = value.text;
+  final sel = value.selection.isValid
+      ? value.selection
+      : TextSelection.collapsed(offset: text.length);
+
+  TextEditingValue next;
+  if (markdownAutoFormatEnabled && sel.isCollapsed) {
+    next = applyMarkdownEnterContinuation(text, sel.baseOffset, sel.extentOffset) ??
+        TextEditingValue(
+          text: text.replaceRange(sel.start, sel.end, '\n'),
+          selection: TextSelection.collapsed(offset: sel.start + 1),
+        );
+  } else {
+    next = TextEditingValue(
+      text: text.replaceRange(sel.start, sel.end, '\n'),
+      selection: TextSelection.collapsed(offset: sel.start + 1),
+    );
+  }
+
+  controller.value = next;
+  onChanged?.call(next.text);
+}
+
 /// Obsidian-style live Markdown prompt editor matching Ensemble web's
 /// `LiveMarkdownPrompt`.
 ///
@@ -636,8 +668,26 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
       }
     }
 
+    // Shift+Enter on desktop always inserts a newline at the cursor (with
+    // optional markdown continuation).
+    if (!Platform.isAndroid &&
+        (key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter) &&
+        kb.isShiftPressed &&
+        !kb.isControlPressed &&
+        !kb.isMetaPressed &&
+        !kb.isAltPressed) {
+      insertPromptNewlineInController(
+        _blockCtrl,
+        markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
+        onChanged: _handleActiveBlockChanged,
+      );
+      return KeyEventResult.handled;
+    }
+
     // Enter inside a fenced block keeps inserting newlines; outside submits.
-    if (key == LogicalKeyboardKey.enter &&
+    if ((key == LogicalKeyboardKey.enter ||
+            key == LogicalKeyboardKey.numpadEnter) &&
         !Platform.isAndroid &&
         !kb.isShiftPressed &&
         !kb.isControlPressed &&
@@ -671,10 +721,9 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
         focusNode: widget.focusNode,
         minLines: 1,
         maxLines: 6,
+        keyboardType: TextInputType.multiline,
         textCapitalization: TextCapitalization.sentences,
-        textInputAction: Platform.isAndroid
-            ? TextInputAction.newline
-            : TextInputAction.send,
+        textInputAction: TextInputAction.newline,
         inputFormatters: [
           MarkdownPromptFormatter(enabled: widget.markdownAutoFormatEnabled),
         ],
@@ -717,10 +766,9 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
                     focusNode: widget.focusNode,
                     minLines: 1,
                     maxLines: null,
+                    keyboardType: TextInputType.multiline,
                     textCapitalization: TextCapitalization.sentences,
-                    textInputAction: Platform.isAndroid
-                        ? TextInputAction.newline
-                        : TextInputAction.send,
+                    textInputAction: TextInputAction.newline,
                     inputFormatters: [
                       MarkdownPromptFormatter(
                         enabled: widget.markdownAutoFormatEnabled,
