@@ -200,6 +200,8 @@ class AppUpdateState {
     this.stage = UpdateStage.idle,
     this.currentVersion = '',
     this.autoUpdatesEnabled = true,
+    this.testUpdatesEnabled = false,
+    this.isRollback = false,
     this.release,
     this.asset,
     this.downloadedFilePath,
@@ -214,6 +216,8 @@ class AppUpdateState {
   final UpdateStage stage;
   final String currentVersion;
   final bool autoUpdatesEnabled;
+  final bool testUpdatesEnabled;
+  final bool isRollback;
   final GitHubRelease? release;
   final ReleaseAsset? asset;
   final String? downloadedFilePath;
@@ -223,6 +227,9 @@ class AppUpdateState {
   final DateTime? lastCheckedAt;
   final String? errorMessage;
   final bool dismissed;
+
+  bool get isOnPrerelease =>
+      AppSemVer.tryParse(currentVersion)?.isPrerelease ?? false;
 
   bool get hasActionableUpdate =>
       release != null &&
@@ -239,6 +246,8 @@ class AppUpdateState {
     UpdateStage? stage,
     String? currentVersion,
     bool? autoUpdatesEnabled,
+    bool? testUpdatesEnabled,
+    bool? isRollback,
     GitHubRelease? release,
     bool clearRelease = false,
     ReleaseAsset? asset,
@@ -257,6 +266,8 @@ class AppUpdateState {
       stage: stage ?? this.stage,
       currentVersion: currentVersion ?? this.currentVersion,
       autoUpdatesEnabled: autoUpdatesEnabled ?? this.autoUpdatesEnabled,
+      testUpdatesEnabled: testUpdatesEnabled ?? this.testUpdatesEnabled,
+      isRollback: isRollback ?? this.isRollback,
       release: clearRelease ? null : (release ?? this.release),
       asset: clearAsset ? null : (asset ?? this.asset),
       downloadedFilePath: clearDownloadedFile
@@ -393,6 +404,7 @@ class AppUpdater extends ChangeNotifier {
     this.repository = defaultRepository,
     Future<String> Function()? currentVersionProvider,
     UpdateFetchReleaseFn? fetchLatestRelease,
+    UpdateFetchReleaseFn? fetchLatestStableRelease,
     UpdateDownloadFn? downloadFile,
     UpdateFetchTextFn? fetchText,
     UpdatePlatformSpecFn? platformSpecProvider,
@@ -405,6 +417,7 @@ class AppUpdater extends ChangeNotifier {
   })  : _storage = storage,
         _currentVersionProvider = currentVersionProvider,
         _fetchLatestRelease = fetchLatestRelease,
+        _fetchLatestStableRelease = fetchLatestStableRelease,
         _downloadFile = downloadFile,
         _fetchText = fetchText,
         _platformSpecProvider = platformSpecProvider,
@@ -414,6 +427,7 @@ class AppUpdater extends ChangeNotifier {
     final lastMs = _storage.getLastUpdateCheckMs();
     _state = AppUpdateState(
       autoUpdatesEnabled: _storage.getAutoUpdatesEnabled(),
+      testUpdatesEnabled: _storage.getTestUpdatesEnabled(),
       lastCheckedAt: lastMs != null
           ? DateTime.fromMillisecondsSinceEpoch(lastMs)
           : null,
@@ -429,6 +443,7 @@ class AppUpdater extends ChangeNotifier {
   final String repository;
   final Future<String> Function()? _currentVersionProvider;
   final UpdateFetchReleaseFn? _fetchLatestRelease;
+  final UpdateFetchReleaseFn? _fetchLatestStableRelease;
   final UpdateDownloadFn? _downloadFile;
   final UpdateFetchTextFn? _fetchText;
   final UpdatePlatformSpecFn? _platformSpecProvider;
@@ -451,6 +466,7 @@ class AppUpdater extends ChangeNotifier {
 
   AppUpdateState get state => _state;
   bool get autoUpdatesEnabled => _state.autoUpdatesEnabled;
+  bool get testUpdatesEnabled => _state.testUpdatesEnabled;
 
   void _emit(AppUpdateState next) {
     if (_disposed) return;
@@ -559,6 +575,99 @@ class AppUpdater extends ChangeNotifier {
     }
   }
 
+  /// Persists whether prerelease test builds should be offered for updates.
+  Future<void> setTestUpdatesEnabled(bool enabled) async {
+    if (_state.testUpdatesEnabled == enabled) return;
+    await _storage.setTestUpdatesEnabled(enabled);
+    _emit(_state.copyWith(testUpdatesEnabled: enabled, clearError: true));
+    unawaited(checkForUpdates(manual: true));
+  }
+
+  /// Fetches the latest non-prerelease stable GitHub Release and stages it
+  /// for rollback (even if older than the currently installed test build).
+  Future<void> rollbackToStable() async {
+    if (_disposed) return;
+    if (_state.stage == UpdateStage.downloading ||
+        _state.stage == UpdateStage.verifying ||
+        _state.stage == UpdateStage.installing) {
+      return;
+    }
+
+    final currentRaw = _state.currentVersion.isNotEmpty
+        ? _state.currentVersion
+        : await _resolveCurrentVersion();
+
+    _emit(
+      _state.copyWith(
+        stage: UpdateStage.checking,
+        currentVersion: currentRaw,
+        isRollback: true,
+        clearError: true,
+      ),
+    );
+
+    try {
+      final stable = await (_fetchLatestStableRelease != null
+          ? _fetchLatestStableRelease(currentRaw)
+          : _defaultFetchLatestRelease(currentRaw, includePrereleases: false));
+
+      final now = DateTime.now();
+      await _storage.setLastUpdateCheckMs(now.millisecondsSinceEpoch);
+
+      if (_disposed) return;
+      if (stable == null || stable.draft || stable.prerelease) {
+        _emit(
+          _state.copyWith(
+            stage: UpdateStage.error,
+            isRollback: false,
+            lastCheckedAt: now,
+            errorMessage: 'No stable release found on GitHub Releases.',
+          ),
+        );
+        return;
+      }
+
+      final spec = await _resolveSpec();
+      final asset = spec.assetName.isNotEmpty
+          ? stable.findAsset(spec.assetName)
+          : null;
+
+      _emit(
+        _state.copyWith(
+          stage: UpdateStage.available,
+          currentVersion: currentRaw,
+          isRollback: true,
+          release: stable,
+          asset: asset,
+          clearAsset: asset == null,
+          clearDownloadedFile: true,
+          progress: 0.0,
+          downloadedBytes: 0,
+          totalBytes: asset?.sizeBytes ?? 0,
+          lastCheckedAt: now,
+          clearError: true,
+          dismissed: false,
+        ),
+      );
+
+      if (asset != null) {
+        await downloadUpdate(autoInstallAfter: true);
+      }
+    } catch (e) {
+      AppLogger.instance.warn(
+        'Stable rollback failed: ${AppLogger.describeError(e)}',
+      );
+      if (_disposed) return;
+      _emit(
+        _state.copyWith(
+          stage: UpdateStage.error,
+          isRollback: false,
+          errorMessage: _friendlyError(e),
+        ),
+      );
+    }
+  }
+
   /// Dismisses the update banner for the current session without disabling updates.
   void dismissBanner() {
     if (_state.dismissed) return;
@@ -619,16 +728,23 @@ class AppUpdater extends ChangeNotifier {
     try {
       final release = await (_fetchLatestRelease != null
           ? _fetchLatestRelease(currentRaw)
-          : _defaultFetchLatestRelease(currentRaw));
+          : _defaultFetchLatestRelease(
+              currentRaw,
+              includePrereleases: _state.testUpdatesEnabled,
+            ));
 
       final now = DateTime.now();
       await _storage.setLastUpdateCheckMs(now.millisecondsSinceEpoch);
 
       if (_disposed) return;
-      if (release == null || release.draft || release.prerelease) {
+      final allowPrerelease = _state.testUpdatesEnabled;
+      if (release == null ||
+          release.draft ||
+          (release.prerelease && !allowPrerelease)) {
         _emit(
           _state.copyWith(
             stage: UpdateStage.upToDate,
+            isRollback: false,
             lastCheckedAt: now,
             clearRelease: true,
             clearAsset: true,
@@ -648,6 +764,7 @@ class AppUpdater extends ChangeNotifier {
         _emit(
           _state.copyWith(
             stage: UpdateStage.upToDate,
+            isRollback: false,
             lastCheckedAt: now,
             clearRelease: true,
             clearAsset: true,
@@ -697,6 +814,7 @@ class AppUpdater extends ChangeNotifier {
         _state.copyWith(
           stage: UpdateStage.available,
           currentVersion: currentRaw,
+          isRollback: false,
           release: release,
           asset: asset,
           clearAsset: asset == null,
@@ -1053,19 +1171,40 @@ class AppUpdater extends ChangeNotifier {
     throw HttpException('Too many redirects while fetching $url', uri: url);
   }
 
-  Future<GitHubRelease?> _defaultFetchLatestRelease(String currentVersion) async {
+  Future<GitHubRelease?> _defaultFetchLatestRelease(
+    String currentVersion, {
+    bool includePrereleases = false,
+  }) async {
+    final headers = {
+      HttpHeaders.acceptHeader: 'application/vnd.github+json',
+      HttpHeaders.userAgentHeader:
+          'Ensemble-Native-Client/${currentVersion.isEmpty ? 'unknown' : currentVersion}',
+    };
+    if (!includePrereleases) {
+      final uri = Uri.https(
+        'api.github.com',
+        '/repos/$repository/releases/latest',
+      );
+      final res = await _getHttpsWithRedirects(uri, headers: headers);
+      final body = await res.transform(utf8.decoder).join();
+      if (res.statusCode == 404) return null;
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw HttpException(
+          'GitHub Releases returned HTTP ${res.statusCode}',
+          uri: uri,
+        );
+      }
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) return null;
+      return GitHubRelease.tryFromJson(decoded);
+    }
+
     final uri = Uri.https(
       'api.github.com',
-      '/repos/$repository/releases/latest',
+      '/repos/$repository/releases',
+      const {'per_page': '15'},
     );
-    final res = await _getHttpsWithRedirects(
-      uri,
-      headers: {
-        HttpHeaders.acceptHeader: 'application/vnd.github+json',
-        HttpHeaders.userAgentHeader:
-            'Ensemble-Native-Client/${currentVersion.isEmpty ? 'unknown' : currentVersion}',
-      },
-    );
+    final res = await _getHttpsWithRedirects(uri, headers: headers);
     final body = await res.transform(utf8.decoder).join();
     if (res.statusCode == 404) return null;
     if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -1075,8 +1214,17 @@ class AppUpdater extends ChangeNotifier {
       );
     }
     final decoded = jsonDecode(body);
-    if (decoded is! Map<String, dynamic>) return null;
-    return GitHubRelease.tryFromJson(decoded);
+    if (decoded is! List) return null;
+    GitHubRelease? best;
+    for (final entry in decoded) {
+      if (entry is! Map) continue;
+      final parsed = GitHubRelease.tryFromJson(Map<String, dynamic>.from(entry));
+      if (parsed == null || parsed.draft) continue;
+      if (best == null || parsed.version.compareTo(best.version) > 0) {
+        best = parsed;
+      }
+    }
+    return best;
   }
 
   Future<String> _defaultFetchText(Uri url) async {
@@ -1180,6 +1328,13 @@ class AppUpdater extends ChangeNotifier {
       final msg = (e.message ?? '').toLowerCase();
       if (msg.contains('cancel') || msg.contains('abort')) {
         return const UpdateInstallResult(started: true);
+      }
+      if (msg.contains('downgrade') || msg.contains('version_downgrade')) {
+        return const UpdateInstallResult(
+          started: false,
+          errorMessage:
+              'Android blocks downgrading from a test build in place. Uninstall Ensemble and install the stable APK from GitHub Releases.',
+        );
       }
       return UpdateInstallResult(
         started: false,

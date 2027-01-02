@@ -347,6 +347,12 @@ class StorageService {
   Future<void> setAutoUpdatesEnabled(bool enabled) =>
       _prefs.setBool('ensemble.autoUpdatesEnabled', enabled);
 
+  bool getTestUpdatesEnabled() =>
+      _prefs.getBool('ensemble.testUpdatesEnabled') ?? false;
+
+  Future<void> setTestUpdatesEnabled(bool enabled) =>
+      _prefs.setBool('ensemble.testUpdatesEnabled', enabled);
+
   int? getLastUpdateCheckMs() => _prefs.getInt('ensemble.lastUpdateCheckMs');
 
   Future<void> setLastUpdateCheckMs(int epochMs) =>

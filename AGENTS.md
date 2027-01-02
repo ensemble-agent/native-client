@@ -1,5 +1,18 @@
 # Ensemble Native Client — Agent Guidelines
 
+## Branch Workflow (`test` / `release`) & Local Test Builds
+- **Pull requests:** Do not commit or push directly to `main`. Open PRs from focused branches into `main`.
+- **Branches:**
+  - `main` — default integration branch for reviewed PRs.
+  - `release` — tracks the latest stable release (`vX.Y.Z`).
+  - `test` — tracks the active test branch for local-built test releases (`vX.Y.Z-test.N`).
+- **When the user needs to test something in the app:**
+  1. Ask the user **which platforms** to build (e.g., Android ARM64, Linux x86_64/arm64, Windows, macOS).
+  2. Build the release artifacts **locally on the machine** (do not wait on GitHub Actions CI to build test releases).
+  3. Push the `test` branch manually and publish a **GitHub prerelease** (e.g., `vX.Y.Z-test.N` with `--prerelease`) including the selected platform artifacts and `SHA256SUMS.txt`, so the app can update directly to it via Settings → Updates → Test releases.
+  4. Users can return to the latest stable version via the **Roll back to stable** button in Settings → Updates (note: Android blocks in-place `versionCode` downgrades, so rollback there directs users to uninstall the test build before installing the stable APK).
+  5. Keep `release` and non-prerelease `vX.Y.Z` tags strictly for verified stable releases.
+
 ## Unified Design System & Web Parity
 
 Every view, panel, viewer, modal, menu, banner, and overlay in Ensemble Native Client — explicitly including **Browser**, **Artifacts**, **Image Viewer**, **Workspace**, **Settings**, **Share**, **Model Picker**, **Composer**, and dialogs — **must** strictly follow Ensemble's unified design system, flow, theme tokens, and rounded-square button geometry, matching the web client (`ensemble-agent/ensemble`).
