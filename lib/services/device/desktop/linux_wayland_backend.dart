@@ -466,7 +466,7 @@ class LinuxWaylandBackend {
           _xdgPortalScreenshotPython,
           tmpPath,
         ],
-        timeout: const Duration(seconds: 20),
+        timeout: const Duration(seconds: 35),
       ),
       (
         label: 'gnome-shell-dbus',
@@ -647,49 +647,72 @@ except Exception as e:
     sys.exit(2)
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-loop = GLib.MainLoop()
-result = {"code": 1, "uri": None, "err": "timed out waiting for portal response"}
-
-def on_timeout():
-    loop.quit()
-    return False
-
-def on_response(conn, sender, path, iface, signal, params, _data):
-    code, details = params.unpack()
-    result["code"] = code
-    result["uri"] = details.get("uri") if isinstance(details, dict) else None
-    result["err"] = f"portal response code {code}"
-    loop.quit()
-
 sender_name = bus.get_unique_name().lstrip(":").replace(".", "_")
-token = f"ensemble_{os.getpid()}"
-req_path = f"/org/freedesktop/portal/desktop/request/{sender_name}/{token}"
-sub_id = bus.signal_subscribe(
-    "org.freedesktop.portal.Desktop",
-    "org.freedesktop.portal.Request",
-    "Response",
-    req_path,
-    None,
-    Gio.DBusSignalFlags.NONE,
-    on_response,
-    None,
-)
-try:
-    bus.call_sync(
+
+def request_screenshot(interactive, token, timeout_sec):
+    loop = GLib.MainLoop()
+    result = {"code": 1, "uri": None, "err": "timed out waiting for portal response"}
+
+    def on_timeout():
+        result["code"] = 3
+        loop.quit()
+        return False
+
+    def on_response(conn, sender, path, iface, signal, params, _data):
+        code, details = params.unpack()
+        result["code"] = code
+        result["uri"] = details.get("uri") if isinstance(details, dict) else None
+        if code == 1:
+            result["err"] = "screenshot cancelled by user"
+        elif code == 2:
+            result["err"] = "portal denied non-interactive screenshot (code 2)" if not interactive else "portal screenshot failed (code 2)"
+        else:
+            result["err"] = f"portal response code {code}"
+        loop.quit()
+
+    req_path = f"/org/freedesktop/portal/desktop/request/{sender_name}/{token}"
+    sub_id = bus.signal_subscribe(
         "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Screenshot",
-        "Screenshot",
-        GLib.Variant("(sa{sv})", ("", {"handle_token": GLib.Variant("s", token), "interactive": GLib.Variant("b", False)})),
+        "org.freedesktop.portal.Request",
+        "Response",
+        req_path,
         None,
-        Gio.DBusCallFlags.NONE,
-        -1,
+        Gio.DBusSignalFlags.NONE,
+        on_response,
         None,
     )
-    GLib.timeout_add_seconds(15, on_timeout)
-    loop.run()
-finally:
-    bus.signal_unsubscribe(sub_id)
+    timer_id = None
+    try:
+        bus.call_sync(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Screenshot",
+            "Screenshot",
+            GLib.Variant(
+                "(sa{sv})",
+                ("", {
+                    "handle_token": GLib.Variant("s", token),
+                    "interactive": GLib.Variant("b", interactive),
+                }),
+            ),
+            None,
+            Gio.DBusCallFlags.NONE,
+            -1,
+            None,
+        )
+        timer_id = GLib.timeout_add_seconds(timeout_sec, on_timeout)
+        loop.run()
+    finally:
+        if timer_id is not None:
+            GLib.source_remove(timer_id)
+        bus.signal_unsubscribe(sub_id)
+    return result
+
+# Try silent capture first; on GNOME Wayland code 2 means silent capture is
+# denied without user approval, so retry with interactive=True.
+result = request_screenshot(False, f"ensemble_{os.getpid()}_1", 10)
+if result["code"] == 2:
+    result = request_screenshot(True, f"ensemble_{os.getpid()}_2", 25)
 
 if result["code"] != 0 or not result["uri"]:
     sys.stderr.write(result["err"] + "\n")
