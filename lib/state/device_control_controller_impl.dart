@@ -30,7 +30,8 @@ class DeviceControlControllerImpl extends DeviceControlController {
     DevicePlatform? platformOverride,
     bool? supportedOverride,
     String? fallbackDeviceName,
-    Duration approvalTimeout = kDefaultApprovalTimeout,
+    Duration? approvalTimeout,
+    bool usePlatformApprovalTimeoutDefault = true,
     Duration outputCoalesceInterval = kDefaultOutputCoalesceInterval,
     AndroidDeviceHost? androidDeviceHost,
     AndroidPermissionFlow? androidPermissionFlow,
@@ -44,7 +45,12 @@ class DeviceControlControllerImpl extends DeviceControlController {
         _platform = platformOverride ?? _detectPlatform(),
         _supported = supportedOverride ?? _detectSupported(),
         _fallbackDeviceName = _resolveFallbackName(fallbackDeviceName),
-        _approvalTimeout = approvalTimeout,
+        _approvalTimeout = approvalTimeout ??
+            (usePlatformApprovalTimeoutDefault &&
+                    (platformOverride ?? _detectPlatform()) ==
+                        DevicePlatform.android
+                ? null
+                : kDefaultApprovalTimeout),
         _outputCoalesceInterval = outputCoalesceInterval,
         _androidDeviceHost = androidDeviceHost ?? AndroidDeviceHost.instance,
         _androidPermissionFlow = androidPermissionFlow,
@@ -54,7 +60,29 @@ class DeviceControlControllerImpl extends DeviceControlController {
         ) {
     _executor = executor ??
         CompositeExecutor([
-          ShellFsExecutor(availableToolsProvider: _advertisedToolNames),
+          ShellFsExecutor(
+            availableToolsProvider: _advertisedToolNames,
+            shizukuStatusProvider: () => _shizukuStatus.toJson(),
+            useShizukuProvider: () => _settings.useShizukuForShell,
+            shizukuExec: ({
+              required String requestId,
+              required String command,
+              String? cwd,
+              Map<String, String>? env,
+              int timeoutMs = 120000,
+            }) =>
+                _androidDeviceHost.shizukuExec(
+              requestId: requestId,
+              command: command,
+              cwd: cwd,
+              env: env,
+              timeoutMs: timeoutMs,
+            ),
+            shizukuCancel: (requestId) => _androidDeviceHost.cancelTool(
+              requestId: requestId,
+              tool: 'shell_exec',
+            ),
+          ),
           DesktopGuiExecutor(),
           AndroidDeviceExecutor(),
         ]);
@@ -70,7 +98,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
   final DevicePlatform _platform;
   final bool _supported;
   final String _fallbackDeviceName;
-  final Duration _approvalTimeout;
+  final Duration? _approvalTimeout;
   final Duration _outputCoalesceInterval;
   final AndroidDeviceHost _androidDeviceHost;
   final AndroidPermissionFlow? _androidPermissionFlow;
@@ -92,6 +120,7 @@ class DeviceControlControllerImpl extends DeviceControlController {
   List<PendingDeviceApproval> _pendingApprovals = <PendingDeviceApproval>[];
   Map<DeviceCapability, CapabilityStatus> _capabilityStatus =
       <DeviceCapability, CapabilityStatus>{};
+  ShizukuStatus _shizukuStatus = const ShizukuStatus();
 
   final Map<String, _ActiveToolExecution> _activeCalls =
       <String, _ActiveToolExecution>{};
@@ -162,6 +191,23 @@ class DeviceControlControllerImpl extends DeviceControlController {
   @override
   Map<DeviceCapability, CapabilityStatus> get capabilityStatus =>
       Map<DeviceCapability, CapabilityStatus>.unmodifiable(_capabilityStatus);
+
+  @override
+  ShizukuStatus get shizukuStatus => _shizukuStatus;
+
+  @override
+  Future<void> requestShizukuPermission() async {
+    if (_disposed) return;
+    await _androidDeviceHost.requestShizukuPermission();
+    if (_disposed) return;
+    await refreshCapabilities();
+  }
+
+  @override
+  Future<void> openShizukuApp() async {
+    if (_disposed) return;
+    await _androidDeviceHost.openShizukuApp();
+  }
 
   String? get effectiveWorkingDirectory {
     final configured = _settings.workingDirectory?.trim();
@@ -705,6 +751,11 @@ class DeviceControlControllerImpl extends DeviceControlController {
     }
     if (_disposed) return;
     _capabilityStatus = next;
+    if (_platform == DevicePlatform.android && _androidDeviceHost.isAndroid) {
+      final shizuku = await _androidDeviceHost.shizukuStatus();
+      if (_disposed) return;
+      _shizukuStatus = shizuku;
+    }
   }
 
   String _grantedCapabilitiesSignature() {
@@ -905,9 +956,12 @@ class DeviceControlControllerImpl extends DeviceControlController {
         return;
       }
       if (approvalResult.timedOut) {
+        final secs = _approvalTimeout?.inSeconds ?? 0;
         final err = DeviceToolResult.error(
           DeviceErrorCode.deniedByUser,
-          'Approval timed out after ${_approvalTimeout.inSeconds}s.',
+          secs > 0
+              ? 'Approval timed out after ${secs}s.'
+              : 'Approval timed out.',
         );
         _finishExecution(
           active,
@@ -1073,6 +1127,11 @@ class DeviceControlControllerImpl extends DeviceControlController {
     final completer = Completer<ApprovalDecision?>();
     _pendingApprovalCompleters[call.requestId] = completer;
 
+    final timeout = _approvalTimeout;
+    final expiresAt =
+        timeout != null && timeout > Duration.zero
+            ? DateTime.now().toUtc().add(timeout)
+            : null;
     final approval = PendingDeviceApproval(
       id: call.requestId,
       conversationId: call.conversationId,
@@ -1086,16 +1145,23 @@ class DeviceControlControllerImpl extends DeviceControlController {
               ? call.args['cwd'] as String
               : workDir)
           : workDir,
-      expiresAt: DateTime.now().toUtc().add(_approvalTimeout),
+      expiresAt: expiresAt,
     );
     _pendingApprovals = [..._pendingApprovals, approval];
 
+    final shouldPauseServer = timeout == null || timeout <= Duration.zero;
+    if (shouldPauseServer && _isWsConnected()) {
+      _sendWs(DeviceMessages.toolApprovalWait(requestId: call.requestId));
+    }
+
     var didTimeout = false;
-    _pendingApprovalTimers[call.requestId] = Timer(_approvalTimeout, () {
-      if (_disposed) return;
-      didTimeout = true;
-      _completePendingApproval(call.requestId, null);
-    });
+    if (!shouldPauseServer) {
+      _pendingApprovalTimers[call.requestId] = Timer(timeout, () {
+        if (_disposed) return;
+        didTimeout = true;
+        _completePendingApproval(call.requestId, null);
+      });
+    }
 
     unawaited(
       active.token.whenCancelled.then((_) {
@@ -1106,6 +1172,9 @@ class DeviceControlControllerImpl extends DeviceControlController {
 
     _safeNotifyListeners();
     final decision = await completer.future;
+    if (shouldPauseServer && !_disposed && _isWsConnected()) {
+      _sendWs(DeviceMessages.toolApprovalResume(requestId: call.requestId));
+    }
     return (decision: decision, timedOut: didTimeout && decision == null);
   }
 

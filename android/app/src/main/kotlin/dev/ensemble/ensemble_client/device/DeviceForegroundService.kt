@@ -67,9 +67,9 @@ class DeviceForegroundService : Service() {
                 val approvalTitle = intent.getStringExtra(EXTRA_APPROVAL_TITLE)
                 val approvalSummary = intent.getStringExtra(EXTRA_APPROVAL_SUMMARY)
                 val approvalTimeoutMs = if (intent.hasExtra(EXTRA_APPROVAL_TIMEOUT_MS)) {
-                    intent.getLongExtra(EXTRA_APPROVAL_TIMEOUT_MS, DEFAULT_APPROVAL_TIMEOUT_MS)
+                    intent.getLongExtra(EXTRA_APPROVAL_TIMEOUT_MS, NO_APPROVAL_TIMEOUT_MS)
                 } else {
-                    DEFAULT_APPROVAL_TIMEOUT_MS
+                    NO_APPROVAL_TIMEOUT_MS
                 }
                 currentStatus = status
                 currentPendingApprovals = pending
@@ -160,6 +160,7 @@ class DeviceForegroundService : Service() {
             ).apply {
                 description = "Shown while Ensemble Remote Control is active."
                 setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             nm.createNotificationChannel(active)
         }
@@ -171,16 +172,20 @@ class DeviceForegroundService : Service() {
             ).apply {
                 description = "Heads-up alerts when a remote control action requires your approval."
                 enableVibration(true)
+                enableLights(true)
+                lightColor = COLOR_APPROVAL_ACCENT
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             nm.createNotificationChannel(approval)
         }
     }
 
     private fun buildActiveNotification(status: String): Notification {
-        val title = if (status.isBlank()) {
-            "Remote control active"
+        val title = "Remote control active"
+        val body = if (status.isBlank() || status == title) {
+            "Connected and ready. Tap Stop to detach."
         } else {
-            "Remote control active · $status"
+            status
         }
 
         val openPendingIntent = buildOpenActivityPendingIntent(requestCode = 101)
@@ -206,17 +211,27 @@ class DeviceForegroundService : Service() {
             buildOpenActivityPendingIntent(requestCode = 103),
         ).build()
 
-        return Notification.Builder(this, CHANNEL_ACTIVE)
-            .setSmallIcon(R.mipmap.ic_launcher)
+        val builder = Notification.Builder(this, CHANNEL_ACTIVE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(COLOR_ACTIVE_ACCENT)
+            .setSubText("Remote Control")
             .setContentTitle(title)
-            .setContentText("Tap Open to view session or Stop to detach.")
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(true)
+            .setWhen(sessionStartedAtMs)
+            .setUsesChronometer(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setContentIntent(openPendingIntent)
             .addAction(stopAction)
             .addAction(openAction)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder.build()
     }
 
     private fun updateApprovalNotification(
@@ -238,12 +253,17 @@ class DeviceForegroundService : Service() {
         } else {
             "Approval needed"
         }
-        val text = when {
+        val detail = when {
             !approvalSummary.isNullOrBlank() && pendingApprovals == 1 -> approvalSummary
             !approvalSummary.isNullOrBlank() ->
                 "$approvalSummary (+${pendingApprovals - 1} more)"
             pendingApprovals == 1 -> "1 remote control action requires your approval."
             else -> "$pendingApprovals remote control actions require your approval."
+        }
+        val text = if (approvalTimeoutMs <= 0L) {
+            "$detail\nPaused until you choose Allow or Deny."
+        } else {
+            detail
         }
 
         val openPendingIntent = buildOpenActivityPendingIntent(requestCode = 104)
@@ -284,23 +304,33 @@ class DeviceForegroundService : Service() {
         ).build()
 
         val notification = Notification.Builder(this, CHANNEL_APPROVAL)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(COLOR_APPROVAL_ACCENT)
+            .setSubText("Action paused")
             .setContentTitle(title)
-            .setContentText(text)
+            .setContentText(detail)
             .setStyle(Notification.BigTextStyle().bigText(text))
+            .setOngoing(true)
             .setAutoCancel(false)
-            .setCategory(Notification.CATEGORY_CALL)
+            .setShowWhen(true)
+            .setWhen(System.currentTimeMillis())
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setCategory(Notification.CATEGORY_REMINDER)
             .setContentIntent(openPendingIntent)
-            .addAction(allowAction)
             .addAction(denyAction)
+            .addAction(allowAction)
             .build()
         nm.notify(NOTIFICATION_ID_APPROVAL, notification)
 
-        scheduleApprovalTimeout(
-            appContext = applicationContext,
-            approvalId = approvalId,
-            timeoutMs = approvalTimeoutMs,
-        )
+        if (approvalTimeoutMs > 0L) {
+            scheduleApprovalTimeout(
+                appContext = applicationContext,
+                approvalId = approvalId,
+                timeoutMs = approvalTimeoutMs,
+            )
+        } else {
+            cancelApprovalTimeout()
+        }
     }
 
     private fun buildOpenActivityPendingIntent(requestCode: Int): PendingIntent {
@@ -337,10 +367,15 @@ class DeviceForegroundService : Service() {
         const val EXTRA_APPROVAL_TITLE = "approvalTitle"
         const val EXTRA_APPROVAL_SUMMARY = "approvalSummary"
         const val EXTRA_APPROVAL_TIMEOUT_MS = "approvalTimeoutMs"
-        private const val DEFAULT_APPROVAL_TIMEOUT_MS = 120_000L
+        private const val NO_APPROVAL_TIMEOUT_MS = 0L
+        private const val COLOR_ACTIVE_ACCENT = 0xFF10B981.toInt()
+        private const val COLOR_APPROVAL_ACCENT = 0xFFF59E0B.toInt()
 
         private val mainHandler = Handler(Looper.getMainLooper())
         private val approvalEpoch = AtomicLong(0)
+
+        @Volatile
+        private var sessionStartedAtMs: Long = System.currentTimeMillis()
 
         @Volatile
         private var stopFallbackRunnable: Runnable? = null
@@ -364,7 +399,7 @@ class DeviceForegroundService : Service() {
         private var currentApprovalSummary: String? = null
 
         @Volatile
-        private var currentApprovalTimeoutMs: Long = DEFAULT_APPROVAL_TIMEOUT_MS
+        private var currentApprovalTimeoutMs: Long = NO_APPROVAL_TIMEOUT_MS
 
         @Volatile
         private var startRequested: Boolean = false
@@ -379,6 +414,9 @@ class DeviceForegroundService : Service() {
         private var projectionReadyLatch: CountDownLatch? = null
 
         fun start(context: Context, status: String) {
+            if (!startRequested && !isRunning) {
+                sessionStartedAtMs = System.currentTimeMillis()
+            }
             startRequested = true
             val intent = Intent(context, DeviceForegroundService::class.java).apply {
                 action = ACTION_START
@@ -411,9 +449,7 @@ class DeviceForegroundService : Service() {
                 if (!approvalSummary.isNullOrBlank()) {
                     putExtra(EXTRA_APPROVAL_SUMMARY, approvalSummary)
                 }
-                if (approvalTimeoutMs != null && approvalTimeoutMs > 0L) {
-                    putExtra(EXTRA_APPROVAL_TIMEOUT_MS, approvalTimeoutMs)
-                }
+                putExtra(EXTRA_APPROVAL_TIMEOUT_MS, approvalTimeoutMs ?: NO_APPROVAL_TIMEOUT_MS)
             }
             context.startForegroundService(intent)
         }
@@ -426,7 +462,7 @@ class DeviceForegroundService : Service() {
             currentApprovalId = null
             currentApprovalTitle = null
             currentApprovalSummary = null
-            currentApprovalTimeoutMs = DEFAULT_APPROVAL_TIMEOUT_MS
+            currentApprovalTimeoutMs = NO_APPROVAL_TIMEOUT_MS
             cancelApprovalTimeout()
             cancelApprovalNotification(context)
             if (!shouldStopService) {

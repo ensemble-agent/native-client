@@ -88,6 +88,7 @@ class AppController extends ChangeNotifier {
       _ownsDeviceControl = true;
     }
     _deviceControl.addListener(_syncAndroidForegroundLifecycle);
+    _conversationsNotifier.addListener(_syncAndroidForegroundLifecycle);
     _androidDeviceHost.bindController(_deviceControl);
     if (_storage.hasDarkModePreference()) {
       _setDarkModeValue(_storage.getDarkMode());
@@ -185,6 +186,7 @@ class AppController extends ChangeNotifier {
         value is DeviceControlControllerImpl ? value : null;
     _ownsDeviceControl = false;
     _deviceControl.addListener(_syncAndroidForegroundLifecycle);
+    _conversationsNotifier.addListener(_syncAndroidForegroundLifecycle);
     _androidDeviceHost.bindController(_deviceControl);
   }
   final AndroidDeviceHost _androidDeviceHost;
@@ -3878,12 +3880,35 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  String? _lastOverlaySyncKey;
+
   void _syncAndroidForegroundLifecycle() {
     if (!Platform.isAndroid &&
         identical(_androidDeviceHost, AndroidDeviceHost.instance)) {
       return;
     }
     final attached = deviceControl.attachedConversationIds.isNotEmpty;
+    final anyAttachedRunning = attached &&
+        deviceControl.attachedConversationIds.any((id) {
+          for (final c in _conversations) {
+            if (c.id == id && c.isRunning) return true;
+          }
+          return false;
+        });
+    final working =
+        attached && (anyAttachedRunning || deviceControl.currentActivity != null);
+    final overlayKey =
+        '${deviceControl.settings.showAgentCursor}:${deviceControl.settings.showWorkingBorder}:$working';
+    if (overlayKey != _lastOverlaySyncKey) {
+      _lastOverlaySyncKey = overlayKey;
+      unawaited(
+        _androidDeviceHost.setVisualOverlayState(
+          showCursor: deviceControl.settings.showAgentCursor,
+          showBorder: deviceControl.settings.showWorkingBorder,
+          working: working,
+        ),
+      );
+    }
     if (!attached) {
       if (_androidForegroundRunning) {
         _androidForegroundRunning = false;

@@ -2191,6 +2191,156 @@ class _SettingsModalState extends State<SettingsModal>
               ],
             ),
             const SizedBox(height: 18),
+            if (isAndroid) ...[
+              const _SettingsSectionLabel(label: 'SHIZUKU (ADB SHELL)'),
+              const SizedBox(height: 8),
+              Builder(
+                builder: (_) {
+                  final shz = dc.shizukuStatus;
+                  final badgeLabel = shz.granted
+                      ? (shz.uid == 0 ? 'Root' : 'Granted')
+                      : !shz.installed
+                          ? 'Not installed'
+                          : !shz.running
+                              ? 'Not running'
+                              : 'Permission needed';
+                  final badgeColor = shz.granted
+                      ? EnsembleTokens.mint
+                      : shz.installed
+                          ? const Color(0xFFF59E0B)
+                          : t.textMuted;
+                  final hint = shz.hint ??
+                      'Install Shizuku to run ADB shell commands without a computer.';
+                  return _SettingsCard(
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            LucideIcons.terminal,
+                            size: 16,
+                            color: shz.granted
+                                ? EnsembleTokens.mint
+                                : t.textSecondary,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Shizuku ADB shell',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    color: t.text,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  hint,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: t.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          _SettingsShareBadge(
+                            label: badgeLabel,
+                            tint: shz.granted || shz.installed
+                                ? badgeColor
+                                : null,
+                          ),
+                          if (!shz.granted && shz.installed) ...[
+                            const SizedBox(width: 6),
+                            SizedBox(
+                              height: 32,
+                              child: FilledButton(
+                                key: const ValueKey('remote-shizuku-action'),
+                                onPressed: shz.running
+                                    ? dc.requestShizukuPermission
+                                    : dc.openShizukuApp,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: t.text,
+                                  foregroundColor: t.bg,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                ),
+                                child: Text(
+                                  shz.running ? 'Grant' : 'Open',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      Divider(height: 18, color: t.border),
+                      _SettingsRow(
+                        icon: LucideIcons.shieldCheck,
+                        title: 'Use Shizuku for shell commands',
+                        subtitle:
+                            'Route shell_exec through Shizuku (UID 2000 ADB shell) when granted',
+                        trailing: _EnsembleSwitch(
+                          key: const ValueKey('remote-shizuku-switch'),
+                          value: s.useShizukuForShell,
+                          onChanged: (v) => dc.updateSettings(
+                            s.copyWith(useShizukuForShell: v),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 18),
+              const _SettingsSectionLabel(label: 'VISUAL INDICATORS'),
+              const SizedBox(height: 8),
+              _SettingsCard(
+                children: [
+                  _SettingsRow(
+                    icon: LucideIcons.mousePointer2,
+                    title: 'Agent tap cursor',
+                    subtitle:
+                        'Show a cursor and ripple wherever the agent taps, drags, or scrolls',
+                    trailing: _EnsembleSwitch(
+                      key: const ValueKey('remote-cursor-switch'),
+                      value: s.showAgentCursor,
+                      onChanged: (v) => dc.updateSettings(
+                        s.copyWith(showAgentCursor: v),
+                      ),
+                    ),
+                  ),
+                  Divider(height: 18, color: t.border),
+                  _SettingsRow(
+                    icon: LucideIcons.scan,
+                    title: 'Breathing screen border',
+                    subtitle:
+                        'Pulse softly around the screen edges while the agent is working',
+                    trailing: _EnsembleSwitch(
+                      key: const ValueKey('remote-border-switch'),
+                      value: s.showWorkingBorder,
+                      onChanged: (v) => dc.updateSettings(
+                        s.copyWith(showWorkingBorder: v),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+            ],
             Row(
               children: [
                 const Expanded(
