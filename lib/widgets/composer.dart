@@ -167,6 +167,7 @@ class ComposerBox extends StatefulWidget {
     this.contextIndicatorEnabled = true,
     this.maxUploadSizeMb,
     this.isMaximized,
+    this.expandFill,
     this.onToggleMaximize,
   });
 
@@ -231,6 +232,7 @@ class ComposerBox extends StatefulWidget {
   final bool contextIndicatorEnabled;
   final int? maxUploadSizeMb;
   final bool? isMaximized;
+  final bool? expandFill;
   final VoidCallback? onToggleMaximize;
 
   @override
@@ -261,6 +263,7 @@ class _ComposerBoxState extends State<ComposerBox> {
   bool _localMaximized = false;
 
   bool get _isMaximized => widget.isMaximized ?? _localMaximized;
+  bool get _expandFill => widget.expandFill ?? _isMaximized;
 
   void _toggleMaximized() {
     if (widget.onToggleMaximize != null) {
@@ -732,9 +735,10 @@ class _ComposerBoxState extends State<ComposerBox> {
     final screenH = MediaQuery.sizeOf(context).height;
     final promptMaxHeight = (screenH * 0.42).clamp(180.0, 420.0);
     final maximized = _isMaximized;
+    final expandFill = _expandFill;
 
     return Stack(
-      fit: maximized ? StackFit.expand : StackFit.loose,
+      fit: expandFill ? StackFit.expand : StackFit.loose,
       children: [
         Padding(
           padding: const EdgeInsets.only(right: 34),
@@ -851,7 +855,7 @@ class _ComposerBoxState extends State<ComposerBox> {
                 focusNode: _focusNode,
                 markdownAutoFormatEnabled: widget.markdownAutoFormatEnabled,
                 maxHeight: promptMaxHeight,
-                expanded: maximized,
+                expanded: expandFill,
                 placeholder: widget.isStreaming
                     ? 'Steer active response (Enter) · Hold Ctrl to queue'
                     : widget.isRecordingVoice
@@ -919,10 +923,23 @@ class _ComposerBoxState extends State<ComposerBox> {
               child: SizedBox(
                 width: 28,
                 height: 28,
-                child: Icon(
-                  maximized ? LucideIcons.minimize2 : LucideIcons.maximize2,
-                  size: 14.5,
-                  color: t.textMuted,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  switchInCurve: EnsembleSprings.appleEase,
+                  switchOutCurve: EnsembleSprings.appleEase,
+                  transitionBuilder: (child, anim) => FadeTransition(
+                    opacity: anim,
+                    child: ScaleTransition(
+                      scale: Tween<double>(begin: 0.78, end: 1.0).animate(anim),
+                      child: child,
+                    ),
+                  ),
+                  child: Icon(
+                    maximized ? LucideIcons.minimize2 : LucideIcons.maximize2,
+                    key: ValueKey<bool>(maximized),
+                    size: 14.5,
+                    color: t.textMuted,
+                  ),
                 ),
               ),
             ),
@@ -1108,7 +1125,7 @@ class _ComposerBoxState extends State<ComposerBox> {
         ],
       ),
       child: Column(
-        mainAxisSize: _isMaximized ? MainAxisSize.max : MainAxisSize.min,
+        mainAxisSize: _expandFill ? MainAxisSize.max : MainAxisSize.min,
         children: [
           SpringCollapse(
             visible: chatDragOver,
@@ -1181,7 +1198,7 @@ class _ComposerBoxState extends State<ComposerBox> {
               ),
             ),
           ),
-          if (_isMaximized)
+          if (_expandFill)
             Expanded(
               child: _buildPromptEditorStack(t, computeCanSend),
             )

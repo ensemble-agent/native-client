@@ -65,7 +65,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   late final AnimationController _workspaceCtrl;
   late final AnimationController _artifactCtrl;
   late final AnimationController _composerDockCtrl;
+  late final AnimationController _composerMaxCtrl;
   late final AnimationController _messageRevealCtrl;
+  double _lastNormalComposerHeight = 112.0;
   ArtifactItem? _lastArtifact;
   bool _lastRightPanelWasBrowser = false;
   int _lastLaunchNonce = 0;
@@ -134,6 +136,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _composerDockCtrl = AnimationController.unbounded(
       vsync: this,
       value: _lastIsEmpty ? 0.0 : 1.0,
+    );
+    _composerMaxCtrl = AnimationController.unbounded(
+      vsync: this,
+      value: 0.0,
     );
     _messageRevealCtrl = AnimationController.unbounded(
       vsync: this,
@@ -446,7 +452,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   void _toggleComposerMaximized() {
-    setState(() => _composerMaximized = !_composerMaximized);
+    final next = !_composerMaximized;
+    setState(() => _composerMaximized = next);
+    _composerMaxCtrl.animateSpringTo(
+      next ? 1.0 : 0.0,
+      spring: EnsembleSprings.drawer,
+    );
   }
 
   void _scrollToBottom() {
@@ -860,6 +871,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _workspaceCtrl.dispose();
     _artifactCtrl.dispose();
     _composerDockCtrl.dispose();
+    _composerMaxCtrl.dispose();
     _messageRevealCtrl.dispose();
     super.dispose();
   }
@@ -1008,22 +1020,33 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       },
     );
 
-    final composerArea = Padding(
-      padding: EdgeInsets.fromLTRB(
-        12,
-        _composerMaximized ? 12 : 0,
-        12,
-        0,
-      ),
-      child: Center(
-        heightFactor: _composerMaximized ? null : 1.0,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: _composerMaximized ? double.infinity : 768,
+    final composerArea = AnimatedBuilder(
+      animation: _composerMaxCtrl,
+      builder: (context, _) {
+        final maxV = _composerMaxCtrl.value.clamp(0.0, 1.0);
+        final expandFill = _composerMaximized || maxV > 0.001;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            12,
+            12.0 * maxV,
+            12,
+            0,
           ),
-          child: Column(
-            mainAxisSize: _composerMaximized ? MainAxisSize.max : MainAxisSize.min,
-            children: [
+          child: LayoutBuilder(
+            builder: (context, areaConstraints) {
+              final fullW = max(0.0, areaConstraints.maxWidth);
+              final baseW = min(768.0, fullW);
+              final animW = baseW + (fullW - baseW) * maxV;
+              return Center(
+                heightFactor: expandFill ? null : 1.0,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: animW,
+                  ),
+                  child: Column(
+                    mainAxisSize:
+                        expandFill ? MainAxisSize.max : MainAxisSize.min,
+                    children: [
               ListenableBuilder(
                 listenable: ctrl.updater,
                 builder: (_, _) => UpdateBanner(
@@ -1081,7 +1104,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 },
               ),
               Flexible(
-                fit: _composerMaximized ? FlexFit.tight : FlexFit.loose,
+                fit: expandFill ? FlexFit.tight : FlexFit.loose,
                 child: ListenableBuilder(
                   listenable: Listenable.merge([
                     ctrl.composerListenable,
@@ -1094,7 +1117,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     final queued = ctrl.queuedPrompts;
                     return Column(
                       mainAxisSize:
-                          _composerMaximized ? MainAxisSize.max : MainAxisSize.min,
+                          expandFill ? MainAxisSize.max : MainAxisSize.min,
                     children: [
                       if (queued.isNotEmpty)
                         Container(
@@ -1258,7 +1281,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           ),
                         ),
                       Flexible(
-                        fit: _composerMaximized ? FlexFit.tight : FlexFit.loose,
+                        fit: expandFill ? FlexFit.tight : FlexFit.loose,
                         child: Builder(
                           builder: (_) {
                           final maxAllowedPerm =
@@ -1274,6 +1297,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           return ComposerBox(
                             focusNode: _composerFocusNode,
                             isMaximized: _composerMaximized,
+                            expandFill: expandFill,
                             onToggleMaximize: _toggleComposerMaximized,
                             onEditLastUserMessage: _editLastUserMessage,
                             markdownAutoFormatEnabled:
@@ -1374,7 +1398,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             ],
           ),
         ),
-      ),
+              );
+            },
+          ),
+        );
+      },
     );
 
     final showLeftMenuButton = !isDesktop || !_sidebarOpen;
@@ -1864,18 +1892,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               AnimatedBuilder(
                 animation: Listenable.merge([
                   _composerDockCtrl,
+                  _composerMaxCtrl,
                   _messageRevealCtrl,
                 ]),
                 builder: (context, child) {
                   final v = _composerDockCtrl.value;
+                  final maxV = _composerMaxCtrl.value.clamp(0.0, 1.0);
+                  final bgFade = (1.0 - maxV * 1.4).clamp(0.0, 1.0);
                   final revealV = _messageRevealCtrl.value.clamp(0.0, 1.0);
-                  final emptyOpacity = (1.0 - v * 2.2).clamp(0.0, 1.0);
-                  final dockedOpacity = v.clamp(0.0, 1.0);
+                  final emptyOpacity =
+                      (1.0 - v * 2.2).clamp(0.0, 1.0) * bgFade;
+                  final dockedOpacity = v.clamp(0.0, 1.0) * bgFade;
                   final messagesOpacity = min(dockedOpacity, revealV);
                   final hideEmpty =
-                      _composerMaximized || (v >= 0.999 && !_lastIsEmpty);
+                      maxV >= 0.999 || (v >= 0.999 && !_lastIsEmpty);
                   final hideDocked =
-                      _composerMaximized ||
+                      maxV >= 0.999 ||
                           (dockedOpacity <= 0.001 && _lastIsEmpty);
 
                   return GestureDetector(
@@ -1914,8 +1946,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     },
                     child: CustomMultiChildLayout(
                       delegate: _ChatBodyLayoutDelegate(
-                        dockProgress: _composerMaximized ? 1.0 : v,
-                        maximized: _composerMaximized,
+                        dockProgress: v,
+                        maximizeProgress: maxV,
+                        isMaximizing: _composerMaximized || maxV > 0.001,
+                        normalComposerHeight: _lastNormalComposerHeight,
+                        onNormalHeightMeasured: (h) {
+                          _lastNormalComposerHeight = h;
+                        },
                       ),
                     children: [
                       LayoutId(
@@ -2967,11 +3004,17 @@ enum _ChatSlot { messages, heading, chips, footer, composer }
 class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
   _ChatBodyLayoutDelegate({
     required this.dockProgress,
-    this.maximized = false,
+    this.maximizeProgress = 0.0,
+    this.isMaximizing = false,
+    this.normalComposerHeight = 112.0,
+    this.onNormalHeightMeasured,
   });
 
   final double dockProgress;
-  final bool maximized;
+  final double maximizeProgress;
+  final bool isMaximizing;
+  final double normalComposerHeight;
+  final ValueChanged<double>? onNormalHeightMeasured;
 
   @override
   void performLayout(Size size) {
@@ -2983,26 +3026,41 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
 
     final footerSize = layoutChild(_ChatSlot.footer, widthConstraints);
     final maxComposerH = max(0.0, size.height - footerSize.height);
-    final composerSize = layoutChild(
-      _ChatSlot.composer,
-      maximized
-          ? BoxConstraints.tightFor(
-              width: size.width,
-              height: max(0.0, maxComposerH - 6.0),
-            )
-          : BoxConstraints(
-              minWidth: size.width,
-              maxWidth: size.width,
-              maxHeight: maxComposerH,
-            ),
-    );
+    final maxV = maximizeProgress.clamp(0.0, 1.0);
+    final targetExpandedH = max(0.0, maxComposerH - 6.0);
+
+    final Size composerSize;
+    final double baseH;
+    if (!isMaximizing && maxV <= 0.001) {
+      composerSize = layoutChild(
+        _ChatSlot.composer,
+        BoxConstraints(
+          minWidth: size.width,
+          maxWidth: size.width,
+          maxHeight: maxComposerH,
+        ),
+      );
+      baseH = composerSize.height;
+      onNormalHeightMeasured?.call(baseH);
+    } else {
+      baseH = min(normalComposerHeight, targetExpandedH);
+      final animH = (baseH + (targetExpandedH - baseH) * maxV)
+          .clamp(baseH, maxComposerH);
+      composerSize = layoutChild(
+        _ChatSlot.composer,
+        BoxConstraints.tightFor(
+          width: size.width,
+          height: animH,
+        ),
+      );
+    }
+
     final headingSize = layoutChild(_ChatSlot.heading, widthConstraints);
     final chipsSize = layoutChild(_ChatSlot.chips, widthConstraints);
 
-    final dockedY =
-        max(0.0, size.height - footerSize.height - 6.0 - composerSize.height);
+    final dockedY = max(0.0, size.height - footerSize.height - 6.0 - baseH);
     final totalEmptyH =
-        headingSize.height + 22.0 + composerSize.height + 16.0 + chipsSize.height;
+        headingSize.height + 22.0 + baseH + 16.0 + chipsSize.height;
     final availableCenterH = max(0.0, size.height - footerSize.height);
     final maxEmptyTop = max(8.0, dockedY - headingSize.height - 22.0);
     final emptyTop = ((availableCenterH - (totalEmptyH + 24.0)) / 2.0)
@@ -3010,10 +3068,12 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
     final minCenteredY = min(8.0, dockedY);
     final centeredY =
         (emptyTop + headingSize.height + 22.0).clamp(minCenteredY, dockedY);
-    final composerY =
-        maximized ? 0.0 : centeredY + (dockedY - centeredY) * dockProgress;
+    final normalY = centeredY + (dockedY - centeredY) * dockProgress;
+    final composerY = (normalY + (0.0 - normalY) * maxV)
+        .clamp(0.0, max(0.0, size.height - footerSize.height))
+        .toDouble();
 
-    final messagesH = max(0.0, composerY - 4.0);
+    final messagesH = max(0.0, normalY - 4.0);
     layoutChild(
       _ChatSlot.messages,
       BoxConstraints.tightFor(width: size.width, height: messagesH),
@@ -3023,11 +3083,11 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
     positionChild(_ChatSlot.composer, Offset(0, composerY));
     positionChild(
       _ChatSlot.heading,
-      Offset(0, composerY - 22.0 - headingSize.height),
+      Offset(0, normalY - 22.0 - headingSize.height),
     );
     positionChild(
       _ChatSlot.chips,
-      Offset(0, composerY + composerSize.height + 16.0),
+      Offset(0, normalY + baseH + 16.0),
     );
     positionChild(
       _ChatSlot.footer,
@@ -3038,7 +3098,9 @@ class _ChatBodyLayoutDelegate extends MultiChildLayoutDelegate {
   @override
   bool shouldRelayout(covariant _ChatBodyLayoutDelegate oldDelegate) =>
       oldDelegate.dockProgress != dockProgress ||
-      oldDelegate.maximized != maximized;
+      oldDelegate.maximizeProgress != maximizeProgress ||
+      oldDelegate.isMaximizing != isMaximizing ||
+      oldDelegate.normalComposerHeight != normalComposerHeight;
 }
 
 class _HeaderIconButton extends StatelessWidget {

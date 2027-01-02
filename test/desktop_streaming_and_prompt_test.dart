@@ -262,14 +262,25 @@ void main() {
       await tester.pumpAndSettle();
 
       final normalHeight = tester.getRect(find.byType(ComposerBox)).height;
+      final normalWidth = tester.getRect(find.byType(ComposerBox)).width;
       final maxBtn = find.byKey(const ValueKey('composer-maximize-button'));
       expect(maxBtn, findsOneWidget);
 
       await tester.tap(maxBtn);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+
+      final midRect = tester.getRect(find.byType(ComposerBox));
+      expect(midRect.height, greaterThan(normalHeight));
+      expect(midRect.width, greaterThan(normalWidth));
+
       await tester.pumpAndSettle();
 
       final expandedHeight = tester.getRect(find.byType(ComposerBox)).height;
+      final expandedWidth = tester.getRect(find.byType(ComposerBox)).width;
       expect(expandedHeight, greaterThan(normalHeight + 350.0));
+      expect(expandedHeight, greaterThan(midRect.height));
+      expect(expandedWidth, greaterThan(midRect.width));
       expect(
         tester.widget<TextField>(fieldFinder).controller?.text,
         'My long draft prompt',
