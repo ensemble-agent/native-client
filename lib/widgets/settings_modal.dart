@@ -259,8 +259,10 @@ class _SettingsModalState extends State<SettingsModal>
     final clampedTab = _tab.clamp(0, tabs.length - 1);
     final selectedLabel = tabs[clampedTab].label;
 
-    final maxDesktopWidth = (screen.width - 32).clamp(320.0, 1080.0);
-    final maxDesktopHeight = (screen.height - 32).clamp(320.0, 860.0);
+    final maxDesktopWidth =
+        screen.width >= 680 ? (screen.width - 32) : screen.width;
+    final maxDesktopHeight =
+        screen.height >= 640 ? (screen.height - 32) : screen.height;
     final desktopWidth = (screen.width * 0.78)
         .clamp(640.0, 1080.0)
         .clamp(0.0, maxDesktopWidth);
