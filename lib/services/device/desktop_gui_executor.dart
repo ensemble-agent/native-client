@@ -8,6 +8,7 @@ import '../../models/device_protocol.dart';
 import 'desktop/coordinate_mapper.dart';
 import 'desktop/desktop_platform_channel.dart';
 import 'desktop/key_parser.dart';
+import 'desktop/linux_portal_backend.dart';
 import 'desktop/linux_wayland_backend.dart';
 import 'device_executor.dart';
 
@@ -25,12 +26,23 @@ class DesktopGuiExecutor implements DeviceExecutor {
     ExecutableLookup? executableLookup,
     ProcessRunner? processRunner,
     CoordinateMapper? coordinateMapper,
+    LinuxPortalBackend? portalBackend,
+    bool enablePortalBackend = true,
   })  : _platform = platformOverride ?? _detectPlatform(),
         _channel = channelClient ?? MethodChannelDesktopClient(),
         _envLookup = environmentLookup ?? (() => Platform.environment),
         _findExecutable = executableLookup ?? _defaultFindExecutable,
         _runProcess = processRunner ?? defaultRunProcess,
-        _coordinates = coordinateMapper ?? CoordinateMapper();
+        _coordinates = coordinateMapper ?? CoordinateMapper(),
+        _enablePortalBackend = enablePortalBackend {
+    _portal = portalBackend ??
+        (enablePortalBackend
+            ? LinuxPortalBackend(
+                findExecutable: _findExecutable,
+                channel: _channel,
+              )
+            : null);
+  }
 
   final DesktopHostPlatform _platform;
   final DesktopChannelClient _channel;
@@ -38,7 +50,13 @@ class DesktopGuiExecutor implements DeviceExecutor {
   final ExecutableLookup _findExecutable;
   final ProcessRunner _runProcess;
   final CoordinateMapper _coordinates;
+  final bool _enablePortalBackend;
+  LinuxPortalBackend? _portal;
   int _opSeq = 0;
+
+  Future<void> dispose() async {
+    await _portal?.dispose();
+  }
 
   static const Set<String> _desktopTools = {
     'screen_capture',
@@ -489,6 +507,28 @@ class DesktopGuiExecutor implements DeviceExecutor {
       _platform == DesktopHostPlatform.linux &&
       detectLinuxSession(_envLookup()) == LinuxSessionType.wayland;
 
+  bool get _preferPortalOnWayland {
+    if (!_enablePortalBackend || _portal == null) return false;
+    if (_portal!.isActive) return true;
+    if (_portal!.isUnavailable) return false;
+    final desktop = (_envLookup()['XDG_CURRENT_DESKTOP'] ?? '').toLowerCase();
+    return desktop.contains('gnome') ||
+        desktop.contains('ubuntu') ||
+        desktop.contains('cosmic');
+  }
+
+  bool get _shouldTryPortalForInput {
+    if (!_enablePortalBackend || _portal == null) return false;
+    if (_portal!.isActive) return true;
+    if (_portal!.isUnavailable) return false;
+    final desktop = (_envLookup()['XDG_CURRENT_DESKTOP'] ?? '').toLowerCase();
+    return desktop.contains('gnome') ||
+        desktop.contains('ubuntu') ||
+        desktop.contains('cosmic') ||
+        desktop.contains('kde') ||
+        desktop.contains('plasma');
+  }
+
   Future<DeviceToolResult> _executeScreenCapture(
     Map<String, dynamic> args, {
     required CancellationToken opCancel,
@@ -511,14 +551,62 @@ class DesktopGuiExecutor implements DeviceExecutor {
         runProcess: _runProcess,
         channel: _channel,
       );
-      final cap = await wayland.captureScreen(
-        display: display,
-        maxWidth: maxWidth,
-        maxBytes: kMaxScreenCaptureJpegBytes,
-        cancel: opCancel,
-        opId: opId,
-        onNativeInvoke: onNativeInvoke,
-      );
+      WaylandCaptureResult? cap;
+      final portal = _portal;
+      final tryPortalFirst = _preferPortalOnWayland;
+
+      if (tryPortalFirst && portal != null) {
+        try {
+          cap = await portal.captureScreen(
+            display: display,
+            maxWidth: maxWidth,
+            maxBytes: kMaxScreenCaptureJpegBytes,
+            cancel: opCancel,
+            opId: opId,
+            onNativeInvoke: onNativeInvoke,
+          );
+        } on PortalUserCancelledException {
+          rethrow;
+        } on DesktopCancelledException {
+          rethrow;
+        } on TimeoutException {
+          rethrow;
+        } on PortalUnavailableException {
+          // Fall back to LinuxWaylandBackend below.
+        } catch (_) {
+          // Fall back to LinuxWaylandBackend below (e.g., PipeWire hiccup).
+        }
+      }
+
+      if (cap == null) {
+        WaylandOutputInfo? portalOverride;
+        final stream = portal?.activeStream;
+        if (portal != null &&
+            portal.isActive &&
+            stream != null &&
+            stream.width > 0 &&
+            stream.height > 0) {
+          portalOverride = WaylandOutputInfo(
+            name: 'portal',
+            x: 0.0,
+            y: 0.0,
+            width: stream.width,
+            height: stream.height,
+          );
+        }
+        // If we already opened a portal session (PipeWire unavailable), avoid
+        // popping a second Screenshot portal dialog if spectacle/dbus/etc.
+        // exists, or only let xdg-portal run when RemoteDesktop failed.
+        cap = await wayland.captureScreen(
+          display: display,
+          maxWidth: maxWidth,
+          maxBytes: kMaxScreenCaptureJpegBytes,
+          overrideOutput: portalOverride,
+          cancel: opCancel,
+          opId: opId,
+          onNativeInvoke: onNativeInvoke,
+        );
+      }
       final transform = DisplayCaptureTransform(
         display: cap.display,
         capturedWidth: cap.width,
@@ -634,6 +722,25 @@ class DesktopGuiExecutor implements DeviceExecutor {
 
     final mapped = _coordinates.mapPoint(x, y);
     if (_isWaylandLinux) {
+      final portal = _portal;
+      if (portal != null && _shouldTryPortalForInput) {
+        try {
+          await portal.inputClick(
+            x: mapped.x,
+            y: mapped.y,
+            button: button,
+            count: count,
+            cancel: opCancel,
+          );
+          return DeviceToolResult.text('ok');
+        } on PortalUserCancelledException {
+          rethrow;
+        } on DesktopCancelledException {
+          rethrow;
+        } on PortalUnavailableException {
+          // Fall back to ydotool below.
+        }
+      }
       final wayland = LinuxWaylandBackend(
         findExecutable: _findExecutable,
         runProcess: _runProcess,
@@ -699,6 +806,19 @@ class DesktopGuiExecutor implements DeviceExecutor {
     }
 
     if (_isWaylandLinux) {
+      final portal = _portal;
+      if (portal != null && _shouldTryPortalForInput) {
+        try {
+          await portal.inputType(text, cancel: opCancel);
+          return DeviceToolResult.text('ok');
+        } on PortalUserCancelledException {
+          rethrow;
+        } on DesktopCancelledException {
+          rethrow;
+        } on PortalUnavailableException {
+          // Fall back to wtype/ydotool below.
+        }
+      }
       final wayland = LinuxWaylandBackend(
         findExecutable: _findExecutable,
         runProcess: _runProcess,
@@ -734,6 +854,19 @@ class DesktopGuiExecutor implements DeviceExecutor {
     final chord = DesktopKeyParser.parse(rawKeys);
 
     if (_isWaylandLinux) {
+      final portal = _portal;
+      if (portal != null && _shouldTryPortalForInput) {
+        try {
+          await portal.inputKey(chord, cancel: opCancel);
+          return DeviceToolResult.text('ok');
+        } on PortalUserCancelledException {
+          rethrow;
+        } on DesktopCancelledException {
+          rethrow;
+        } on PortalUnavailableException {
+          // Fall back to wtype/ydotool below.
+        }
+      }
       final wayland = LinuxWaylandBackend(
         findExecutable: _findExecutable,
         runProcess: _runProcess,
@@ -772,6 +905,25 @@ class DesktopGuiExecutor implements DeviceExecutor {
 
     final mapped = _coordinates.mapPoint(x, y);
     if (_isWaylandLinux) {
+      final portal = _portal;
+      if (portal != null && _shouldTryPortalForInput) {
+        try {
+          await portal.inputScroll(
+            x: mapped.x,
+            y: mapped.y,
+            dx: dx,
+            dy: dy,
+            cancel: opCancel,
+          );
+          return DeviceToolResult.text('ok');
+        } on PortalUserCancelledException {
+          rethrow;
+        } on DesktopCancelledException {
+          rethrow;
+        } on PortalUnavailableException {
+          // Fall back to ydotool below.
+        }
+      }
       final wayland = LinuxWaylandBackend(
         findExecutable: _findExecutable,
         runProcess: _runProcess,
@@ -860,6 +1012,26 @@ class DesktopGuiExecutor implements DeviceExecutor {
     final p2 = _coordinates.mapPoint(x2, y2);
 
     if (_isWaylandLinux) {
+      final portal = _portal;
+      if (portal != null && _shouldTryPortalForInput) {
+        try {
+          await portal.inputDrag(
+            x1: p1.x,
+            y1: p1.y,
+            x2: p2.x,
+            y2: p2.y,
+            durationMs: durationMs,
+            cancel: opCancel,
+          );
+          return DeviceToolResult.text('ok');
+        } on PortalUserCancelledException {
+          rethrow;
+        } on DesktopCancelledException {
+          rethrow;
+        } on PortalUnavailableException {
+          // Fall back to ydotool below.
+        }
+      }
       final wayland = LinuxWaylandBackend(
         findExecutable: _findExecutable,
         runProcess: _runProcess,

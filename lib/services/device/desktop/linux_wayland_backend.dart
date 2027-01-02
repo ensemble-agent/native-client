@@ -140,8 +140,122 @@ class LinuxWaylandBackend {
       }
     }
 
+    // GNOME Wayland (Mutter): query org.gnome.Mutter.DisplayConfig.GetCurrentState.
+    final python3 = await findExecutable('python3');
+    _throwIfCancelled(cancel);
+    if (python3 != null) {
+      try {
+        final res = await runProcess(
+          python3,
+          const ['-c', gnomeDisplayConfigPython],
+          timeout: const Duration(seconds: 3),
+          cancel: cancel,
+        );
+        if (res.exitCode == 0) {
+          final parsed = _parseGnomeOutputsJson(utf8.decode(res.stdoutBytes));
+          if (parsed.isNotEmpty) return parsed;
+        }
+      } on DesktopCancelledException {
+        rethrow;
+      } catch (_) {
+        // Ignore if not running GNOME or PyGObject is unavailable.
+      }
+    }
+
     return const [];
   }
+
+  List<WaylandOutputInfo> _parseGnomeOutputsJson(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final outputs = <WaylandOutputInfo>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final name = item['name']?.toString();
+        if (name == null || name.isEmpty) continue;
+        final x = (item['x'] as num?)?.toDouble() ?? 0;
+        final y = (item['y'] as num?)?.toDouble() ?? 0;
+        final w = (item['width'] as num?)?.toDouble() ?? 0;
+        final h = (item['height'] as num?)?.toDouble() ?? 0;
+        if (w > 0 && h > 0) {
+          outputs.add(
+            WaylandOutputInfo(name: name, x: x, y: y, width: w, height: h),
+          );
+        }
+      }
+      return outputs;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Queries `org.gnome.Mutter.DisplayConfig.GetCurrentState` and prints a
+  /// JSON list of active logical monitors (primary monitor first).
+  static const String gnomeDisplayConfigPython = r'''
+import json, sys
+try:
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+except Exception:
+    sys.exit(2)
+
+try:
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    res = bus.call_sync(
+        "org.gnome.Mutter.DisplayConfig",
+        "/org/gnome/Mutter/DisplayConfig",
+        "org.gnome.Mutter.DisplayConfig",
+        "GetCurrentState",
+        None,
+        None,
+        Gio.DBusCallFlags.NONE,
+        2500,
+        None,
+    )
+    _serial, monitors, logical_monitors, state_props = res.unpack()
+except Exception:
+    sys.exit(1)
+
+layout_mode = state_props.get("layout-mode", 1) if isinstance(state_props, dict) else 1
+current_modes = {}
+for spec, modes, _mprops in monitors:
+    connector = spec[0]
+    for mode in modes:
+        _mid, mw, mh, _rate, _pref, _supp, mode_props = mode
+        if isinstance(mode_props, dict) and mode_props.get("is-current"):
+            current_modes[connector] = (float(mw), float(mh))
+            break
+
+outputs = []
+for lm in logical_monitors:
+    x, y, scale, transform, primary, specs, _lprops = lm
+    if not specs:
+        continue
+    connector = specs[0][0]
+    dims = current_modes.get(connector)
+    if not dims:
+        continue
+    w, h = dims
+    if int(transform) % 2 == 1:
+        w, h = h, w
+    s = float(scale) if float(scale) > 0 else 1.0
+    if layout_mode != 2:
+        w /= s
+        h /= s
+    outputs.append({
+        "name": connector,
+        "x": float(x),
+        "y": float(y),
+        "width": w,
+        "height": h,
+        "primary": bool(primary),
+    })
+
+outputs.sort(key=lambda o: (0 if o["primary"] else 1))
+sys.stdout.write(json.dumps(outputs))
+''';
 
   List<WaylandOutputInfo> _parseKScreenOutputsJson(String raw) {
     try {
@@ -248,24 +362,28 @@ class LinuxWaylandBackend {
     required int display,
     required int maxWidth,
     required int maxBytes,
+    WaylandOutputInfo? overrideOutput,
+    bool skipXdgPortal = false,
     CancellationToken? cancel,
     String? opId,
     void Function()? onNativeInvoke,
   }) async {
     _throwIfCancelled(cancel);
-    final outputs = await listOutputs(cancel: cancel);
-    WaylandOutputInfo? selectedOutput;
-    if (outputs.isNotEmpty) {
-      if (display < 0 || display >= outputs.length) {
-        throw RangeError.range(display, 0, outputs.length - 1, 'display');
+    WaylandOutputInfo? selectedOutput = overrideOutput;
+    if (selectedOutput == null) {
+      final outputs = await listOutputs(cancel: cancel);
+      if (outputs.isNotEmpty) {
+        if (display < 0 || display >= outputs.length) {
+          throw RangeError.range(display, 0, outputs.length - 1, 'display');
+        }
+        selectedOutput = outputs[display];
+      } else if (display != 0) {
+        throw RangeError.value(
+          display,
+          'display',
+          'Only display 0 is available when output enumeration is unavailable.',
+        );
       }
-      selectedOutput = outputs[display];
-    } else if (display != 0) {
-      throw RangeError.value(
-        display,
-        'display',
-        'Only display 0 is available when output enumeration is unavailable.',
-      );
     }
 
     final failures = <String>[];
@@ -301,6 +419,7 @@ class LinuxWaylandBackend {
       maxWidth: maxWidth,
       maxBytes: maxBytes,
       failures: failures,
+      skipXdgPortal: skipXdgPortal,
       cancel: cancel,
       opId: opId,
       onNativeInvoke: onNativeInvoke,
@@ -437,6 +556,7 @@ class LinuxWaylandBackend {
     required int maxWidth,
     required int maxBytes,
     required List<String> failures,
+    bool skipXdgPortal = false,
     CancellationToken? cancel,
     String? opId,
     void Function()? onNativeInvoke,
@@ -458,16 +578,17 @@ class LinuxWaylandBackend {
         args: ['-b', '-n', '-f', '-o', tmpPath],
         timeout: const Duration(seconds: 8),
       ),
-      (
-        label: 'xdg-portal',
-        exeName: 'python3',
-        args: [
-          '-c',
-          _xdgPortalScreenshotPython,
-          tmpPath,
-        ],
-        timeout: const Duration(seconds: 35),
-      ),
+      if (!skipXdgPortal)
+        (
+          label: 'xdg-portal',
+          exeName: 'python3',
+          args: [
+            '-c',
+            _xdgPortalScreenshotPython,
+            tmpPath,
+          ],
+          timeout: const Duration(seconds: 35),
+        ),
       (
         label: 'gnome-shell-dbus',
         exeName: 'gdbus',
