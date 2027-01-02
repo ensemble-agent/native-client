@@ -168,8 +168,9 @@ class AndroidDeviceHost {
     if (!_isAndroid) return const ShizukuStatus();
     _ensureHandlerBound();
     try {
-      final map = await _channel.invokeMapMethod<String, dynamic>('shizukuStatus');
-      if (map == null) return const ShizukuStatus();
+      final raw = await _channel.invokeMethod<dynamic>('shizukuStatus');
+      if (raw is! Map) return const ShizukuStatus();
+      final map = Map<String, dynamic>.from(raw);
       return ShizukuStatus(
         installed: map['installed'] == true,
         running: map['running'] == true,
@@ -227,7 +228,7 @@ class AndroidDeviceHost {
       );
     }
     _ensureHandlerBound();
-    final res = await _channel.invokeMapMethod<String, dynamic>(
+    final raw = await _channel.invokeMethod<dynamic>(
       'shizukuExec',
       <String, dynamic>{
         'requestId': requestId,
@@ -237,7 +238,8 @@ class AndroidDeviceHost {
         'timeoutMs': timeoutMs,
       },
     );
-    return res ?? const <String, dynamic>{};
+    if (raw is! Map) return const <String, dynamic>{};
+    return Map<String, dynamic>.from(raw);
   }
 
   /// Cancels an in-flight native tool (e.g. Shizuku shell command).
