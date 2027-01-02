@@ -979,7 +979,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       child: Center(
         heightFactor: 1.0,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: chatMaxWidth),
+          constraints: const BoxConstraints(maxWidth: 768),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [

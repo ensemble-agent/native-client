@@ -3292,17 +3292,17 @@ class _ChatMcpPanelContentState extends State<_ChatMcpPanelContent> {
                   ),
                 ),
               ),
-              if (_localCustom)
-                TextButton(
-                  onPressed: () {
+              if (_localCustom) ...[
+                _McpActionButton(
+                  label: 'Reset',
+                  height: 32,
+                  onTap: () {
                     widget.onReset();
                     widget.onClose();
                   },
-                  child: const Text(
-                    'Reset',
-                    style: TextStyle(fontSize: 12),
-                  ),
                 ),
+                const SizedBox(width: 6),
+              ],
               Tooltip(
                 message: 'Close',
                 child: InkWell(
@@ -3334,15 +3334,9 @@ class _ChatMcpPanelContentState extends State<_ChatMcpPanelContent> {
                   style: TextStyle(fontSize: 11.5, color: t.textMuted),
                 ),
               ),
-              TextButton(
-                style: TextButton.styleFrom(
-                  minimumSize: Size.zero,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                ),
-                onPressed: () {
+              _McpActionButton(
+                label: 'Enable all',
+                onTap: () {
                   for (final srv in servers) {
                     if (!_localSet.contains(srv.id)) {
                       _localSet.add(srv.id);
@@ -3351,20 +3345,11 @@ class _ChatMcpPanelContentState extends State<_ChatMcpPanelContent> {
                   }
                   setState(() => _localCustom = true);
                 },
-                child: const Text(
-                  'Enable all',
-                  style: TextStyle(fontSize: 11.5),
-                ),
               ),
-              TextButton(
-                style: TextButton.styleFrom(
-                  minimumSize: Size.zero,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                ),
-                onPressed: () {
+              const SizedBox(width: 6),
+              _McpActionButton(
+                label: 'Disable all',
+                onTap: () {
                   for (final srv in servers) {
                     if (_localSet.contains(srv.id)) {
                       _localSet.remove(srv.id);
@@ -3373,10 +3358,6 @@ class _ChatMcpPanelContentState extends State<_ChatMcpPanelContent> {
                   }
                   setState(() => _localCustom = true);
                 },
-                child: const Text(
-                  'Disable all',
-                  style: TextStyle(fontSize: 11.5),
-                ),
               ),
             ],
           ),
@@ -3432,6 +3413,51 @@ class _ChatMcpPanelContentState extends State<_ChatMcpPanelContent> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _McpActionButton extends StatelessWidget {
+  const _McpActionButton({
+    required this.label,
+    required this.onTap,
+    this.height = 28,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tokens;
+    return Material(
+      color: t.surface,
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        mouseCursor: SystemMouseCursors.click,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: t.surfaceHover,
+        child: Container(
+          height: height,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: t.border),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.0,
+              fontWeight: FontWeight.w500,
+              color: t.text,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

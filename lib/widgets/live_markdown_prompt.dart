@@ -194,6 +194,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
 
   bool _focused = false;
   int _activeBlockIdx = 0;
+  bool _isCurrentlySplit = false;
   bool _selectAllExpanded = false;
   bool _syncing = false;
   int _ignoreBlurUntilMs = 0;
@@ -280,6 +281,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
     final value = widget.controller.text;
     final blocks = splitIntoMarkdownBlocks(value);
     final sel = widget.controller.selection;
+    final prevIdx = _activeBlockIdx;
     final nextIdx = sel.isValid
         ? blockIndexForOffset(blocks, sel.baseOffset)
         : _activeBlockIdx.clamp(0, blocks.length - 1);
@@ -288,10 +290,31 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
       _selectAllExpanded = false;
     }
 
+    final nextSplit = _shouldUseLiveBlocks(value, blocks, nextIdx);
+    final willRemount = _focused &&
+        (nextSplit != _isCurrentlySplit || (nextSplit && nextIdx != prevIdx));
+    if (willRemount) {
+      _guardRemountBlur();
+    }
+
     setState(() {
       _activeBlockIdx = nextIdx;
       _syncBlockTextLocked(blocks);
     });
+
+    if (willRemount) {
+      final target = blocks[nextIdx];
+      final fullOffset = sel.isValid ? sel.baseOffset : value.length;
+      final targetSel = nextSplit
+          ? TextSelection.collapsed(
+              offset: (fullOffset - target.startOffset)
+                  .clamp(0, target.text.length),
+            )
+          : (sel.isValid
+              ? sel
+              : TextSelection.collapsed(offset: value.length));
+      _scheduleFocusAndSelection(targetSel, useUnified: !nextSplit);
+    }
   }
 
   void _syncActiveBlockFromParent() {
@@ -353,6 +376,16 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
       final s = targetSel.start.clamp(0, len);
       final e = targetSel.end.clamp(s, len);
       ctrl.selection = TextSelection(baseOffset: s, extentOffset: e);
+      final ctx = widget.focusNode.context;
+      EditableTextState? editable;
+      if (ctx != null) {
+        if (ctx is StatefulElement && ctx.state is EditableTextState) {
+          editable = ctx.state as EditableTextState;
+        } else {
+          editable = ctx.findAncestorStateOfType<EditableTextState>();
+        }
+      }
+      editable?.requestKeyboard();
     });
   }
 
@@ -714,6 +747,7 @@ class _LiveMarkdownPromptState extends State<LiveMarkdownPrompt> {
     final blocks = splitIntoMarkdownBlocks(value);
     final safeActiveIdx = _activeBlockIdx.clamp(0, blocks.length - 1);
     final useLiveBlocks = _shouldUseLiveBlocks(value, blocks, safeActiveIdx);
+    _isCurrentlySplit = useLiveBlocks;
 
     if (!useLiveBlocks) {
       return TextField(

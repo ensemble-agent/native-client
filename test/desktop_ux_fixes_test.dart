@@ -168,6 +168,59 @@ void main() {
   });
 
   testWidgets(
+      'Shift+Enter inside **bold** keeps focus and visible cursor after block split',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final focusNode = FocusNode();
+    addTearDown(focusNode.dispose);
+    String latestInput = '';
+
+    await tester.pumpWidget(
+      _wrapComposer(
+        input: latestInput,
+        focusNode: focusNode,
+        onInputChanged: (v) => latestInput = v,
+        onSend: (_, {String deliveryMode = 'steer'}) {},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+
+    final initialEditable =
+        tester.state<EditableTextState>(find.byType(EditableText));
+    initialEditable.updateEditingValue(
+      const TextEditingValue(
+        text: '**hello world**',
+        selection: TextSelection.collapsed(offset: 7),
+      ),
+    );
+    await tester.pump();
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+
+    expect(latestInput, '**hello\n world**');
+    expect(focusNode.hasFocus, isTrue);
+    expect(find.byType(EditableText), findsOneWidget);
+    final splitEditable =
+        tester.state<EditableTextState>(find.byType(EditableText));
+    expect(splitEditable.textEditingValue.selection.isValid, isTrue);
+    expect(
+      splitEditable.textEditingValue.selection,
+      const TextSelection.collapsed(offset: 0),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
       'SettingsModal scales up on desktop and hides tab bar scrollbar on narrow desktop',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -272,10 +325,23 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
 
-    // MCP opens anchored popover (no BottomSheet).
+    // MCP opens anchored popover (no BottomSheet) with bordered action buttons.
     await tester.tap(find.byKey(const ValueKey('composer-mcp-toggle')));
     await tester.pumpAndSettle();
     expect(find.text('Chat MCP Servers (1/1)'), findsOneWidget);
+    expect(find.text('Enable all'), findsOneWidget);
+    expect(find.text('Disable all'), findsOneWidget);
+    final enableBox = tester.widget<Container>(
+      find
+          .ancestor(
+            of: find.text('Enable all'),
+            matching: find.byType(Container),
+          )
+          .first,
+    );
+    final enableDeco = enableBox.decoration! as BoxDecoration;
+    expect(enableDeco.border, isNotNull);
+    expect(enableDeco.borderRadius, BorderRadius.circular(8));
     expect(find.byType(BottomSheet), findsNothing);
     expect(tester.takeException(), isNull);
   }, variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.linux}));
