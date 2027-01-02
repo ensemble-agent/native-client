@@ -393,6 +393,22 @@ abstract final class DeviceMessages {
         'chunk': chunk,
       };
 
+  static Map<String, dynamic> toolApprovalWait({
+    required String requestId,
+  }) =>
+      {
+        'type': 'device_tool_approval_wait',
+        'requestId': requestId,
+      };
+
+  static Map<String, dynamic> toolApprovalResume({
+    required String requestId,
+  }) =>
+      {
+        'type': 'device_tool_approval_resume',
+        'requestId': requestId,
+      };
+
   static Map<String, dynamic> toolResult({
     required String requestId,
     required DeviceToolResult result,

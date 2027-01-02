@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../../models/device_protocol.dart';
 import 'approval_policy.dart';
@@ -19,13 +20,37 @@ class ShellFsExecutor implements DeviceExecutor {
   ShellFsExecutor({
     List<String> Function()? availableToolsProvider,
     HttpClient Function()? httpClientFactory,
+    Map<String, dynamic> Function()? shizukuStatusProvider,
+    bool Function()? useShizukuProvider,
+    Future<Map<String, dynamic>> Function({
+      required String requestId,
+      required String command,
+      String? cwd,
+      Map<String, String>? env,
+      int timeoutMs,
+    })? shizukuExec,
+    Future<void> Function(String requestId)? shizukuCancel,
   })  : _availableToolsProvider = availableToolsProvider,
         _httpClientFactory = httpClientFactory,
+        _shizukuStatusProvider = shizukuStatusProvider,
+        _useShizukuProvider = useShizukuProvider,
+        _shizukuExec = shizukuExec,
+        _shizukuCancel = shizukuCancel,
         _transferExecutor =
             TransferExecutor(httpClientFactory: httpClientFactory);
 
   final List<String> Function()? _availableToolsProvider;
   final HttpClient Function()? _httpClientFactory;
+  final Map<String, dynamic> Function()? _shizukuStatusProvider;
+  final bool Function()? _useShizukuProvider;
+  final Future<Map<String, dynamic>> Function({
+    required String requestId,
+    required String command,
+    String? cwd,
+    Map<String, String>? env,
+    int timeoutMs,
+  })? _shizukuExec;
+  final Future<void> Function(String requestId)? _shizukuCancel;
   final TransferExecutor _transferExecutor;
 
   @override
@@ -120,6 +145,7 @@ class ShellFsExecutor implements DeviceExecutor {
       }
     } catch (_) {}
 
+    final shizukuStatus = _shizukuStatusProvider?.call();
     final payload = <String, dynamic>{
       'os': Platform.operatingSystem,
       'osVersion': Platform.operatingSystemVersion,
@@ -129,6 +155,7 @@ class ShellFsExecutor implements DeviceExecutor {
       'workingDirectory': ctx.workingDirectory ?? Directory.current.path,
       'shell': shell.executable,
       'availableTools': tools,
+      if (shizukuStatus != null) 'shizuku': shizukuStatus,
     };
 
     return DeviceToolResult.text(
@@ -258,6 +285,20 @@ class ShellFsExecutor implements DeviceExecutor {
           }
         : extraEnv;
 
+    if (Platform.isAndroid &&
+        (_useShizukuProvider?.call() ?? false) &&
+        (_shizukuStatusProvider?.call()['granted'] == true) &&
+        _shizukuExec != null) {
+      return _execViaShizuku(
+        call: call,
+        command: commandToRun,
+        cwd: effectiveCwd,
+        env: envToRun,
+        timeoutMs: localTimeoutMs ?? call.timeoutMs,
+        ctx: ctx,
+      );
+    }
+
     final shell = _resolveShell();
     final Process process;
     try {
@@ -364,6 +405,67 @@ class ShellFsExecutor implements DeviceExecutor {
       localTimer?.cancel();
       await stdoutSub.cancel();
       await stderrSub.cancel();
+    }
+  }
+
+  Future<DeviceToolResult> _execViaShizuku({
+    required DeviceToolCall call,
+    required String command,
+    required String cwd,
+    Map<String, String>? env,
+    required int timeoutMs,
+    required ExecutionContext ctx,
+  }) async {
+    final execFn = _shizukuExec!;
+    final cancelSub = ctx.cancel.whenCancelled.then((_) {
+      unawaited(_shizukuCancel?.call(call.requestId));
+    });
+    unawaited(cancelSub);
+    try {
+      final res = await execFn(
+        requestId: call.requestId,
+        command: command,
+        cwd: cwd,
+        env: env,
+        timeoutMs: timeoutMs > 0 ? timeoutMs : 120000,
+      );
+      if (ctx.cancel.isCancelled) {
+        return DeviceToolResult.error(
+          DeviceErrorCode.cancelled,
+          'Command cancelled.',
+        );
+      }
+      final stdout = res['stdout']?.toString() ?? '';
+      final stderr = res['stderr']?.toString() ?? '';
+      final exitCode = (res['exitCode'] as num?)?.toInt() ?? 0;
+      final uid = (res['uid'] as num?)?.toInt();
+      final truncated = res['truncated'] == true;
+      if (stdout.isNotEmpty) ctx.onOutput('stdout', stdout);
+      if (stderr.isNotEmpty) ctx.onOutput('stderr', stderr);
+      final combined = stderr.isEmpty
+          ? stdout
+          : (stdout.isEmpty ? stderr : '$stdout\n$stderr');
+      return DeviceToolResult.text(
+        combined,
+        meta: <String, dynamic>{
+          'exitCode': exitCode,
+          'viaShizuku': true,
+          if (uid != null) 'uid': uid,
+          if (truncated) 'truncated': true,
+        },
+      );
+    } on PlatformException catch (e) {
+      final code =
+          DeviceErrorCode.parse(e.code) ?? DeviceErrorCode.executionFailed;
+      return DeviceToolResult.error(
+        code,
+        e.message ?? 'Shizuku shell execution failed.',
+      );
+    } catch (e) {
+      return DeviceToolResult.error(
+        DeviceErrorCode.executionFailed,
+        'Shizuku shell execution failed: $e',
+      );
     }
   }
 

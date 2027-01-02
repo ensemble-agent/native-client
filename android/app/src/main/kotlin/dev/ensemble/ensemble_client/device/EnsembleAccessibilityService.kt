@@ -32,6 +32,7 @@ class EnsembleAccessibilityService : AccessibilityService() {
     private val uiTreeExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "EnsembleUiTree").apply { isDaemon = true }
     }
+    private lateinit var overlayManager: AgentVisualOverlayManager
     private val snapshotLock = Any()
     private var snapshotSeq: Long = 0
     private val snapshotNodes = mutableMapOf<String, AccessibilityNodeInfo>()
@@ -55,9 +56,30 @@ class EnsembleAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        overlayManager = AgentVisualOverlayManager(this)
         try {
-            EnsembleApplication.deviceChannelHandler(applicationContext).notifyCapabilitiesChanged()
+            val handler = EnsembleApplication.deviceChannelHandler(applicationContext)
+            handler.applyOverlayStateTo(this)
+            handler.notifyCapabilitiesChanged()
         } catch (_: Throwable) {}
+    }
+
+    fun updateOverlayPreferences(showCursor: Boolean, showBorder: Boolean) {
+        if (::overlayManager.isInitialized) {
+            overlayManager.updatePreferences(showCursor, showBorder)
+        }
+    }
+
+    fun setAgentWorking(working: Boolean) {
+        if (::overlayManager.isInitialized) {
+            overlayManager.setWorking(working)
+        }
+    }
+
+    fun setOverlayHiddenForCapture(hidden: Boolean) {
+        if (::overlayManager.isInitialized) {
+            overlayManager.setTemporarilyHiddenForCapture(hidden)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -70,6 +92,9 @@ class EnsembleAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         clearSnapshot()
+        if (::overlayManager.isInitialized) {
+            overlayManager.destroy()
+        }
         if (instance === this) {
             instance = null
         }
@@ -81,6 +106,9 @@ class EnsembleAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         clearSnapshot()
+        if (::overlayManager.isInitialized) {
+            overlayManager.destroy()
+        }
         uiTreeExecutor.shutdownNow()
         if (instance === this) {
             instance = null
@@ -103,6 +131,9 @@ class EnsembleAccessibilityService : AccessibilityService() {
                 dispatchTapSequence(safeX, safeY, taps, callback)
             }
             "right" -> {
+                if (::overlayManager.isInitialized) {
+                    overlayManager.showTap(safeX, safeY, longPress = true)
+                }
                 dispatchSingleStroke(safeX, safeY, safeX, safeY, 600L, callback)
             }
             else -> {
@@ -124,6 +155,9 @@ class EnsembleAccessibilityService : AccessibilityService() {
         remaining: Int,
         callback: (Result<Unit>) -> Unit,
     ) {
+        if (::overlayManager.isInitialized) {
+            overlayManager.showTap(x, y, longPress = false)
+        }
         dispatchSingleStroke(x, y, x, y, 50L) { res ->
             if (res.isFailure || remaining <= 1) {
                 callback(res)
@@ -144,14 +178,15 @@ class EnsembleAccessibilityService : AccessibilityService() {
         durationMs: Int,
         callback: (Result<Unit>) -> Unit,
     ) {
-        dispatchSingleStroke(
-            x1.coerceAtLeast(0f),
-            y1.coerceAtLeast(0f),
-            x2.coerceAtLeast(0f),
-            y2.coerceAtLeast(0f),
-            durationMs.toLong().coerceIn(1L, 60_000L),
-            callback,
-        )
+        val sx1 = x1.coerceAtLeast(0f)
+        val sy1 = y1.coerceAtLeast(0f)
+        val sx2 = x2.coerceAtLeast(0f)
+        val sy2 = y2.coerceAtLeast(0f)
+        val safeDuration = durationMs.toLong().coerceIn(1L, 60_000L)
+        if (::overlayManager.isInitialized) {
+            overlayManager.showDrag(sx1, sy1, sx2, sy2, safeDuration)
+        }
+        dispatchSingleStroke(sx1, sy1, sx2, sy2, safeDuration, callback)
     }
 
     fun performScroll(
@@ -177,6 +212,9 @@ class EnsembleAccessibilityService : AccessibilityService() {
         if (startX == endX && startY == endY) {
             callback(Result.success(Unit))
             return
+        }
+        if (::overlayManager.isInitialized) {
+            overlayManager.showDrag(startX, startY, endX, endY, 300L)
         }
         dispatchSingleStroke(startX, startY, endX, endY, 300L, callback)
     }
@@ -583,6 +621,15 @@ class EnsembleAccessibilityService : AccessibilityService() {
                     ),
                 )
                 return@post
+            }
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            if (::overlayManager.isInitialized && !bounds.isEmpty) {
+                overlayManager.showTap(
+                    bounds.exactCenterX(),
+                    bounds.exactCenterY(),
+                    longPress = action == "long_click",
+                )
             }
             val ok = when (action) {
                 "click" -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK)

@@ -59,6 +59,11 @@ android {
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
+    buildFeatures {
+        aidl = true
+        buildConfig = true
+    }
+
     compileOptions {
         // Required by flutter_local_notifications.
         isCoreLibraryDesugaringEnabled = true
@@ -113,5 +118,7 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
 }

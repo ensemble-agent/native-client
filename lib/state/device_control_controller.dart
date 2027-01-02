@@ -28,6 +28,30 @@ const List<String> kDefaultCommandAllowlist = <String>[
 
 const Object _unset = Object();
 
+class ShizukuStatus {
+  const ShizukuStatus({
+    this.installed = false,
+    this.running = false,
+    this.granted = false,
+    this.uid,
+    this.hint,
+  });
+
+  final bool installed;
+  final bool running;
+  final bool granted;
+  final int? uid;
+  final String? hint;
+
+  Map<String, dynamic> toJson() => {
+        'installed': installed,
+        'running': running,
+        'granted': granted,
+        if (uid != null) 'uid': uid,
+        if (hint != null) 'hint': hint,
+      };
+}
+
 class DeviceControlSettings {
   const DeviceControlSettings({
     this.enabled = false,
@@ -36,6 +60,9 @@ class DeviceControlSettings {
     this.approvalMode = ApprovalMode.confirmRisky,
     this.workingDirectory,
     required this.commandAllowlist,
+    this.useShizukuForShell = true,
+    this.showAgentCursor = true,
+    this.showWorkingBorder = true,
   });
 
   final bool enabled;
@@ -44,6 +71,9 @@ class DeviceControlSettings {
   final ApprovalMode approvalMode;
   final String? workingDirectory;
   final List<String> commandAllowlist;
+  final bool useShizukuForShell;
+  final bool showAgentCursor;
+  final bool showWorkingBorder;
 
   static DeviceControlSettings defaults(String deviceName) {
     return DeviceControlSettings(
@@ -55,6 +85,9 @@ class DeviceControlSettings {
       approvalMode: ApprovalMode.confirmRisky,
       workingDirectory: null,
       commandAllowlist: List<String>.from(kDefaultCommandAllowlist),
+      useShizukuForShell: true,
+      showAgentCursor: true,
+      showWorkingBorder: true,
     );
   }
 
@@ -66,6 +99,9 @@ class DeviceControlSettings {
     Object? workingDirectory = _unset,
     bool clearWorkingDirectory = false,
     List<String>? commandAllowlist,
+    bool? useShizukuForShell,
+    bool? showAgentCursor,
+    bool? showWorkingBorder,
   }) {
     final String? nextWorkingDirectory;
     if (clearWorkingDirectory) {
@@ -85,6 +121,9 @@ class DeviceControlSettings {
       workingDirectory: nextWorkingDirectory,
       commandAllowlist:
           commandAllowlist ?? List<String>.from(this.commandAllowlist),
+      useShizukuForShell: useShizukuForShell ?? this.useShizukuForShell,
+      showAgentCursor: showAgentCursor ?? this.showAgentCursor,
+      showWorkingBorder: showWorkingBorder ?? this.showWorkingBorder,
     );
   }
 
@@ -98,6 +137,9 @@ class DeviceControlSettings {
         'approvalMode': approvalMode.wire,
         if (workingDirectory != null) 'workingDirectory': workingDirectory,
         'commandAllowlist': commandAllowlist,
+        'useShizukuForShell': useShizukuForShell,
+        'showAgentCursor': showAgentCursor,
+        'showWorkingBorder': showWorkingBorder,
       };
 
   factory DeviceControlSettings.fromJson(
@@ -134,6 +176,12 @@ class DeviceControlSettings {
           ApprovalMode.parse(json['approvalMode']) ?? defaults.approvalMode,
       workingDirectory: json['workingDirectory']?.toString(),
       commandAllowlist: allowlist,
+      useShizukuForShell:
+          json['useShizukuForShell'] as bool? ?? defaults.useShizukuForShell,
+      showAgentCursor:
+          json['showAgentCursor'] as bool? ?? defaults.showAgentCursor,
+      showWorkingBorder:
+          json['showWorkingBorder'] as bool? ?? defaults.showWorkingBorder,
     );
   }
 }
@@ -159,7 +207,7 @@ class PendingDeviceApproval {
   final Map<String, dynamic> args;
   final String summary;
   final String? cwd;
-  final DateTime expiresAt;
+  final DateTime? expiresAt;
 }
 
 enum DeviceActivityStatus {
@@ -279,6 +327,9 @@ abstract class DeviceControlController extends ChangeNotifier {
   List<PendingDeviceApproval> get pendingApprovals;
   void resolveApproval(String id, ApprovalDecision decision);
   Map<DeviceCapability, CapabilityStatus> get capabilityStatus;
+  ShizukuStatus get shizukuStatus => const ShizukuStatus();
+  Future<void> requestShizukuPermission() async {}
+  Future<void> openShizukuApp() async {}
   Future<void> refreshCapabilities();
   Future<void> requestCapability(DeviceCapability c);
   Future<void> stopAll();

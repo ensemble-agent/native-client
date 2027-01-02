@@ -2,16 +2,32 @@ package dev.ensemble.ensemble_client.device
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.Display
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.Window
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import dev.ensemble.ensemble_client.R
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -28,6 +44,9 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val screenCaptureManager = ScreenCaptureManager(appContext)
+    private val shizukuShellManager = ShizukuShellManager(appContext) {
+        notifyCapabilitiesChanged()
+    }
     private var activityRef: WeakReference<Activity>? = null
     private var boundMessenger: io.flutter.plugin.common.BinaryMessenger? = null
     private var channel: MethodChannel? = null
@@ -35,10 +54,31 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
     private var pendingSettingsRequest: PendingSettingsRequest? = null
     private var activeDialogHandle: ActivePermissionDialogHandle? = null
 
+    @Volatile
+    private var overlayShowCursor: Boolean = true
+
+    @Volatile
+    private var overlayShowBorder: Boolean = true
+
+    @Volatile
+    private var overlayAgentWorking: Boolean = false
+
+    private val activeCapturesCount = java.util.concurrent.atomic.AtomicInteger(0)
+
     init {
         screenCaptureManager.onProjectionStopped = {
             notifyCapabilitiesChanged()
         }
+        shizukuShellManager.ensureListenersRegistered()
+    }
+
+    fun applyOverlayStateTo(service: EnsembleAccessibilityService) {
+        service.updateOverlayPreferences(overlayShowCursor, overlayShowBorder)
+        service.setAgentWorking(overlayAgentWorking)
+    }
+
+    private fun pushOverlayState() {
+        EnsembleAccessibilityService.instance?.let { applyOverlayStateTo(it) }
     }
 
     fun bind(engine: FlutterEngine): MethodChannel {
@@ -174,6 +214,8 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             }
 
             "stopForeground" -> {
+                overlayAgentWorking = false
+                pushOverlayState()
                 screenCaptureManager.releaseProjection()
                 DeviceForegroundService.stop(appContext)
                 result.success(true)
@@ -225,19 +267,34 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             "screen_capture" -> {
                 val displayId = (call.argument<Number>("display")?.toInt() ?: Display.DEFAULT_DISPLAY)
                 val maxWidth = (call.argument<Number>("maxWidth")?.toInt() ?: 1600)
-                screenCaptureManager.capture(displayId, maxWidth) { res ->
-                    replyResult(result, res) { frame ->
-                        mapOf(
-                            "bytes" to frame.bytes,
-                            "width" to frame.width,
-                            "height" to frame.height,
-                            "screenWidth" to frame.screenWidth,
-                            "screenHeight" to frame.screenHeight,
-                            "scale" to frame.scale,
-                            "display" to frame.display,
-                            "mimeType" to frame.mimeType,
-                        )
+                if (activeCapturesCount.incrementAndGet() == 1) {
+                    EnsembleAccessibilityService.instance?.setOverlayHiddenForCapture(true)
+                }
+                val startCapture = {
+                    screenCaptureManager.capture(displayId, maxWidth) { res ->
+                        if (activeCapturesCount.decrementAndGet() <= 0) {
+                            activeCapturesCount.set(0)
+                            EnsembleAccessibilityService.instance?.setOverlayHiddenForCapture(false)
+                        }
+                        replyResult(result, res) { frame ->
+                            mapOf(
+                                "bytes" to frame.bytes,
+                                "width" to frame.width,
+                                "height" to frame.height,
+                                "screenWidth" to frame.screenWidth,
+                                "screenHeight" to frame.screenHeight,
+                                "scale" to frame.scale,
+                                "display" to frame.display,
+                                "mimeType" to frame.mimeType,
+                            )
+                        }
                     }
+                }
+                // Wait briefly so the compositor commits the hidden overlay frame before capture.
+                if (EnsembleAccessibilityService.instance != null) {
+                    mainHandler.postDelayed(startCapture, 40L)
+                } else {
+                    startCapture()
                 }
             }
 
@@ -379,12 +436,52 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
             "cancelTool" -> {
                 val requestId = call.argument<String>("requestId") ?: ""
                 val tool = call.argument<String>("tool") ?: ""
-                val cancelled = if (tool.isEmpty() || tool == "app_install") {
-                    AppManager.cancelInstall(appContext, requestId)
-                } else {
-                    false
+                val cancelled = when (tool) {
+                    "app_install" -> AppManager.cancelInstall(appContext, requestId)
+                    "shell_exec" -> shizukuShellManager.cancel(requestId)
+                    "" -> AppManager.cancelInstall(appContext, requestId) ||
+                        shizukuShellManager.cancel(requestId)
+                    else -> false
                 }
                 result.success(cancelled)
+            }
+
+            "shizukuStatus" -> {
+                result.success(shizukuShellManager.getStatusMap())
+            }
+
+            "shizukuRequestPermission" -> {
+                shizukuShellManager.requestPermission { granted ->
+                    mainHandler.post {
+                        result.success(granted)
+                    }
+                }
+            }
+
+            "shizukuOpenApp" -> {
+                result.success(shizukuShellManager.openShizukuApp())
+            }
+
+            "shizukuExec" -> {
+                val requestId = call.argument<String>("requestId") ?: ""
+                val command = call.argument<String>("command") ?: ""
+                val cwd = call.argument<String>("cwd")
+                val rawEnv = call.argument<Map<*, *>>("env")
+                val env = rawEnv?.entries?.mapNotNull { (k, v) ->
+                    if (k is String && v is String) k to v else null
+                }?.toMap()
+                val timeoutMs = call.argument<Number>("timeoutMs")?.toInt() ?: 120_000
+                shizukuShellManager.exec(requestId, command, cwd, env, timeoutMs) { res ->
+                    replyResult(result, res) { it }
+                }
+            }
+
+            "setVisualOverlayState" -> {
+                call.argument<Boolean>("showCursor")?.let { overlayShowCursor = it }
+                call.argument<Boolean>("showBorder")?.let { overlayShowBorder = it }
+                call.argument<Boolean>("working")?.let { overlayAgentWorking = it }
+                pushOverlayState()
+                result.success(true)
             }
 
             else -> result.notImplemented()
@@ -558,42 +655,14 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
         negativeLabel: String,
         result: MethodChannel.Result,
     ) {
-        val act = activityRef?.get()
-        if (act == null || act.isFinishing || act.isDestroyed) {
-            result.success(false)
-            return
-        }
-        dismissActiveDialog()
-        var dialog: AlertDialog? = null
-        lateinit var handle: ActivePermissionDialogHandle
-        handle = ActivePermissionDialogHandle(
-            dismissView = {
-                val d = dialog
-                if (d != null && d.isShowing) {
-                    d.dismiss()
-                }
-            },
-            onResolve = { accepted ->
-                if (activeDialogHandle === handle) {
-                    activeDialogHandle = null
-                }
-                result.success(accepted)
-            },
+        showStyledPermissionDialog(
+            title = title,
+            message = message,
+            positiveLabel = positiveLabel,
+            negativeLabel = negativeLabel,
+            cancelValue = false,
+            result = result,
         )
-        dialog = AlertDialog.Builder(act)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton(positiveLabel) { _, _ -> handle.complete(true) }
-            .setNegativeButton(negativeLabel) { _, _ -> handle.complete(false) }
-            .setOnCancelListener { handle.complete(false) }
-            .setOnDismissListener { handle.complete(false) }
-            .create()
-        activeDialogHandle = handle
-        try {
-            dialog.show()
-        } catch (_: Throwable) {
-            handle.complete(false)
-        }
     }
 
     private fun showPermissionSummaryDialog(
@@ -602,13 +671,45 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
         buttonLabel: String,
         result: MethodChannel.Result,
     ) {
+        showStyledPermissionDialog(
+            title = title,
+            message = message,
+            positiveLabel = buttonLabel,
+            negativeLabel = null,
+            cancelValue = true,
+            result = result,
+        )
+    }
+
+    private fun showStyledPermissionDialog(
+        title: String,
+        message: String,
+        positiveLabel: String,
+        negativeLabel: String?,
+        cancelValue: Boolean,
+        result: MethodChannel.Result,
+    ) {
         val act = activityRef?.get()
         if (act == null || act.isFinishing || act.isDestroyed) {
             result.success(false)
             return
         }
         dismissActiveDialog()
-        var dialog: AlertDialog? = null
+
+        val density = act.resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density + 0.5f).toInt()
+
+        val isDark = (act.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val bgColor = if (isDark) 0xFF171717.toInt() else 0xFFFFFFFF.toInt()
+        val borderColor = if (isDark) 0xFF2F2F2F.toInt() else 0xFFE5E7EB.toInt()
+        val surfaceColor = if (isDark) 0xFF262626.toInt() else 0xFFF4F4F5.toInt()
+        val textColor = if (isDark) 0xFFECECEC.toInt() else 0xFF0D0D0D.toInt()
+        val textSecondary = if (isDark) 0xFFB4B4B4.toInt() else 0xFF525252.toInt()
+        val rippleColor = if (isDark) 0x28FFFFFF else 0x1A000000
+        val accentMint = 0xFF10B981.toInt()
+
+        var dialog: Dialog? = null
         lateinit var handle: ActivePermissionDialogHandle
         handle = ActivePermissionDialogHandle(
             dismissView = {
@@ -624,16 +725,167 @@ class DeviceChannelHandler(private val appContext: Context) : MethodChannel.Meth
                 result.success(accepted)
             },
         )
-        dialog = AlertDialog.Builder(act)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton(buttonLabel) { _, _ -> handle.complete(true) }
-            .setOnCancelListener { handle.complete(true) }
-            .setOnDismissListener { handle.complete(false) }
-            .create()
+
+        val d = Dialog(act)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        val card = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(20f), dp(20f), dp(18f))
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = dp(16f).toFloat()
+                setStroke(dp(1f), borderColor)
+            }
+        }
+
+        val headerRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val badge = ImageView(act).apply {
+            setImageResource(R.drawable.ic_notification)
+            imageTintList = ColorStateList.valueOf(accentMint)
+            setPadding(dp(7f), dp(7f), dp(7f), dp(7f))
+            background = GradientDrawable().apply {
+                setColor(0x1F10B981)
+                cornerRadius = dp(8f).toFloat()
+                setStroke(dp(1f), 0x4D10B981)
+            }
+        }
+        headerRow.addView(badge, LinearLayout.LayoutParams(dp(32f), dp(32f)))
+
+        val titleView = TextView(act).apply {
+            text = title
+            setTextColor(textColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(12f), 0, 0, 0)
+        }
+        headerRow.addView(
+            titleView,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        card.addView(
+            headerRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val scrollView = ScrollView(act).apply {
+            isVerticalScrollBarEnabled = true
+        }
+        val bodyView = TextView(act).apply {
+            text = message
+            setTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setLineSpacing(dp(2f).toFloat(), 1.15f)
+            setPadding(0, dp(12f), 0, dp(18f))
+        }
+        scrollView.addView(bodyView)
+        card.addView(
+            scrollView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f,
+            ),
+        )
+
+        val actionsRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+
+        if (!negativeLabel.isNullOrBlank()) {
+            val cancelBg = GradientDrawable().apply {
+                setColor(surfaceColor)
+                cornerRadius = dp(8f).toFloat()
+                setStroke(dp(1f), borderColor)
+            }
+            val cancelBtn = TextView(act).apply {
+                text = negativeLabel
+                setTextColor(textColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                minHeight = dp(36f)
+                setPadding(dp(14f), 0, dp(14f), 0)
+                background = RippleDrawable(ColorStateList.valueOf(rippleColor), cancelBg, null)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    handle.complete(false)
+                    if (d.isShowing) d.dismiss()
+                }
+            }
+            actionsRow.addView(
+                cancelBtn,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dp(36f),
+                ).apply { marginEnd = dp(8f) },
+            )
+        }
+
+        val okBg = GradientDrawable().apply {
+            setColor(textColor)
+            cornerRadius = dp(8f).toFloat()
+        }
+        val okBtn = TextView(act).apply {
+            text = positiveLabel
+            setTextColor(bgColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            minHeight = dp(36f)
+            setPadding(dp(16f), 0, dp(16f), 0)
+            background = RippleDrawable(ColorStateList.valueOf(rippleColor), okBg, null)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                handle.complete(true)
+                if (d.isShowing) d.dismiss()
+            }
+        }
+        actionsRow.addView(
+            okBtn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(36f),
+            ),
+        )
+
+        card.addView(
+            actionsRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        d.setContentView(card)
+        d.setCancelable(true)
+        d.setCanceledOnTouchOutside(true)
+        d.setOnCancelListener { handle.complete(cancelValue) }
+        d.setOnDismissListener { handle.complete(false) }
+
+        val maxWidth = (act.resources.displayMetrics.widthPixels - dp(32f))
+            .coerceAtMost(dp(420f))
+            .coerceAtLeast(dp(260f))
+        d.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.55f)
+            setLayout(maxWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+
+        dialog = d
         activeDialogHandle = handle
         try {
-            dialog.show()
+            d.show()
         } catch (_: Throwable) {
             handle.complete(false)
         }

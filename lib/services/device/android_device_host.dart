@@ -163,6 +163,128 @@ class AndroidDeviceHost {
     }
   }
 
+  /// Queries Shizuku installation, binder liveness, permission, and UID status.
+  Future<ShizukuStatus> shizukuStatus() async {
+    if (!_isAndroid) return const ShizukuStatus();
+    _ensureHandlerBound();
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('shizukuStatus');
+      if (raw is! Map) return const ShizukuStatus();
+      final map = Map<String, dynamic>.from(raw);
+      return ShizukuStatus(
+        installed: map['installed'] == true,
+        running: map['running'] == true,
+        granted: map['granted'] == true,
+        uid: (map['uid'] as num?)?.toInt(),
+        hint: map['hint']?.toString(),
+      );
+    } on MissingPluginException {
+      return const ShizukuStatus();
+    } on PlatformException catch (e) {
+      return ShizukuStatus(hint: e.message);
+    }
+  }
+
+  /// Requests Shizuku permission (or opens Shizuku app if not running).
+  Future<bool> requestShizukuPermission() async {
+    if (!_isAndroid) return false;
+    _ensureHandlerBound();
+    try {
+      final granted = await _channel.invokeMethod<bool>('shizukuRequestPermission');
+      return granted ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Opens the Shizuku app if installed.
+  Future<bool> openShizukuApp() async {
+    if (!_isAndroid) return false;
+    _ensureHandlerBound();
+    try {
+      final opened = await _channel.invokeMethod<bool>('shizukuOpenApp');
+      return opened ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Executes a shell command via Shizuku's privileged ADB shell UserService.
+  Future<Map<String, dynamic>> shizukuExec({
+    required String requestId,
+    required String command,
+    String? cwd,
+    Map<String, String>? env,
+    int timeoutMs = 120000,
+  }) async {
+    if (!_isAndroid) {
+      throw PlatformException(
+        code: 'not_supported',
+        message: 'Shizuku is only supported on Android.',
+      );
+    }
+    _ensureHandlerBound();
+    final raw = await _channel.invokeMethod<dynamic>(
+      'shizukuExec',
+      <String, dynamic>{
+        'requestId': requestId,
+        'command': command,
+        if (cwd != null && cwd.isNotEmpty) 'cwd': cwd,
+        if (env != null && env.isNotEmpty) 'env': env,
+        'timeoutMs': timeoutMs,
+      },
+    );
+    if (raw is! Map) return const <String, dynamic>{};
+    return Map<String, dynamic>.from(raw);
+  }
+
+  /// Cancels an in-flight native tool (e.g. Shizuku shell command).
+  Future<void> cancelTool({
+    required String requestId,
+    required String tool,
+  }) async {
+    if (!_isAndroid) return;
+    _ensureHandlerBound();
+    try {
+      await _channel.invokeMethod<dynamic>(
+        'cancelTool',
+        <String, dynamic>{'requestId': requestId, 'tool': tool},
+      );
+    } on MissingPluginException {
+      // Ignore if native plugin is unavailable.
+    } on PlatformException {
+      // Best-effort cancellation.
+    }
+  }
+
+  /// Updates the Accessibility overlay cursor & breathing border state.
+  Future<void> setVisualOverlayState({
+    bool? showCursor,
+    bool? showBorder,
+    bool? working,
+  }) async {
+    if (!_isAndroid) return;
+    _ensureHandlerBound();
+    try {
+      await _channel.invokeMethod<dynamic>(
+        'setVisualOverlayState',
+        <String, dynamic>{
+          if (showCursor != null) 'showCursor': showCursor,
+          if (showBorder != null) 'showBorder': showBorder,
+          if (working != null) 'working': working,
+        },
+      );
+    } on MissingPluginException {
+      // Ignore if native plugin is unavailable.
+    } on PlatformException {
+      // Best-effort overlay update.
+    }
+  }
+
   /// Checks Android 13+ POST_NOTIFICATIONS runtime permission status.
   Future<CapabilityStatus> notificationCapabilityStatus() async {
     if (!_isAndroid) {
@@ -373,10 +495,12 @@ class AndroidDeviceHost {
     final status = activity != null
         ? '${activity.tool}: ${activity.summary}'
         : 'Remote control active';
-    final remainingMs = top?.expiresAt
-        .difference(DateTime.now().toUtc())
-        .inMilliseconds
-        .clamp(1000, 900000);
+    final remainingMs = top?.expiresAt == null
+        ? 0
+        : top!.expiresAt!
+            .difference(DateTime.now().toUtc())
+            .inMilliseconds
+            .clamp(1000, 900000);
 
     unawaited(
       updateForeground(

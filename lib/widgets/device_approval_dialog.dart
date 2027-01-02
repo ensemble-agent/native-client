@@ -38,6 +38,13 @@ class _DeviceApprovalDialogState extends State<DeviceApprovalDialog> {
   void initState() {
     super.initState();
     _remainingSeconds = _computeRemainingSeconds();
+    if (widget.approval.expiresAt != null) {
+      _startTimer();
+    }
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       final next = _computeRemainingSeconds();
@@ -53,6 +60,12 @@ class _DeviceApprovalDialogState extends State<DeviceApprovalDialog> {
     if (oldWidget.approval.id != widget.approval.id ||
         oldWidget.approval.expiresAt != widget.approval.expiresAt) {
       _remainingSeconds = _computeRemainingSeconds();
+      if (widget.approval.expiresAt != null) {
+        _startTimer();
+      } else {
+        _timer?.cancel();
+        _timer = null;
+      }
     }
   }
 
@@ -65,7 +78,9 @@ class _DeviceApprovalDialogState extends State<DeviceApprovalDialog> {
   }
 
   int _computeRemainingSeconds() {
-    final diff = widget.approval.expiresAt.difference(DateTime.now());
+    final expiresAt = widget.approval.expiresAt;
+    if (expiresAt == null) return 0;
+    final diff = expiresAt.difference(DateTime.now());
     if (diff.isNegative) return 0;
     return (diff.inMilliseconds / 1000).ceil().clamp(0, 9999);
   }
@@ -100,12 +115,15 @@ class _DeviceApprovalDialogState extends State<DeviceApprovalDialog> {
             ? widget.fallbackConversationTitle!.trim()
             : widget.approval.conversationId;
 
-    final urgent = _remainingSeconds <= 15;
-    final countdownColor = urgent
-        ? const Color(0xFFF43F5E)
-        : _remainingSeconds <= 45
-            ? const Color(0xFFF59E0B)
-            : t.textSecondary;
+    final isPaused = widget.approval.expiresAt == null;
+    final urgent = !isPaused && _remainingSeconds <= 15;
+    final countdownColor = isPaused
+        ? const Color(0xFFF59E0B)
+        : urgent
+            ? const Color(0xFFF43F5E)
+            : _remainingSeconds <= 45
+                ? const Color(0xFFF59E0B)
+                : t.textSecondary;
 
     final commandText = _formatCommandOrArgs();
     final showSummarySubtitle = widget.approval.summary.isNotEmpty &&
@@ -193,35 +211,41 @@ class _DeviceApprovalDialogState extends State<DeviceApprovalDialog> {
                             vertical: 4,
                           ),
                           decoration: BoxDecoration(
-                            color: urgent
-                                ? const Color(0x1AF43F5E)
-                                : t.surface,
-                            borderRadius: BorderRadius.circular(999),
+                            color: isPaused
+                                ? const Color(0x1AF59E0B)
+                                : urgent
+                                    ? const Color(0x1AF43F5E)
+                                    : t.surface,
+                            borderRadius: BorderRadius.circular(8),
                             border: Border.all(
-                              color: urgent
-                                  ? const Color(0x4DF43F5E)
-                                  : t.border,
+                              color: isPaused
+                                  ? const Color(0x4DF59E0B)
+                                  : urgent
+                                      ? const Color(0x4DF43F5E)
+                                      : t.border,
                             ),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                LucideIcons.timer,
+                                isPaused ? LucideIcons.pause : LucideIcons.timer,
                                 size: 12.5,
                                 color: countdownColor,
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                '${_remainingSeconds}s',
+                                isPaused ? 'Paused' : '${_remainingSeconds}s',
                                 style: TextStyle(
-                                  fontFamily: 'JetBrainsMono',
+                                  fontFamily: isPaused ? null : 'JetBrainsMono',
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
                                   color: countdownColor,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
+                                  fontFeatures: isPaused
+                                      ? null
+                                      : const [
+                                          FontFeature.tabularFigures(),
+                                        ],
                                 ),
                               ),
                             ],
@@ -371,7 +395,7 @@ class _DeviceApprovalDialogState extends State<DeviceApprovalDialog> {
                               vertical: 11,
                             ),
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(8),
                             ),
                           ),
                           child: const Text(
@@ -394,7 +418,7 @@ class _DeviceApprovalDialogState extends State<DeviceApprovalDialog> {
                               vertical: 11,
                             ),
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(8),
                             ),
                           ),
                           child: const Text(
@@ -417,7 +441,7 @@ class _DeviceApprovalDialogState extends State<DeviceApprovalDialog> {
                               vertical: 11,
                             ),
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(8),
                             ),
                           ),
                           child: const Text(
